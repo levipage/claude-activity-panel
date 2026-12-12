@@ -614,52 +614,6 @@ export function withContext(s: Snap, pct: number | undefined, tokens: number | u
   return { ...s.usage, contextPct: pct, contextTokens: tokens ?? s.usage.contextTokens, contextWindow: win }
 }
 
-// ---------- Timelines: when each agent ran, on one axis shared by all ----------
-
-export type Run = { from: number; to: number }
-
-// An agent's runs, each closed: an open run ends now (`t`) if it is the last and the
-// agent is still at work, else where its agent ended; an open run before the last
-// (a resume whose end was missed) is a sliver at its start. No run heard (a helper from
-// before a reload, or the demo): its whole life. Main has no runs of its own.
-export const agentRuns = (a: AgentRow, heard: Snap['runs'], t: number): Run[] => {
-  const isLive = a.status === 'working' || a.status === 'waiting'
-  const end = isLive ? t : (a.endedAt ?? t)
-  const runs = a.id === 'main' ? undefined : heard?.[a.id]
-  if (!runs?.length) return Number.isFinite(a.startedAt) && a.startedAt > 0 ? [{ from: a.startedAt, to: Math.max(a.startedAt, end) }] : []
-
-  return runs.map((r, i) => ({ from: r.from, to: Math.max(r.from, r.to ?? (i === runs.length - 1 ? end : r.from)) }))
-}
-
-// The shared axis: from the earliest start shown to now while anything is at work,
-// else to the last end.
-export const timelineAxis = (runs: Run[], isAnyLive: boolean, t: number): { from: number; to: number; span: number } => {
-  const from = runs.length ? Math.min(...runs.map(r => r.from)) : 0
-  const to = isAnyLive ? Math.max(t, ...runs.map(r => r.to)) : Math.max(0, ...runs.map(r => r.to))
-
-  return { from, to, span: to - from }
-}
-
-// Whole percentages: the app refuses fractions in a width (1% is about 1.4 px here).
-export const pctOf = (n: number): number => Math.round(Math.max(0, Math.min(100, n)))
-
-// One agent's bar segments, as widths in whole percent of the track: `gap` (present only
-// when there is room before it) is empty space, `width` the coloured run. Very short runs
-// keep `minPct`; none runs past the right edge, and overlapping runs never draw twice.
-export const timelineBars = (runs: Run[], axis: { from: number; span: number }, minPct: number): { gap?: number; width: number }[] => {
-  const out: { gap?: number; width: number }[] = []
-  let at = 0
-  for (const r of runs) {
-    const w = Math.min(100, Math.max(minPct, ((r.to - r.from) / axis.span) * 100))
-    const start = Math.max(at, Math.min(((r.from - axis.from) / axis.span) * 100, 100 - w))
-    if (start >= 100) break
-    out.push({ ...(start - at > 0 ? { gap: pctOf(start - at) } : {}), width: pctOf(Math.min(w, 100 - start)) })
-    at = start + w
-  }
-
-  return out
-}
-
 // ---------- task details (Recent tasks, the finished task's line) ----------
 
 // A file as the details name it: its folder and name, always ("auth/index.ts"); a file

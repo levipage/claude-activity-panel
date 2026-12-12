@@ -9,7 +9,6 @@ import {
   taskDetail,
   tokensPhrase,
   whenText,
-  agentRuns,
   agentTokensText,
   checkPart,
   verifyKind,
@@ -22,8 +21,6 @@ import {
   resetIn,
   taskCost,
   tickOff,
-  timelineAxis,
-  timelineBars,
   unresolvedKeys,
 } from '../hooks/core'
 
@@ -200,57 +197,6 @@ test('tickOff completes Main’s steps in progress, holds ones with a helper at 
 // ---------- Timelines ----------
 
 const agent = (over: Partial<AgentRow>): AgentRow => ({ id: 'h', name: 'Explore', status: 'done', startedAt: 100, color: 1, ...over }) as AgentRow
-const AXIS = { from: 0, span: 100 }
-
-test('timelineBars: one run across the whole axis fills it', () => {
-  expect(timelineBars([{ from: 0, to: 100 }], AXIS, 2)).toEqual([{ width: 100 }])
-  expect(timelineBars([{ from: 1000, to: 2000 }], { from: 1000, span: 1000 }, 2)).toEqual([{ width: 100 }])
-})
-
-test('timelineBars: a resumed agent shows the idle gap between runs', () => {
-  expect(timelineBars([{ from: 0, to: 20 }, { from: 50, to: 70 }], AXIS, 2)).toEqual([{ width: 20 }, { gap: 30, width: 20 }])
-  // A first run that starts late opens with a gap.
-  expect(timelineBars([{ from: 25, to: 50 }], AXIS, 2)).toEqual([{ gap: 25, width: 25 }])
-})
-
-test('timelineBars: overlapping runs never draw twice; the later one starts where the first ends', () => {
-  expect(timelineBars([{ from: 0, to: 60 }, { from: 40, to: 100 }], AXIS, 2)).toEqual([{ width: 60 }, { width: 40 }])
-  // A run inside an earlier one: what is left of it, after.
-  expect(timelineBars([{ from: 0, to: 50 }, { from: 10, to: 20 }], AXIS, 2)).toEqual([{ width: 50 }, { width: 10 }])
-})
-
-test('timelineBars: very short runs keep the minimum width, and never pass the right edge', () => {
-  expect(timelineBars([{ from: 10, to: 10.2 }], AXIS, 2)).toEqual([{ gap: 10, width: 2 }])
-  expect(timelineBars([{ from: 99.9, to: 100 }], AXIS, 2)).toEqual([{ gap: 98, width: 2 }]) // pulled back
-  // Nothing left after a full bar: the next run is not drawn.
-  expect(timelineBars([{ from: 0, to: 100 }, { from: 100, to: 100 }], AXIS, 2)).toEqual([{ width: 100 }])
-  // Widths are whole percentages; every bar ends by 100.
-  const bars = timelineBars([{ from: 0, to: 33.3 }, { from: 40.6, to: 66.6 }, { from: 99, to: 100 }], AXIS, 2)
-  for (const b of bars) expect(Number.isInteger(b.width) && Number.isInteger(b.gap ?? 0)).toBe(true)
-  expect(bars.reduce((n, b) => n + (b.gap ?? 0) + b.width, 0)).toBeLessThanOrEqual(100)
-})
-
-test('agentRuns: open runs close at now, at the agent’s end, or at their own start', () => {
-  const runs = { h: [{ from: 100 }, { from: 200, to: 250 }, { from: 300 }] }
-  // At work: the last open run reaches now; an earlier open run is a sliver.
-  expect(agentRuns(agent({ status: 'working' }), runs, 400)).toEqual([{ from: 100, to: 100 }, { from: 200, to: 250 }, { from: 300, to: 400 }])
-  // Ended: the last open run ends with the agent.
-  expect(agentRuns(agent({ status: 'done', endedAt: 350 }), runs, 400).at(-1)).toEqual({ from: 300, to: 350 })
-  // No run heard: its whole life; nothing for an agent with no start time.
-  expect(agentRuns(agent({ status: 'done', endedAt: 180 }), undefined, 400)).toEqual([{ from: 100, to: 180 }])
-  expect(agentRuns(agent({ startedAt: 0 }), undefined, 400)).toEqual([])
-  // Main never uses runs (none are kept for it), even under its id.
-  expect(agentRuns(agent({ id: 'main', status: 'working' }), { main: [{ from: 150, to: 160 }] }, 400)).toEqual([{ from: 100, to: 400 }])
-})
-
-test('timelineAxis: from the first start to now while live, else to the last end', () => {
-  const runs = [{ from: 100, to: 150 }, { from: 120, to: 300 }]
-  expect(timelineAxis(runs, true, 500)).toEqual({ from: 100, to: 500, span: 400 })
-  expect(timelineAxis(runs, false, 500)).toEqual({ from: 100, to: 300, span: 200 })
-  expect(timelineAxis([], false, 500)).toEqual({ from: 0, to: 0, span: 0 })
-})
-
-// ---------- task details ----------
 
 test('fileLabel: always folder and name; a top-level file alone', () => {
   expect(fileLabel('src/auth/index.ts')).toBe('auth/index.ts')

@@ -20,7 +20,6 @@ import {
   taskDetail,
   tokensPhrase,
   activeHelpersIn,
-  agentRuns,
   agentTokensText,
   applyPlan,
   checkPart,
@@ -62,8 +61,6 @@ import {
   taskCost,
   testCounts,
   tickOff,
-  timelineAxis,
-  timelineBars,
   unresolvedKeys,
   usd,
   verifyKind,
@@ -1035,15 +1032,11 @@ export const register: Register = on => {
       // A new run of a helper (a resumed one too): its last report is no longer its outcome.
       const id = e.agentId
       runOf.set(id, e.turnId)
-      const at = await $.clock.now()
       await update($, snap, s => {
-        if (s.isDemo) return s
-        const { [id]: _gone, ...results } = s.results ?? {}
-        // A new run on its timeline (a run already open, from a start heard twice, stays).
-        const mine = s.runs?.[id] ?? []
-        const runs = mine.at(-1) && mine.at(-1)?.to === undefined ? mine : [...mine, { from: at }]
+        if (s.isDemo || !s.results?.[id]) return s
+        const { [id]: _gone, ...results } = s.results
 
-        return { ...s, results, runs: { ...s.runs, [id]: runs } }
+        return { ...s, results }
       }).catch(() => undefined)
       // A helper agent just started: list it soon rather than at the next poll, without
       // holding its first request (which waits on these hooks).
@@ -1251,15 +1244,10 @@ export const register: Register = on => {
         const latest = runOf.get(id)
         if (latest === undefined || latest === e.turnId) {
           const line = why === 'answer' ? reportLine(e.answer ?? '') : ''
-          const at = await $.clock.now()
           await update($, snap, s => {
             const { [id]: _old, ...rest } = s.results ?? {}
-            // Its open run on the timeline ends here.
-            const mine = s.runs?.[id] ?? []
-            const open = mine.at(-1)
-            const runs = open && open.to === undefined ? { ...s.runs, [id]: [...mine.slice(0, -1), { ...open, to: Math.max(open.from, at) }] } : s.runs
 
-            return { ...s, results: line ? { ...rest, [id]: line } : rest, runs }
+            return { ...s, results: line ? { ...rest, [id]: line } : rest }
           })
         }
         // Show it Done soon rather than at the next poll.
@@ -2158,34 +2146,6 @@ export const register: Register = on => {
     // waiting, final when done); then the work. No estimates here: the only one is the
     // Task plan's, for the whole task. The time spent waiting on the person stays in
     // the request box.
-    // Timelines: when each agent ran, on one time axis shared by all, drawn under its
-    // status and time (room the second row already keeps empty). Not progress bars.
-    // The axis runs from the earliest start shown (a helper carried over from an earlier
-    // message included) to now while anything is at work, then stops at the last end.
-    // No redraw of their own: they follow the panel's (events, agent checks); a running
-    // agent's bar reaches the right edge, which is now, so little moves in between.
-    // Desktop only (character cells are too coarse), only with helpers, not when narrow.
-    // The positions are worked out in core.ts (agentRuns, timelineAxis, timelineBars).
-    const runsOf = (a: AgentRow) => agentRuns(a, s.runs, t)
-    const allRuns = all.flatMap(runsOf)
-    const isAnyLive = isRunning || all.some(a => a.status === 'working' || a.status === 'waiting')
-    const axis = timelineAxis(allRuns, isAnyLive, t)
-    const showTimeline = isGraphical && s.agents.length > 0 && cols >= 56 && allRuns.length > 0 && axis.span > 0
-    const TL = { track: '#2E2E2E', main: '#8A8A8A', minPct: 2 }
-    const timeline = (a: AgentRow) => {
-      const color = a.id === 'main' ? TL.main : a.status === 'working' || a.status === 'waiting' ? identity(a) : identityDone(a)
-      const parts: ReturnType<typeof Box>[] = []
-      for (const [i, bar] of timelineBars(runsOf(a), axis, TL.minPct).entries()) {
-        if (bar.gap !== undefined) parts.push(<Box key={`tlg-${a.id}-${i}`} width={`${bar.gap}%`} flexShrink={0} />)
-        parts.push(<Box key={`tls-${a.id}-${i}`} width={`${bar.width}%`} height={0.15} backgroundColor={color} flexShrink={0} />)
-      }
-
-      return (
-        <Box key={`tl-${a.id}`} width="100%" height={0.15} backgroundColor={TL.track}>
-          {parts}
-        </Box>
-      )
-    }
     // Each agent's new tokens in this task (Main's included), as counted per request.
     const tokensOf = (a: AgentRow): number | undefined => s.usage.agentTokens?.[a.id] ?? (a.id === 'main' && s.usage.mainTokens ? s.usage.mainTokens : undefined)
     const agentTokW = Math.max(4, ...all.map(a => (tokensOf(a) !== undefined ? agentTokensText(tokensOf(a) ?? 0).length : 0)))
@@ -2224,8 +2184,8 @@ export const register: Register = on => {
               </Box>
             </Box>
           </Box>
-          {/* The work stays in the name's column: an empty block as wide as the status
-              and duration keeps it from running under the times. */}
+          {/* The work runs under the status and time, up to the agent's token count:
+              only the count's width is kept on the right. */}
           <Box justifyContent="space-between" gap={2}>
             <Box flexGrow={1} flexShrink={1} minWidth={0}>
               {/* A report reads a shade brighter than a past action, still below active agents. */}
@@ -2233,13 +2193,12 @@ export const register: Register = on => {
                 {work.text}
               </Text>
             </Box>
-            {/* The timeline, then the agent's new tokens, right-aligned under its time:
-                a bare count ("22k") reads as tokens, as everywhere in Claude. None shown
-                for an agent with no reading (heard only before a reload). */}
-            <Box width={statusW + agentTimeW} flexShrink={0} gap={1} alignItems="center">
-              <Box flexGrow={1} flexShrink={1} minWidth={0} flexDirection="column" justifyContent="center">
-                {showTimeline ? timeline(a) : ''}
-              </Box>
+            {/* The agent's new tokens, right-aligned under its time: a bare count ("22k")
+                reads as tokens, as everywhere in Claude. None shown for an agent with no
+                reading (heard only before a reload). (Timeline bars here were dropped:
+                they read as progress bars, and rows apart they couldn't be compared.)
+                Only the count's width is kept: the action or report line runs up to it. */}
+            <Box flexShrink={0} justifyContent="flex-end">
               <Box width={agentTokW} flexShrink={0} justifyContent="flex-end">
                 {tokensOf(a) !== undefined ? (
                   <Text mono color={C.sub}>
