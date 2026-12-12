@@ -740,6 +740,8 @@ function buildDemo(real: Snap, t: number): Snap {
       act('8', 2, '›', 'npm test -- auth', 'sh:npm test -- auth', 42, undefined, 'running'),
       // The helpers' own actions, as a real session records them (their live line).
       act('9', 0, '⌕', 'Search "redirectTo("', 'grep:redirectTo(', 290, 2, 'ok', { agentId: 'demo-explore' }),
+      // The Reviewer edits a file Main also edited: Files shows "Edited by Main and Reviewer".
+      act('9b', 2, '✎', 'Edit src/auth/session.ts', 'edit:src/auth/session.ts', 120, 1, 'ok', { agentId: 'demo-reviewer' }),
       act('10', 2, '›', 'git diff main', 'sh:git diff main', 38, undefined, 'running', { agentId: 'demo-reviewer' }),
     ],
     files: [
@@ -2589,14 +2591,31 @@ export const register: Register = on => {
         ))}
       </Box>
     )
+    // Each agent (by instance) whose edit of this file succeeded, in the order they first
+    // edited it. Only from recorded edits; a file found changed by Git alone has none.
+    const editorsOf = (path: string): AgentRow[] => {
+      const key = redact(path)
+      const ids: string[] = []
+      for (const a of s.actions) {
+        if (!EDIT_TOOLS.includes(a.tool) || a.status !== 'ok' || a.key.replace(/^(edit|write):/, '') !== key) continue
+        const id = a.agentId ?? 'main'
+        if (!ids.includes(id)) ids.push(id)
+      }
+
+      return ids.map(id => all.find(r => r.id === id) ?? { id, name: 'an agent', status: 'done', startedAt: 0, tokens: 0, color: 0 })
+    }
     const countW = Math.max(3, ...changed.map(f => String(f.added).length + 1), ...changed.map(f => String(f.removed).length + 1)) + 1
     const filesBody = () => (
       <Box flexDirection="column" gap={1}>
         {changed.length > 0 && (
           <Box flexDirection="column">
             <Text color={C.sub}>Changed</Text>
-            {changed.map(f => (
-              <Box key={`f-${f.path}`} gap={2}>
+            {changed.map(f => {
+              const editors = editorsOf(f.path)
+
+              return (
+              <Box key={`f-${f.path}`} flexDirection="column">
+              <Box gap={2}>
                 <Box flexGrow={1} flexShrink={1}>
                   <Text mono color={C.text} wrap="truncate-middle">
                     {shortPath(f.path)}
@@ -2615,7 +2634,25 @@ export const register: Register = on => {
                   </Text>
                 </Box>
               </Box>
-            ))}
+              {/* Two or more agents changed this file (from their recorded edits, never
+                  guessed from the file itself): who, in their own colours. Not a
+                  conflict, just worth knowing. */}
+              {editors.length > 1 && (
+                <Box paddingLeft={2}>
+                  <Text color={C.sub} wrap="truncate-end">
+                    Edited by{' '}
+                    {editors.map((a, k) => (
+                      <Text key={`ed-${f.path}-${a.id}`}>
+                        {k === 0 ? '' : k === editors.length - 1 ? ' and ' : ', '}
+                        <Text color={a.id === 'main' ? C.sub : a.status === 'done' || a.status === 'failed' ? identityDone(a) : identity(a)}>{a.name}</Text>
+                      </Text>
+                    ))}
+                  </Text>
+                </Box>
+              )}
+              </Box>
+              )
+            })}
           </Box>
         )}
         {readOnly.length > 0 && (

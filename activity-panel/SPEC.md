@@ -210,3 +210,5 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## Agents (approvals)
 
 - A command is recorded as soon as Claude asks to run it. While the person's approval for that agent is pending, its line reads "Awaiting approval for git diff main", not "Running …".
+- A changed file that two or more agents edited (by instance, from their recorded edits; never guessed from the file itself) gets a gray line under it: "Edited by Main and Reviewer", each helper's name in its identity colour (softened once finished), Main neutral. One agent alone adds nothing. Not a conflict or failure, and no notification. Worktrees have their own paths, so they stay apart.
+- Not built (decided against): recently changed files highlighted for 30 s, completion notifications, "Mark reviewed", and scope warnings. The Agents section's live line already shows what was just changed; the app already notifies when a job finishes; review and scope are better served by the app's diff view and permission rules.

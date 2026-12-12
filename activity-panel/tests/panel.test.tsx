@@ -2096,3 +2096,26 @@ test('verification reads checks from their commands, and a failure outranks a ru
   expect(all).toContain('Awaiting approval for git diff main')
   await ui.unmount()
 })
+
+test('a file changed by two or more agents says who edited it; one agent alone adds nothing', async ($, on) => {
+  engine(on, [{ ...EXPLORE, id: 'rv', name: 'Reviewer' }])
+  on('tool.call', () => ({ result: {} }) as never)
+  const editAs = (file: string, id: string, agentId?: string) =>
+    $.tool.call({ tool: 'Edit', file_path: `/repo/src/${file}`, old_string: 'a', new_string: 'b', tool_use_id: id, ...(agentId ? { agentId } : {}) } as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix and review', turnId: 't1' })
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'rv' } as never)
+  await settle()
+  await editAs('session.ts', 'e1')
+  await editAs('session.ts', 'e2', 'rv')
+  await editAs('login.tsx', 'e3')
+  await editAs('login.tsx', 'e4')
+  await $.tool.call({ tool: 'Read', file_path: '/repo/src/config.ts', tool_use_id: 'r1', agentId: 'rv' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await ui.press({ key: 'sec-files' } as never)
+  const all = await textOf(ui)
+  expect(all).toMatch(/src\/session\.ts[^]*Edited by Main and Reviewer/)
+  expect(all.match(/Edited by/g)?.length).toBe(1) // login.tsx: Main alone; config.ts: only read
+  await ui.unmount()
+})
