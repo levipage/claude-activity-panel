@@ -1,0 +1,11 @@
+{
+  "name": "claude-activity-panel",
+  "owner": { "name": "levipage" },
+  "plugins": [
+    {
+      "name": "activity-panel",
+      "source": "./activity-panel",
+      "description": "A live side panel and status bar showing what Claude is doing: what needs you, task progress, agents, unresolved failures, files and usage."
+    }
+  ]
+}
