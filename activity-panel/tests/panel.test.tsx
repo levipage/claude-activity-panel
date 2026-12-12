@@ -186,22 +186,37 @@ test('a helper joining switches to the multi-agent plan and opens Agents; finish
   await ui.unmount()
 })
 
-test('a manual fold choice on Agents survives a helper joining', async ($, on) => {
+test('Agents: folded only while it repeats the plan; each situation keeps its own fold', async ($, on) => {
   let agents: unknown[] = []
   engine(on, () => agents)
   on('tool.call', () => ({ result: {} }) as never)
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
-  await $.turn.start({ text: 'Fold', turnId: 't1' })
+  // No plan: Agents is the only place the work shows, so it is open.
+  await $.turn.start({ text: 'A question', turnId: 't1' })
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  await ui.press({ key: 'sec-agents' } as never) // open it while Main is alone
-  await ui.press({ key: 'sec-agents' } as never) // then close it again: an explicit choice
+  expect(await arrow(ui, 'agents')).toBe('▾')
   await ui.unmount()
 
+  // Main alone with a plan: it repeats the plan, folded; the person opens then folds it.
+  await plan($, [{ content: 'Do it', status: 'in_progress' }], 'p1')
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'agents')).toBe('▸')
+  await ui.press({ key: 'sec-agents' } as never)
+  await ui.press({ key: 'sec-agents' } as never)
+  await ui.unmount()
+
+  // A helper joins: that fold doesn't hide it.
   agents = [EXPLORE]
   await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▸') // stays closed: the person chose
+  expect(await arrow(ui, 'agents')).toBe('▾')
+  // Folded now, with a helper: that choice is kept for this situation.
+  await ui.press({ key: 'sec-agents' } as never)
+  await ui.unmount()
+  await $.turn.start({ text: 'y', turnId: 'a2', agentId: 'ag1' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'agents')).toBe('▸')
   await ui.unmount()
 })
 
@@ -1266,10 +1281,10 @@ test('a choice saved in one chat does not undo a choice another chat made', asyn
   await ui.press({ key: 'sec-agents' } as never)
   await ui.unmount()
   const saved = store.get('prefs') as { chosen?: Record<string, boolean> }
-  expect(saved.chosen).toEqual({ files: true, agents: false }) // both kept
+  expect(saved.chosen).toEqual({ files: true, 'agents-shown': false }) // both kept
 })
 
-test('a section opened in another chat opens here too, and a reset elsewhere clears it here', async ($, on) => {
+test('a section folded in another chat folds here too, and a reset elsewhere clears it here', async ($, on) => {
   const store = new Map<string, unknown>()
   engine(on, [], store)
   on('tool.call', () => ({ result: {} }) as never)
@@ -1278,21 +1293,21 @@ test('a section opened in another chat opens here too, and a reset elsewhere cle
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Fix it', turnId: 't1' })
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▸') // Main alone: folded by default
+  expect(await arrow(ui, 'agents')).toBe('▾') // no plan: open by default
   await ui.unmount()
 
-  // The person opens Agents in another chat, after this one started.
-  store.set('prefs', { showEarlier: false, showDone: false, toggled: [], flipped: [], chosen: { agents: true } })
+  // The person folds Agents in another chat, after this one started.
+  store.set('prefs', { chosen: { 'agents-shown': false } })
   await $.turn.start({ text: 'And this', turnId: 't2' })
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▾')
+  expect(await arrow(ui, 'agents')).toBe('▸')
   await ui.unmount()
 
   // A reset in another chat: back to the default here too.
   store.set('prefs', { showEarlier: false, showDone: false, toggled: [], flipped: [], chosen: {} })
   await $.turn.start({ text: 'Once more', turnId: 't3' })
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▸')
+  expect(await arrow(ui, 'agents')).toBe('▾')
   await ui.unmount()
 })
 
@@ -1403,7 +1418,7 @@ test('a fold choice whose save fails is kept, retried, and never undone by the r
       return super.set(k, v)
     }
   })()
-  store.set('prefs', { chosen: { agents: false } })
+  store.set('prefs', { chosen: { 'agents-shown': false } })
   engine(on, [], store)
   on('tool.call', () => ({ result: {} }) as never)
 
@@ -1424,7 +1439,7 @@ test('a fold choice whose save fails is kept, retried, and never undone by the r
   // Once the store takes writes again, the retry saves it.
   failing = false
   await $.turn.start({ text: 'Three', turnId: 't3' })
-  expect((store.get('prefs') as { chosen?: Record<string, boolean> }).chosen?.agents).toBe(true)
+  expect((store.get('prefs') as { chosen?: Record<string, boolean> }).chosen?.['agents-shown']).toBe(true)
 })
 
 test('only the fold choices are shared: a step filter saved by an older version stays out', async ($, on) => {

@@ -1693,14 +1693,16 @@ export const register: Register = on => {
       await saveChoice($, id, open)
       await update($, prefs, x => ({ ...x, chosen: { ...(x.chosen ?? {}), [id]: open } }))
     }
-    const fold = (id: string, label: string, summary: string, dflt: boolean, body: () => unknown, color?: string, isTight = false) => {
-      const open = isOpen(id, dflt)
+    // `choice` names the saved choice when one section keeps separate ones per situation
+    // (Agents); otherwise it is the section's id.
+    const fold = (id: string, label: string, summary: string, dflt: boolean, body: () => unknown, color?: string, isTight = false, choice = id) => {
+      const open = isOpen(choice, dflt)
 
       return (
         <Box key={`fold-${id}`} flexDirection="column" paddingTop={1}>
           <Box justifyContent="space-between" gap={2}>
             <Box gap={1} alignItems="center" flexShrink={0}>
-              <Button key={`sec-${id}`} plain dimColor={!color} label={open ? '▾' : '▸'} onPress={choose(id, !open)} />
+              <Button key={`sec-${id}`} plain dimColor={!color} label={open ? '▾' : '▸'} onPress={choose(choice, !open)} />
               <Text size="heading" weight="semibold" bold color={color ?? C.text}>
                 {label}
               </Text>
@@ -2111,6 +2113,8 @@ export const register: Register = on => {
         )}
       </Box>
     )
+    // Main alone with a plan: Agents would only repeat what the plan says.
+    const agentsRepeatPlan = s.agents.length === 0 && cut.size === 0 && s.steps.length > 0
     // Helpers still at work after Main's reply ended (background agents).
     const stillRunning = s.agents.filter(a => a.status === 'working' || a.status === 'waiting').length
     const agentsSummary = isRunning ? String(all.length) : stillRunning ? `${stillRunning} running · ${finished.length} done` : `${finished.length} done`
@@ -2419,11 +2423,14 @@ export const register: Register = on => {
         ? [fold('recent', 'Recent tasks', String(recentList.length), true, recentBody)]
         : [
             s.steps.length ? fold('plan', 'Task plan', planSummary, isRunning, planBody, undefined, isRunning) : '',
-            // Main alone: folded (the plan already says what it's doing). A helper joins, or an
-            // agent ran out of output room: open.
-            // Agents: open whenever helper agents took part in this task, running or
-            // finished; folded when Main worked alone (unless a reply was cut off).
-            all.length ? fold('agents', 'Agents', agentsSummary, s.agents.length > 0 || cut.size > 0, agentsBody) : '',
+            // Agents repeats the plan only when Main works alone and there is a plan: folded
+            // then. Open whenever it shows something the plan doesn't: a helper took part
+            // (running or finished), a reply was cut off, or there is no plan at all.
+            // The person's fold is remembered per situation, so folding it while it
+            // repeats the plan never hides a running helper or plan-less work.
+            all.length
+              ? fold('agents', 'Agents', agentsSummary, !agentsRepeatPlan, agentsBody, undefined, false, agentsRepeatPlan ? 'agents-solo' : 'agents-shown')
+              : '',
             // Background commands, monitors and workflows still running: open while any.
             bg.length ? fold('background', 'Background', String(bg.length), true, bgBody) : '',
             // Unresolved opens by default: it shows only when something failed, and
