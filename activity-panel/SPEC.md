@@ -57,9 +57,16 @@ Agents while working: open only with helpers (or an agent cut off); folded when 
 
 Open and closed choices are stored as the person's own choice (open or closed) and always win over defaults. They last across tasks, demo runs and sessions, until the person clicks again; defaults apply only to sections never opened or folded. `/activity reset` forgets every choice, so all sections follow their defaults again.
 
+## Plan steps at the end of a reply
+
+- The model leaves its last plan step "in progress" and the app ticks it off when the reply ends; no tool call reports that. So when Main's reply ends normally, any step still in progress is marked done. A stopped reply (isAborted) leaves steps as they were.
+
 ## Which agents are listed
 
 - The task's own helpers, plus any helper still running from an earlier message (a background agent outlives the message that started it). Helpers that finished before the task began are left out.
+- Agents are polled every 2 s while one runs, every 5 s otherwise (also after Main's reply ends), and once at session start, so agents already running are found right after a reload.
+- **Background** section: shell commands, monitors and workflows still in flight, as the engine reports them at the end of each of Main's replies (`classic.Stop`'s `background_tasks`; subagents left out, Agents shows them). Labelled "As of Claude's last reply", since that is the only time the list is reported; carried over to the next task. Open by default while any.
+- Status bar, done: "N files changed · M still running" while helpers or background work remain.
 - Main's reply ending does not mark helpers done. While any helper is still working or waiting, the mod keeps polling (every 2 s) after the reply ends, and marks each done when it really finishes.
 
 ## Agents and steps (no guessing)

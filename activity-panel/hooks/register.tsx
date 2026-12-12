@@ -4,6 +4,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import type {
   Action,
   AgentRow,
+  BgTask,
   FileTouch,
   InPlay,
   Limit,
@@ -600,7 +601,7 @@ async function noteGitChanges($: EngineInterface) {
   })
 }
 
-async function finishTask($: EngineInterface) {
+async function finishTask($: EngineInterface, isAborted = false) {
     const t = await $.clock.now()
     let summary: Summary | undefined
     let hadWork = false
@@ -630,6 +631,10 @@ async function finishTask($: EngineInterface) {
         ...s,
         endedAt: t,
         waiting: [],
+        // The app ticks off the step still in progress when a reply ends normally (the
+        // model leaves the last one in progress for it), but no tool call says so: do it
+        // here too. A stopped reply leaves its steps as they were.
+        steps: isAborted ? s.steps : s.steps.map(st => (st.status === 'in_progress' ? { ...st, status: 'completed' as const, endedAt: st.endedAt ?? t } : st)),
         // Helpers are left as they are: a background agent can still be working after
         // Main's reply ends; polling marks it done when it really finishes.
         actions: s.actions.map((a): Action => (a.status === 'running' ? { ...a, status: 'ok', endedAt: t } : a)),
@@ -784,12 +789,13 @@ async function tick($: EngineInterface) {
     if (s.startedAt === undefined || s.isDemo) return
     const t = await $.clock.now()
     if (s.endedAt !== undefined) {
-      // Main's reply is done, but background agents may still be at work: keep
-      // following them (every 2 s) until they all finish.
-      if (s.agents.some(a => a.status === 'working' || a.status === 'waiting') && t - lastAgentPoll > 2000) {
+      // Main's reply is done, but background agents may still be at work, or start
+      // (or be found after a reload): keep checking. Every 2 s while one runs, else 5 s.
+      const isActive = s.agents.some(a => a.status === 'working' || a.status === 'waiting')
+      if (t - lastAgentPoll > (isActive ? 2000 : 5000)) {
         lastAgentPoll = t
         await pollAgents($)
-        await update($, nowAtom, () => t)
+        if (isActive) await update($, nowAtom, () => t)
       }
 
       return
@@ -868,6 +874,8 @@ export const register: Register = on => {
       const canDraw = (await $.session.surfaces()).length > 0
       if (canDraw && (await $.store.get('paneClosed')) !== true) void openPane($).catch(() => undefined)
       await refreshUsage($)
+      // After a reload, find agents already running instead of waiting for a message.
+      await pollAgents($).catch(() => undefined)
     } catch {
       // the panel is optional; never get in the session's way
     }
@@ -950,6 +958,8 @@ export const register: Register = on => {
           // pane's current width and ends in "…" only past that. 300 characters is
           // only a safety net for a very long first message, never the visible limit.
           title: redact(firstLine(e.text || 'Continuing', 300)),
+          // Background work outlives the message that started it: carry it over.
+          background: s.isDemo ? undefined : s.background,
           startedAt: t,
           mainModel: model,
           costAtStart: u?.cost?.usd,
@@ -1043,6 +1053,24 @@ export const register: Register = on => {
     return out
   }).catch(($, e, next) => next(e))
 
+  // At the end of each of Main's replies the engine lists the work still in flight
+  // (background commands, monitors, workflows, subagents). Keep all but subagents,
+  // which the Agents list follows itself. Observe only.
+  on('classic.Stop', async ($, e, next) => {
+    const out = await next(e)
+    try {
+      const tasks = (e as { background_tasks?: { id: string; type: string; status: string; description: string; command?: string; name?: string }[] }).background_tasks ?? []
+      const background: BgTask[] = tasks
+        .filter(x => x.type !== 'subagent' && x.status !== 'completed' && x.status !== 'failed' && x.status !== 'killed')
+        .map(x => ({ id: x.id, type: x.type, label: redact(firstLine(x.description || x.name || x.command || x.type, 100)) }))
+      await update($, snap, s => (s.isDemo ? s : { ...s, background }))
+    } catch {
+      // observe only
+    }
+
+    return out
+  }).catch(($, e, next) => next(e))
+
   on('turn.complete', async ($, e, next) => {
     const out = await next(e)
     try {
@@ -1063,7 +1091,7 @@ export const register: Register = on => {
         await refreshUsage($)
         await pollAgents($).catch(() => undefined)
         await noteGitChanges($).catch(() => undefined)
-        await finishTask($)
+        await finishTask($, (e as { isAborted?: boolean }).isAborted === true)
       }
     } catch {
       // ignore
@@ -1807,7 +1835,27 @@ export const register: Register = on => {
         )}
       </Box>
     )
-    const agentsSummary = isRunning ? String(all.length) : `${finished.length} done`
+    // Helpers still at work after Main's reply ended (background agents).
+    const stillRunning = s.agents.filter(a => a.status === 'working' || a.status === 'waiting').length
+    const agentsSummary = isRunning ? String(all.length) : stillRunning ? `${stillRunning} running · ${finished.length} done` : `${finished.length} done`
+    const bg = s.background ?? []
+    const bgBody = () => (
+      <Box flexDirection="column">
+        {bg.map(b => (
+          <Box key={`bg-${b.id}`} gap={2} justifyContent="space-between">
+            <Box flexShrink={1}>
+              <Text color={C.text} wrap="truncate-end">
+                {b.label}
+              </Text>
+            </Box>
+            <Box flexShrink={0}>
+              <Text color={C.blue}>Running</Text>
+            </Box>
+          </Box>
+        ))}
+        <Text color={C.sub}>As of Claude's last reply</Text>
+      </Box>
+    )
 
     // ---- 6. Unresolved, Files, All actions, Recent tasks ----
     const reveal = (a: Action) =>
@@ -2047,7 +2095,9 @@ export const register: Register = on => {
             s.steps.length ? fold('plan', 'Task plan', planSummary, isRunning, planBody, undefined, isRunning) : '',
             // Main alone: folded (the plan already says what it's doing). A helper joins, or an
             // agent ran out of output room: open.
-            all.length ? fold('agents', 'Agents', agentsSummary, isRunning && (s.agents.length > 0 || cut.size > 0), agentsBody) : '',
+            all.length ? fold('agents', 'Agents', agentsSummary, (isRunning && (s.agents.length > 0 || cut.size > 0)) || stillRunning > 0, agentsBody) : '',
+            // Background commands, monitors and workflows still running: open while any.
+            bg.length ? fold('background', 'Background', String(bg.length), true, bgBody) : '',
             // Unresolved opens by default: it shows only when something failed, and
             // folded it would hide what failed. Files opens once the task is done:
             // what changed is then the thing to check.
@@ -2138,6 +2188,8 @@ export const register: Register = on => {
     const ctx = s.usage.contextPct
     const ctxColor = ctx === undefined ? B.muted : ctx >= 90 ? B.red : ctx >= 75 ? B.attention : B.muted
 
+    // Work that outlives Main's reply: helper agents still at work, background commands.
+    const stillInFlight = s.agents.filter(a => a.status === 'working' || a.status === 'waiting').length + (s.background ?? []).length
     // Narrow: drop the description first, then compact the step progress.
     const showDescription = cols >= 60
     const showStep = cols >= 44
@@ -2150,7 +2202,7 @@ export const register: Register = on => {
           ? s.title ?? ''
           : isRunning
             ? stepTitle ?? s.title ?? ''
-            : `${plural(changed, 'file')} changed`
+            : `${plural(changed, 'file')} changed${stillInFlight ? ` · ${stillInFlight} still running` : ''}`
     const elapsed =
       isRunning && Client ? (
         <Client key="clk-band" module="./clock.tsx" props={{ from: s.startedAt, now: t, color: B.elapsed, bold: false, dim: false, suffix: null }} />

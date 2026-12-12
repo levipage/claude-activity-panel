@@ -116,6 +116,19 @@ export type Snap = {
    * the next model request measures the context afresh.
    */
   ctxStaleAbove?: number
+  /**
+   * Work still running in the background (shell commands, monitors, workflows), as
+   * the engine reported it at the end of Main's last reply. Subagents are left out:
+   * the Agents list shows them.
+   */
+  background?: BgTask[]
+}
+
+export type BgTask = {
+  id: string
+  /** 'shell', 'monitor', 'workflow', ... */
+  type: string
+  label: string
 }
 
 export type Prefs = {

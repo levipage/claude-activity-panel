@@ -942,3 +942,62 @@ test('background agents still running from an earlier message are listed, and st
   expect(all).toContain('Finished in')
   await ui.unmount()
 })
+
+test('a step left in progress is checked off when the reply ends, but not when it was stopped', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Write it', turnId: 't1' })
+  await plan($, [
+    { content: 'Check details', status: 'completed' },
+    { content: 'Check it loads', status: 'in_progress' },
+  ], 'p1')
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  let all = await textOf(ui)
+  expect(all).toContain('2 of 2 complete')
+  expect(all).not.toContain('Working')
+  await ui.unmount()
+
+  // Stopped partway: the step stays as it was.
+  await $.turn.start({ text: 'Another', turnId: 't2' })
+  await plan($, [{ content: 'Half done', status: 'in_progress' }], 'p2')
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't2', reason: 'aborted' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).toContain('0 of 1 complete')
+  await ui.unmount()
+})
+
+test('work still in flight after a reply shows in a Background section and the status bar', async ($, on) => {
+  const qa = { ...EXPLORE, id: 'qa', type: 'qa-runner', label: 'qa-runner', description: 'QA pass for #109-#115', startTime: 500_000 }
+  engine(on, [qa])
+  on('tool.call', () => ({ result: {} }) as never)
+  on('classic.Stop', () => ({}) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: "what's still running?", turnId: 't1' })
+  await $.classic.Stop({
+    stop_hook_active: false,
+    background_tasks: [
+      { id: 'b1', type: 'shell', status: 'running', description: 'Saved checks on the second phone', command: 'dotnet test' },
+      { id: 'b2', type: 'subagent', status: 'running', description: 'QA pass', agent_type: 'qa-runner' }, // shown under Agents instead
+      { id: 'b3', type: 'shell', status: 'completed', description: 'Old build' },
+    ],
+  } as never)
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(await arrow(ui, 'background')).toBe('▾')
+  expect(all).toContain('Saved checks on the second phone')
+  expect(all).not.toContain('Old build')
+  expect(all).toContain('1 running · 1 done') // Agents: the QA agent still at work, Main done
+  expect(await arrow(ui, 'agents')).toBe('▾') // open while a helper still runs
+  await ui.unmount()
+
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  expect(await textOf(band)).toContain('2 still running')
+  await band.unmount()
+})
