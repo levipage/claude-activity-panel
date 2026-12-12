@@ -217,7 +217,7 @@ export const stripCd = (cmd: string): string => {
 // wrong"), and text they paste is wrapped in <pasted_content> but is their own.
 export const PASTED = /<\/?pasted_content\b[^>]*>/gi
 export const MACHINE_TAG =
-  /^\s*<(task-notification|system-reminder|local-command-[a-z]+|command-(?:name|message|args)|agent-message|teammate-message|user-prompt-submit-hook|bash-(?:input|stdout|stderr)|[a-z-]+-event)[\s>]/i
+  /^\s*<(task-notification|system-reminder|local-command-[a-z]+|command-(?:name|message|args)|agent-message|teammate-message|cross-session-message|user-prompt-submit-hook|bash-(?:input|stdout|stderr)|[a-z-]+-event)[\s>]/i
 export const isMachine = (text: string): boolean => MACHINE_TAG.test(text.replace(PASTED, ''))
 
 // A message's title: its first line of text, the paste's own words when it is a paste

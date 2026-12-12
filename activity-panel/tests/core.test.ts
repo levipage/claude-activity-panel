@@ -2,6 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import type { Action, AgentRow, Limit, Snap, Summary } from '../types'
 import {
+  isMachine,
   fileLabel,
   fiveHourShare,
   helpersText,
@@ -304,4 +305,10 @@ test('taskDetail: an older task shows what it has; another chat; "~" only on the
   })
   const text = lines.map(l => l.map(p => p.text).join(''))
   expect(text).toEqual([expect.stringMatching(/^Yesterday 2:14\sPM · another chat$/), 'Used ~1.2M tokens · ~under 1% of your 5-hour limit', '2 files changed'])
+})
+
+test("isMachine: a message from another chat isn't the person's task", () => {
+  expect(isMachine('<cross-session-message from="uds:pipe-local">Reports your findings</cross-session-message>')).toBe(true)
+  expect(isMachine('<task-notification>done</task-notification>')).toBe(true)
+  expect(isMachine('Fix the cross-session-message handling')).toBe(false)
 })
