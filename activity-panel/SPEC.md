@@ -132,7 +132,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - No blank rows between steps (spacing is whole rows only; a full blank row is too loose).
 - A step that is Working (not Waiting) gets a #222222 row background, across description (both lines), agent, status and time. Every row has paddingX 1 and marginX -1, so the highlight reaches one cell past the text on each side and no column moves. No vertical padding, border or other row backgrounds.
 - Agent, status and time stay body size (as in the Option B reference): footnote size would sit top-aligned beside body text, not on its baseline.
-- Bars stay thin (one glyph line); accepted. Task plan: the blue progress bar sits directly under its heading, then a blank line. Status and time are pinned to the right edge, time right-aligned.
+- Bars stay thin (one glyph line); accepted. Task plan: the blue progress bar sits directly under its heading, then a blank line. It stays once the task is done: full when every step was completed, part-filled when the task stopped partway (hidden after the reply, it seemed to come and go, and a finished task is when the panel is most often looked at). Status and time are pinned to the right edge, time right-aligned.
 
 ## Opening and closing the panel
 

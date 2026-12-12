@@ -2821,3 +2821,32 @@ test('agent token counts stay in the terminal and in a narrow panel, where timel
   expect(await textOf(ui)).toMatch(/Explore · Look around[^]*1\.2k/)
   await ui.unmount()
 })
+
+test("the plan's progress bar stays once the task is done: full when completed, part-filled when stopped", async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const fill = async (ui: any) =>
+    ((await ui.findAll({ type: 'Box' })) as { props: { backgroundColor?: string; width?: string } }[]).find(b => b.props.backgroundColor === '#7DBDFF' && /%$/.test(b.props.width ?? ''))?.props.width
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const openPlan = async (ui: any) => {
+    if ((await arrow(ui, 'plan')) === '⯈') await ui.press({ key: 'sec-plan' } as never)
+  }
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Two steps', turnId: 't1' })
+  await plan($, [{ content: 'First', status: 'completed' }, { content: 'Second', status: 'in_progress' }], 'p1')
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await openPlan(ui)
+  expect(await fill(ui)).toBe('100%') // every step done
+  await ui.unmount()
+
+  await $.turn.start({ text: 'Stopped partway', turnId: 't2' })
+  await plan($, [{ content: 'First', status: 'completed' }, { content: 'Second', status: 'in_progress' }], 'p2')
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't2', reason: 'aborted' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await openPlan(ui)
+  expect(await fill(ui)).toBe('50%')
+  await ui.unmount()
+})

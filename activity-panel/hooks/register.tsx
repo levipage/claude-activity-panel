@@ -1990,7 +1990,10 @@ export const register: Register = on => {
     }
     const planBody = () => (
       <Box flexDirection="column">
-        {isRunning && (
+        {/* Kept once the task is done too: full when every step was completed, part-filled
+            when it stopped partway. Hidden after the reply, it seemed to come and go,
+            and a finished task is when the panel is most often looked at. */}
+        {s.steps.length > 0 && (
           <Box paddingBottom={1} overflow="hidden">
             {bar(doneSteps, s.steps.length, C.blue, C.track)}
           </Box>
