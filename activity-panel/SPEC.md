@@ -25,7 +25,7 @@ Source of truth: the Working / Done / Idle reference renderings and implementati
 | Files | Changed files (middle-trimmed paths, +green −red), then the files only read. |
 | All actions | Subdued monospace; type mark, label, duration, result (✓ / ✗ / "fixed" in gray). |
 | Recent tasks | ✓ / ✗, title, duration. |
-| Footer | Divider (1 px, #404040); settings (model · effort · mode, #A1A1A1); three equal metric columns (Context, 5-hour, Weekly), 4 cells apart (3, then 2, when narrow), together the full width. Each column, three rows (inline percentages, "Option 1"): label (#AAAAAA, regular) left and percentage (#E0E0E0, semibold, body size, never wraps) right on one line; the meter at full column width (fill #999999, track #393939); details (footnote size, #979797). Under 90% neutral · 90–94% muted amber percentage · 95–99% amber percentage and bar · 100% red. Each metric on its own. |
+| Footer | Divider (1 px, #404040); settings (model · effort · mode, #929292); three equal metric columns (Context, 5-hour, Weekly), 4 cells apart (3, then 2, when narrow). "Balanced Blue", two rows per metric: label (#D0D0D0, regular) left, and right the percentage (#CCCCCC, regular, body size, never wraps) with a miniature meter one cell after it; then details (footnote size, #979797). Miniature meter: SVG, 32 × 12 px, rounded track (#424242, radius 4) with a 2 px inset fill up to 28 × 8 (radius 2, #6A94C1), at least 2 px above 0%; never stretched; left out when a column is under 16 cells. Terminal (no SVG): a 4-cell text meter. Under 90% neutral · 90–94% muted amber percentage · 95–99% amber percentage and fill · 100% red. Each metric on its own. |
 
 ## Status bar (above the message box)
 
@@ -46,14 +46,16 @@ Done steps and agents recede: text #969696, Done #95AA98, identity colours softe
 |              | Working   | Done      | Idle     |
 |--------------|-----------|-----------|----------|
 | Task plan    | open      | folded    | hidden   |
-| Agents       | open      | folded    | hidden   |
+| Agents       | open with helpers | open with helpers | hidden |
 | Unresolved   | open, if any | open, if any | hidden |
 | Files        | folded    | open      | hidden   |
 | All actions  | folded    | folded    | hidden   |
 | Recent tasks | hidden    | folded    | open     |
 | Footer       | shown     | shown     | shown    |
 
-Agents while working: open only with helpers (or an agent cut off); folded when Main is alone.
+Agents, working or done: open whenever helper agents took part in the task (running or finished), or a reply was cut off; folded when Main worked alone. It follows who took part, not who is still running, so it doesn't fold when the last helper finishes.
+
+Choices are saved one at a time into the store every chat shares (read it, change that one section, write it back): saving a chat's whole set would undo choices made in other chats since it started.
 
 Open and closed choices are stored as the person's own choice (open or closed) and always win over defaults. They last across tasks, demo runs and sessions, until the person clicks again; defaults apply only to sections never opened or folded. `/activity reset` forgets every choice, so all sections follow their defaults again.
 
@@ -67,6 +69,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - Agents are polled every 2 s while one runs, every 5 s otherwise (also after Main's reply ends), and once at session start, so agents already running are found right after a reload.
 - **Background** section: shell commands, monitors and workflows still in flight, as the engine reports them at the end of each of Main's replies (`classic.Stop`'s `background_tasks`; subagents left out, Agents shows them). Labelled "As of Claude's last reply", since that is the only time the list is reported; carried over to the next task. Open by default while any.
 - **Running in background** (blue) is a state of its own, between Working and Done: Main has replied (the person can keep chatting) but helper agents or background commands it started are still going. Header: "Running in background" with what is going on its right ("1 agent · 1 command") in place of the elapsed time; status bar: "Running in background", elapsed, then the same counts. ✓ Done only once all of it has finished.
+- An agent's own `waiting` status means held on background work it owns (or a plan's approval, or an agent it called), not on the person: it shows as Working and never makes a request box. Requests for the person come only from `session.state` (permission prompts, questions).
 - Main's reply ending does not mark helpers done. While any helper is still working or waiting, the mod keeps polling (every 2 s) after the reply ends, and marks each done when it really finishes.
 
 ## Agents and steps (no guessing)

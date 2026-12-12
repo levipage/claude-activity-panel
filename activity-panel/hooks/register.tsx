@@ -534,6 +534,18 @@ async function noteMode($: EngineInterface, mode?: string, effort?: { level?: st
 }
 
 // Opening it is the person's wish to see it: remembered, so the next session opens it too.
+// Saves one open/folded choice into the choices every chat shares, leaving the others
+// as they are (another chat may have changed them since this one started).
+async function saveChoice($: EngineInterface, id: string, open: boolean) {
+  try {
+    const stored = ((await $.store.get('prefs')) as Prefs | undefined) ?? undefined
+    const base: Prefs = stored && typeof stored === 'object' ? stored : await read($, prefs)
+    await $.store.set('prefs', { ...base, chosen: { ...(base.chosen ?? {}), [id]: open } })
+  } catch {
+    // the choice still holds in this chat
+  }
+}
+
 async function openPane($: EngineInterface) {
   const r = await $.ui.open({ id: PANE, title: TITLE })
   await update($, paneOpen, () => true)
@@ -753,19 +765,20 @@ async function pollAgents($: EngineInterface) {
       if (s.startedAt === undefined || s.isDemo) return s
       const rows = s.agents.slice()
       for (const a of list) {
+        // An agent's own "waiting" means held on background work it owns (or a plan's
+        // approval, or an agent it called), not waiting on the person: it still counts
+        // as at work. Requests for the person arrive through session.state instead.
         const status: AgentRow['status'] =
-          a.status === 'waiting'
-            ? 'waiting'
-            : a.taskStatus === 'failed' || a.taskStatus === 'killed' || a.status === 'failed' || a.status === 'killed'
-              ? 'failed'
-              : a.taskStatus === 'completed' || a.status === 'completed' || a.status === 'idle'
-                ? 'done'
-                : 'working'
+          a.taskStatus === 'failed' || a.taskStatus === 'killed' || a.status === 'failed' || a.status === 'killed'
+            ? 'failed'
+            : a.taskStatus === 'completed' || a.status === 'completed' || a.status === 'idle'
+              ? 'done'
+              : 'working'
         const at = rows.findIndex(r => r.id === a.id)
         // This task's agents, plus any still running from earlier (a background agent
         // outlives the message that started it). Ones that finished before this task
         // began belong to an earlier task and stay out.
-        const isActive = status === 'working' || status === 'waiting'
+        const isActive = status === 'working'
         if (at < 0 && !isActive && a.startTime < s.startedAt - 1000) continue
         const prev = at >= 0 ? rows[at] : undefined
         const isEnded = status === 'done' || status === 'failed'
@@ -1345,15 +1358,19 @@ export const register: Register = on => {
     const { Box, Text, Button } = ui
     const Client =
       e.surface === 'desktop' || e.surface === 'terminal' ? $.ui.resolve(e as typeof e & { surface: 'desktop' }).Client : undefined
+    // Vector drawings: every surface but the terminal.
+    const Svg = e.surface !== 'terminal' ? $.ui.resolve(e as typeof e & { surface: 'desktop' }).Svg : undefined
     const s = await read($, snap)
     const p = await read($, prefs)
     await read($, nowAtom) // redraw on the slow refresh, for "ago" and time-left texts
     const t = Math.max(await $.clock.now(), s.endedAt ?? 0, s.startedAt ?? 0)
     const placement = (e.props as { placement?: string }).placement
     const cols = Math.max(24, (e.props as { bodyColumns?: number }).bodyColumns ?? 60)
+    // This chat's view state only. Open/folded choices are saved one by one (saveChoice):
+    // every chat shares the saved choices, so writing this chat's whole set would undo
+    // choices made in other chats since it started.
     const setPrefs = (fn: (x: Prefs) => Prefs) => async () => {
       await update($, prefs, fn)
-      await $.store.set('prefs', await read($, prefs)).catch(() => undefined)
     }
 
     // ---- palette (dark-theme reference colours from the design) ----
@@ -1437,7 +1454,10 @@ export const register: Register = on => {
     // which then wins over any default (so a default that changes, e.g. Agents opening
     // when a helper joins, never undoes it). Choices last across tasks and sessions.
     const isOpen = (id: string, dflt: boolean) => p.chosen?.[id] ?? dflt
-    const choose = (id: string, open: boolean) => setPrefs(x => ({ ...x, chosen: { ...(x.chosen ?? {}), [id]: open } }))
+    const choose = (id: string, open: boolean) => async () => {
+      await update($, prefs, x => ({ ...x, chosen: { ...(x.chosen ?? {}), [id]: open } }))
+      await saveChoice($, id, open)
+    }
     const fold = (id: string, label: string, summary: string, dflt: boolean, body: () => unknown, color?: string, isTight = false) => {
       const open = isOpen(id, dflt)
 
@@ -1881,8 +1901,10 @@ export const register: Register = on => {
     )
 
     // ---- 6. Unresolved, Files, All actions, Recent tasks ----
-    const reveal = (a: Action) =>
-      setPrefs(x => ({ ...x, filterAgent: undefined, filterStep: a.step, showEarlier: true, chosen: { ...(x.chosen ?? {}), actions: true } }))
+    const reveal = (a: Action) => async () => {
+      await update($, prefs, x => ({ ...x, filterAgent: undefined, filterStep: a.step, showEarlier: true, chosen: { ...(x.chosen ?? {}), actions: true } }))
+      await saveChoice($, 'actions', true)
+    }
     const dismiss = (a: Action) => async () => {
       await update($, snap, x => ({ ...x, actions: x.actions.map(y => (y.id === a.id ? { ...y, status: 'dismissed' as const } : y)) }))
     }
@@ -2053,11 +2075,37 @@ export const register: Register = on => {
     // The footer is for passive monitoring, so it stays quiet: soft grays, and later
     // thresholds than the status bar (which is the at-a-glance surface).
     //   < 90 neutral · 90–94 muted amber % · 95–99 amber % and bar · ≥ 100 red % and bar
-    // Inline-percentage layout (Option 1): a little more contrast than before, so the
-    // percentages are the strongest element of each metric without competing with the task.
-    const F = { label: '#AAAAAA', pct: '#E0E0E0', fill: '#999999', track: '#393939', detail: '#979797', settings: '#A1A1A1', divider: '#404040', mutedAmber: '#D9A75A' }
+    // "Balanced Blue": two rows per metric, a miniature meter after each percentage
+    // like Claude's own context indicator. The blue is quieter than Working's.
+    const F = { label: '#D0D0D0', pct: '#CCCCCC', fill: '#6A94C1', track: '#424242', detail: '#979797', settings: '#929292', divider: '#404040', mutedAmber: '#D9A75A' }
     const footPct = (pct: number) => (pct >= 100 ? C.red : pct >= 95 ? C.amber : pct >= 90 ? F.mutedAmber : F.pct)
     const footBar = (pct: number) => (pct >= 100 ? C.red : pct >= 95 ? C.amber : F.fill)
+    // The miniature meter: 32 × 12 px, a rounded dark track with a 2 px inset fill (up
+    // to 28 × 8, radius 2), drawn as SVG where the surface has it. Never stretched.
+    // At least 2 px of fill above 0%, so a low figure stays visible. The terminal
+    // gets a 4-cell text meter instead.
+    const miniMeter = (pct: number, label: string) => {
+      const p = Math.max(0, Math.min(100, pct))
+      const fill = footBar(p)
+      if (Svg) {
+        const w = p <= 0 ? 0 : Math.max(2, Math.round((28 * p) / 100))
+        const source =
+          '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="12" viewBox="0 0 32 12">' +
+          `<rect width="32" height="12" rx="4" fill="${F.track}"/>` +
+          (w ? `<rect x="2" y="2" width="${w}" height="8" rx="2" fill="${fill}"/>` : '') +
+          '</svg>'
+
+        return <Svg key={`mm-${label}`} source={source} alt={`${label} ${Math.round(p)}%`} width={32} height={12} />
+      }
+      const cells = Math.round((4 * p) / 100)
+
+      return (
+        <Text>
+          <Text color={fill}>{'█'.repeat(cells)}</Text>
+          <Text color={F.track}>{'█'.repeat(4 - cells)}</Text>
+        </Text>
+      )
+    }
     const metrics: { key: string; label: string; pct: number; detail: string }[] = [
       ...(s.usage.contextPct !== undefined
         ? [
@@ -2076,11 +2124,12 @@ export const register: Register = on => {
         detail: l.resetsAt ? `Reset ${resetIn(l.resetsAt, t)}` : '',
       })),
     ]
-    // Three equal columns with a clear gap between them (about 36 px at ~590 px wide:
-    // 4 cells, fewer when narrow). Each column: label and percentage on one line, the
-    // meter at full column width, then the supporting text.
+    // Three equal columns with a clear gap between them (4 cells, fewer when narrow).
+    // Each column, two rows: label left with percentage + miniature meter right, then
+    // the supporting text. Too narrow for the meter: label and percentage keep the room.
     const metricGap = cols >= 60 ? 4 : cols >= 44 ? 3 : 2
     const groupW = Math.max(10, Math.floor((cols - 4 - metricGap * Math.max(0, metrics.length - 1)) / Math.max(1, metrics.length)))
+    const showMeter = groupW >= 16
     const footer = (settings || metrics.length > 0) && (
       <Box flexDirection="column" paddingTop={1}>
         {/* The divider: a 1 px strip on the desktop (a run of ━ there is drawn in the
@@ -2114,14 +2163,13 @@ export const register: Register = on => {
                       {m.label}
                     </Text>
                   </Box>
-                  {/* Never wraps or trims, room for "100%" included. */}
-                  <Box flexShrink={0}>
-                    <Text weight="semibold" bold color={footPct(m.pct)}>
-                      {Math.round(m.pct)}%
-                    </Text>
+                  {/* Percentage and meter stay together at the right edge, about one
+                      cell apart; never wrapped or trimmed ("100%" included). */}
+                  <Box flexShrink={0} gap={1} alignItems="center">
+                    <Text color={footPct(m.pct)}>{Math.round(m.pct)}%</Text>
+                    {showMeter ? miniMeter(m.pct, m.label) : ''}
                   </Box>
                 </Box>
-                {bar(m.pct, 100, footBar(m.pct), F.track)}
                 <Text size="footnote" color={F.detail} wrap="truncate-end">
                   {m.detail}
                 </Text>
@@ -2140,7 +2188,9 @@ export const register: Register = on => {
             s.steps.length ? fold('plan', 'Task plan', planSummary, isRunning, planBody, undefined, isRunning) : '',
             // Main alone: folded (the plan already says what it's doing). A helper joins, or an
             // agent ran out of output room: open.
-            all.length ? fold('agents', 'Agents', agentsSummary, (isRunning && (s.agents.length > 0 || cut.size > 0)) || stillRunning > 0, agentsBody) : '',
+            // Agents: open whenever helper agents took part in this task, running or
+            // finished; folded when Main worked alone (unless a reply was cut off).
+            all.length ? fold('agents', 'Agents', agentsSummary, s.agents.length > 0 || cut.size > 0, agentsBody) : '',
             // Background commands, monitors and workflows still running: open while any.
             bg.length ? fold('background', 'Background', String(bg.length), true, bgBody) : '',
             // Unresolved opens by default: it shows only when something failed, and

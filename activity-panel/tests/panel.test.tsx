@@ -32,7 +32,9 @@ const EXPLORE = {
 let clock = 1_000_000
 let opens = 0
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const engine = (on: any, agents: unknown[] | (() => unknown[]) = []) => {
+// `store`, when given, is the store every chat shares (a plain map), so a test can
+// play another chat's writes into it.
+const engine = (on: any, agents: unknown[] | (() => unknown[]) = [], store?: Map<string, unknown>) => {
   on('clock.now', () => ({ value: (clock += 1000) }))
   on('command.register', () => ({ value: { command: 'activity' } }))
   on('ui.open', () => ((opens += 1), { value: { isPlaced: true } }))
@@ -43,8 +45,8 @@ const engine = (on: any, agents: unknown[] | (() => unknown[]) = []) => {
     value: { startedAt: 0, context: { window: 200000, percent: 41, tokens: 82000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 28 }], cost: { usd: 1 } },
   }))
   on('agent.list', () => ({ value: typeof agents === 'function' ? agents() : agents }))
-  on('store.set', () => ({ value: undefined }))
-  on('store.get', () => ({ value: undefined }))
+  on('store.set', (_: unknown, e: { key: string; value: unknown }) => (store?.set(e.key, e.value), { value: undefined }))
+  on('store.get', (_: unknown, e: { key: string }) => ({ value: store?.get(e.key) }))
   on('session.measure', (_: unknown, e: { changed: string[] }) => ({ changed: e.changed }))
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
@@ -597,18 +599,43 @@ test('footer thresholds: 81% neutral, 90% muted amber %, 95% amber % and bar, 10
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Footer', turnId: 't1' })
-  type B = { props: { backgroundColor?: string; height?: unknown; width?: unknown } }
-  for (const [pct, pctColor, barColor] of [[81, '#E0E0E0', '#999999'], [90, '#D9A75A', '#999999'], [95, '#FFBE58', '#FFBE58'], [100, '#FF8986', '#FF8986']] as const) {
+  type S = { props: { source: string; alt: string; width?: number; height?: number } }
+  for (const [pct, pctColor, fillColor] of [[81, '#CCCCCC', '#6A94C1'], [90, '#D9A75A', '#6A94C1'], [95, '#FFBE58', '#FFBE58'], [100, '#FF8986', '#FF8986']] as const) {
     await measure($, pct)
     const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
     expect(await colorOf(ui, new RegExp(`^${pct}%$`))).toBe(pctColor)
-    const fills = ((await ui.findAll({ type: 'Box' })) as B[]).filter(b => b.props.height === 0.15 && b.props.width === `${pct}%`)
-    expect(fills.some(b => b.props.backgroundColor === barColor)).toBe(true)
+    const meter = ((await ui.findAll({ type: 'Svg' })) as unknown as S[]).find(x => x.props.alt === `Context ${pct}%`)
+    expect(meter?.props.source).toContain(`fill="${fillColor}"`)
+    expect(meter?.props.source).toContain('fill="#424242"') // the track stays neutral
     await ui.unmount()
   }
 })
 
-test('footer: label and percentage share a line, then the meter, then the details', async ($, on) => {
+test('footer miniature meter: fixed 32 x 12, fill within the track, visible at low figures', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Meters', turnId: 't1' })
+  type S = { props: { source: string; alt: string; width?: number; height?: number } }
+  for (const [pct, fillW] of [[0, 0], [1, 2], [17, 5], [57, 16], [100, 28]] as const) {
+    await measure($, pct)
+    const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+    const meter = ((await ui.findAll({ type: 'Svg' })) as unknown as S[]).find(x => x.props.alt === `Context ${pct}%`)
+    expect(meter?.props.width).toBe(32)
+    expect(meter?.props.height).toBe(12)
+    if (fillW) expect(meter?.props.source).toContain(`<rect x="2" y="2" width="${fillW}" height="8" rx="2"`)
+    else expect(meter?.props.source).not.toContain('x="2"') // 0%: the track alone
+    await ui.unmount()
+  }
+  // The terminal has no Svg: a 4-cell text meter instead.
+  await measure($, 50)
+  const term = await $.ui.mount({ ...WIDE, surface: 'terminal' })
+  expect(await textOf(term)).toContain('50% | ████ | ██ | ██') // two filled cells, two track cells
+  await term.unmount()
+})
+
+test('footer: label, then percentage and meter, on one line; the details below', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
 
@@ -620,8 +647,9 @@ test('footer: label and percentage share a line, then the meter, then the detail
   const texts = (await ui.findAll({ type: 'Text' })) as T[]
   const at = texts.findIndex(x => x.text === 'Context')
   expect(texts[at + 1]?.text).toBe('52%') // inline, right after its label
-  expect(texts[at + 1]?.props.weight).toBe('semibold')
-  expect(texts[at]?.props.color).toBe('#AAAAAA')
+  expect(texts[at + 1]?.props.weight).toBeUndefined() // regular, not bold
+  expect(texts[at + 1]?.props.color).toBe('#CCCCCC')
+  expect(texts[at]?.props.color).toBe('#D0D0D0')
   const detail = texts.find(x => x.text === '520k / 1.0M')
   expect(detail?.props.size).toBe('footnote')
   expect(detail?.props.color).toBe('#979797')
@@ -791,7 +819,7 @@ test('a title-size blank at the end of the status bar makes the bar taller; plan
   await ui.unmount()
 })
 
-test('desktop bars are thin coloured Boxes (fill + track), so their colours show', async ($, on) => {
+test('desktop plan bar is a thin coloured Box (fill + track), so its colour shows', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
 
@@ -805,10 +833,8 @@ test('desktop bars are thin coloured Boxes (fill + track), so their colours show
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   type B = { props: { backgroundColor?: string; height?: unknown; width?: unknown } }
   const strips = ((await ui.findAll({ type: 'Box' })) as B[]).filter(b => b.props.height === 0.15 && b.props.backgroundColor)
-  // Task plan: blue fill at 50%, then the track.
+  // Task plan: blue fill at 50%, then the track. (The footer uses miniature meters now.)
   expect(strips.some(b => b.props.backgroundColor === '#7DBDFF' && b.props.width === '50%')).toBe(true)
-  // Context at 96%: an amber fill.
-  expect(strips.some(b => b.props.backgroundColor === '#FFBE58' && b.props.width === '96%')).toBe(true)
   await ui.unmount()
 })
 
@@ -1050,4 +1076,59 @@ test('once all background work has finished, the task reads Done', async ($, on)
   band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
   expect((await textOf(band)).startsWith('✓ Done')).toBe(true)
   await band.unmount()
+})
+
+test('an agent held on its own background job is still working, not a request for the person', async ($, on) => {
+  // The engine's "waiting": held on background work the agent owns.
+  engine(on, [{ ...EXPLORE, id: 'ver', type: 'qa-verifier', label: 'qa-verifier', description: 'Verify QA run c on phone 2', startTime: 500_000, status: 'waiting', taskStatus: 'running' }])
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: "what's still running?", turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all.startsWith('Running in background')).toBe(true)
+  expect(all).not.toContain('needs you')
+  expect(all).not.toContain('Go to it')
+  expect(all).toMatch(/qa-verifier[\s\S]*Working/)
+  await ui.unmount()
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  expect((await textOf(band)).startsWith('Running in background')).toBe(true)
+  await band.unmount()
+})
+
+test('a choice saved in one chat does not undo a choice another chat made', async ($, on) => {
+  const store = new Map<string, unknown>()
+  engine(on, [], store)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'activity-demo', args: '' } as never)
+  // Another chat opened Files (saved after this chat started).
+  store.set('prefs', { showEarlier: false, showDone: false, toggled: [], flipped: [], chosen: { files: true } })
+  // This chat folds Agents.
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await ui.press({ key: 'sec-agents' } as never)
+  await ui.unmount()
+  const saved = store.get('prefs') as { chosen?: Record<string, boolean> }
+  expect(saved.chosen).toEqual({ files: true, agents: false }) // both kept
+})
+
+test('Agents is open whenever helpers took part, finished or not; folded when Main worked alone', async ($, on) => {
+  let status = 'running'
+  engine(on, () => [{ ...EXPLORE, status, taskStatus: status }])
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'With a helper', turnId: 't1' })
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'ag1' } as never) // the helper joins
+  status = 'completed'
+  await $.turn.start({ text: '', turnId: 'a2', agentId: 'ag1' } as never) // and finishes
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toContain('✓ Done')
+  expect(await arrow(ui, 'agents')).toBe('▾')
+  await ui.unmount()
 })
