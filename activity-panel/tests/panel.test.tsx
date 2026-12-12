@@ -96,7 +96,8 @@ test('working, single agent: no numbers, no headings, no Agent column; Agents fo
     expect(all).not.toContain('Step |') // no column headings
     expect(all).not.toMatch(/\b1\. \|/) // no step numbers
     expect(all).toContain('Softer completed steps and agents | Working')
-    expect(await arrow(ui, 'agents')).toBe('▸') // folded: Main is alone
+    // Folded: Main is alone. The terminal keeps the small arrow (its fonts may lack ⏵).
+    expect(await arrow(ui, 'agents')).toBe(surface === 'terminal' ? '▸' : '⏵')
     expect(all).not.toContain('npm test -- auth')
     expect(all.indexOf('Agents')).toBeLessThan(all.indexOf('Context'))
     await ui.unmount()
@@ -127,7 +128,7 @@ test('waiting, multi-agent: headings Step/Agent/Status, agents in the plan, no s
   expect(await colorOf(ui, /^ · 1 issue$/)).toBe('#FF8986') // only the issue is red
   expect(all).toContain('Run and fix tests | Reviewer | Reviewer | Waiting')
   expect(all).toMatch(/Review the change | Main | Main | Pending | (?!d)/) // pending: no time
-  expect(await arrow(ui, 'agents')).toBe('▾') // helpers: open
+  expect(await arrow(ui, 'agents')).toBe('⏷') // helpers: open
   expect(all).toContain('Review the session fix') // agent line without "Step N ·"
   expect(all).not.toMatch(/Step \d+ ·/)
   expect(all.indexOf('Reviewer · Review the session fix · Sonnet')).toBeLessThan(all.indexOf('Main · Opus'))
@@ -169,7 +170,7 @@ test('a helper joining switches to the multi-agent plan and opens Agents; finish
   await $.turn.start({ text: 'Join', turnId: 't1' })
   await plan($, [{ content: 'Look around', status: 'in_progress' }], 'p1')
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▸')
+  expect(await arrow(ui, 'agents')).toBe('⏵')
   await ui.unmount()
 
   agents = [EXPLORE]
@@ -179,7 +180,7 @@ test('a helper joining switches to the multi-agent plan and opens Agents; finish
   await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   let all = await textOf(ui)
-  expect(await arrow(ui, 'agents')).toBe('▾')
+  expect(await arrow(ui, 'agents')).toBe('⏷')
   expect(all).toContain('Step | Agent | Status')
   await ui.unmount()
 
@@ -201,13 +202,13 @@ test('Agents: folded only while it repeats the plan; each situation keeps its ow
   // No plan: Agents is the only place the work shows, so it is open.
   await $.turn.start({ text: 'A question', turnId: 't1' })
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▾')
+  expect(await arrow(ui, 'agents')).toBe('⏷')
   await ui.unmount()
 
   // Main alone with a plan: it repeats the plan, folded; the person opens then folds it.
   await plan($, [{ content: 'Do it', status: 'in_progress' }], 'p1')
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▸')
+  expect(await arrow(ui, 'agents')).toBe('⏵')
   await ui.press({ key: 'sec-agents' } as never)
   await ui.press({ key: 'sec-agents' } as never)
   await ui.unmount()
@@ -217,14 +218,14 @@ test('Agents: folded only while it repeats the plan; each situation keeps its ow
   await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
   await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▾')
+  expect(await arrow(ui, 'agents')).toBe('⏷')
   // Folded now, with a helper: that choice is kept for this situation.
   await ui.press({ key: 'sec-agents' } as never)
   await ui.unmount()
   await $.turn.start({ text: 'y', turnId: 'a2', agentId: 'ag1' })
   await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▸')
+  expect(await arrow(ui, 'agents')).toBe('⏵')
   await ui.unmount()
 })
 
@@ -315,12 +316,12 @@ test('done: sage Done with elapsed, title, outcome line, everything folded, Rece
   expect(all).toMatch(/\d+:\d\d elapsed/)
   expect(all).toContain('1 file changed · 0 unresolved')
   expect(all).toContain('Task plan | 1 of 1 complete')
-  expect(await arrow(ui, 'plan')).toBe('▸')
+  expect(await arrow(ui, 'plan')).toBe('⏵')
   expect(all).toContain('Agents | 1 done')
-  expect(await arrow(ui, 'agents')).toBe('▸')
-  expect(await arrow(ui, 'files')).toBe('▾') // done: what changed is open
+  expect(await arrow(ui, 'agents')).toBe('⏵')
+  expect(await arrow(ui, 'files')).toBe('⏷') // done: what changed is open
   expect(all).toContain('a.ts')
-  expect(await arrow(ui, 'recent')).toBe('▸')
+  expect(await arrow(ui, 'recent')).toBe('⏵')
   expect(all).not.toContain('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ | Task') // no progress bar
   await ui.unmount()
 })
@@ -335,7 +336,7 @@ test('idle: neutral heading, "No task running", Recent tasks open, footer', asyn
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const all = await textOf(ui)
   expect(all.startsWith('Idle | No task running')).toBe(true)
-  expect(await arrow(ui, 'recent')).toBe('▾')
+  expect(await arrow(ui, 'recent')).toBe('⏷')
   expect(all).toContain('Context')
   expect(all).not.toContain('Task plan')
   await ui.unmount()
@@ -427,7 +428,7 @@ test('an unresolved failure is listed with its error, and can be dismissed', asy
   await $.tool.call({ tool: 'Bash', command: 'npm run build', tool_use_id: 'x1' })
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await arrow(ui, 'unresolved')).toBe('▾') // open by default: it shows what failed
+  expect(await arrow(ui, 'unresolved')).toBe('⏷') // open by default: it shows what failed
   expect(await textOf(ui)).toContain('Cannot find module')
   await ui.press({ key: 'dismiss-x1' } as never)
   expect(await textOf(ui)).not.toContain('Unresolved')
@@ -1000,17 +1001,17 @@ test('open/folded choices last across tasks and demo runs; defaults only for unt
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.command.run({ command: 'activity-demo', args: '' } as never) // several agents: Agents open by default
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▾')
+  expect(await arrow(ui, 'agents')).toBe('⏷')
   await ui.press({ key: 'sec-agents' } as never) // the person folds it
-  expect(await arrow(ui, 'agents')).toBe('▸')
+  expect(await arrow(ui, 'agents')).toBe('⏵')
   await ui.unmount()
 
   // Another demo run, then a real task: still folded, as they chose.
   await $.command.run({ command: 'activity-demo', args: 'multi' } as never)
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▸')
+  expect(await arrow(ui, 'agents')).toBe('⏵')
   // Files, never touched, still follows its default (folded while working).
-  expect(await arrow(ui, 'files')).toBe('▸')
+  expect(await arrow(ui, 'files')).toBe('⏵')
   await ui.unmount()
 
   await $.turn.start({ text: 'A new task', turnId: 't9' })
@@ -1023,7 +1024,7 @@ test('open/folded choices last across tasks and demo runs; defaults only for unt
   await $.turn.start({ text: 'And another', turnId: 't10' })
   await $.tool.call({ tool: 'Edit', file_path: '/repo/b.ts', old_string: 'a', new_string: 'b', tool_use_id: 'e10' } as never)
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'files')).toBe('▾') // stays open in the next task
+  expect(await arrow(ui, 'files')).toBe('⏷') // stays open in the next task
   await ui.unmount()
 })
 
@@ -1036,14 +1037,14 @@ test('/activity reset puts every section back to its default', async ($, on) => 
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   await ui.press({ key: 'sec-agents' } as never) // fold it
   await ui.press({ key: 'sec-files' } as never) // open it
-  expect(await arrow(ui, 'agents')).toBe('▸')
+  expect(await arrow(ui, 'agents')).toBe('⏵')
   await ui.unmount()
 
   const out = await $.command.run({ command: 'activity', args: 'reset' } as never)
   expect((out as { text?: string }).text).toContain('defaults')
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▾')
-  expect(await arrow(ui, 'files')).toBe('▸')
+  expect(await arrow(ui, 'agents')).toBe('⏷')
+  expect(await arrow(ui, 'files')).toBe('⏵')
   await ui.unmount()
 
   const bad = await $.command.run({ command: 'activity', args: 'nope' } as never)
@@ -1067,7 +1068,7 @@ test('background agents still running from an earlier message are listed, and st
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
 
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  if ((await arrow(ui, 'agents')) === '▸') await ui.press({ key: 'sec-agents' } as never)
+  if ((await arrow(ui, 'agents')) === '⏵') await ui.press({ key: 'sec-agents' } as never)
   let all = await textOf(ui)
   expect(all).toContain('code-reviewer')
   expect(all).toContain('qa-runner')
@@ -1108,7 +1109,7 @@ test('a plan stays through follow-up questions while its helpers run, then gives
 
   // The QA step stays Working after the reply: its helper is still running.
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  if ((await arrow(ui, 'plan')) === '▸') await ui.press({ key: 'sec-plan' } as never)
+  if ((await arrow(ui, 'plan')) === '⏵') await ui.press({ key: 'sec-plan' } as never)
   let all = await textOf(ui)
   expect(all).toContain('1 of 3 complete')
   expect(all).toMatch(/QA run and verifier[^]*Working/)
@@ -1117,7 +1118,7 @@ test('a plan stays through follow-up questions while its helpers run, then gives
   // A follow-up question: the plan is still shown, with its helper in the Agent column.
   await $.turn.start({ text: 'why is it taking so long?', turnId: 't2' })
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  if ((await arrow(ui, 'plan')) === '▸') await ui.press({ key: 'sec-plan' } as never)
+  if ((await arrow(ui, 'plan')) === '⏵') await ui.press({ key: 'sec-plan' } as never)
   all = await textOf(ui)
   expect(all).toContain('why is it taking so long?') // the title is the new message
   expect(all).toContain('1 of 3 complete')
@@ -1163,7 +1164,7 @@ test('a new plan replaces a carried one', async ($, on) => {
     { content: 'Rename in the docs', status: 'pending' },
   ], 'p2')
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  if ((await arrow(ui, 'plan')) === '▸') await ui.press({ key: 'sec-plan' } as never)
+  if ((await arrow(ui, 'plan')) === '⏵') await ui.press({ key: 'sec-plan' } as never)
   const all = await textOf(ui)
   expect(all).toContain('0 of 2 complete')
   expect(all).toContain('Rename in the manifest')
@@ -1216,7 +1217,7 @@ test('a message with only a screenshot starts a new task, and its plan is checke
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
 
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  if ((await arrow(ui, 'plan')) === '▸') await ui.press({ key: 'sec-plan' } as never)
+  if ((await arrow(ui, 'plan')) === '⏵') await ui.press({ key: 'sec-plan' } as never)
   const all = await textOf(ui)
   expect(all).toContain('Sent an image') // its own task, not the last message's
   expect(all).not.toContain("Your version doesn't match the mockup.")
@@ -1278,11 +1279,11 @@ test('work still in flight after a reply shows in a Background section and the s
 
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
-  expect(await arrow(ui, 'background')).toBe('▾')
+  expect(await arrow(ui, 'background')).toBe('⏷')
   expect(all).toContain('Saved checks on the second phone')
   expect(all).not.toContain('Old build')
   expect(all).toContain('1 running · 1 done') // Agents: the QA agent still at work, Main done
-  expect(await arrow(ui, 'agents')).toBe('▾') // open while a helper still runs
+  expect(await arrow(ui, 'agents')).toBe('⏷') // open while a helper still runs
   await ui.unmount()
 
   const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
@@ -1358,7 +1359,7 @@ test('a choice saved in one chat does not undo a choice another chat made', asyn
   expect(saved.chosen).toEqual({ files: true, 'agents-shown': false }) // both kept
 })
 
-test('a section folded in another chat folds here too, and a reset elsewhere clears it here', async ($, on) => {
+test('a section folded in another chat leaves this chat as it is', async ($, on) => {
   const store = new Map<string, unknown>()
   engine(on, [], store)
   on('tool.call', () => ({ result: {} }) as never)
@@ -1367,21 +1368,30 @@ test('a section folded in another chat folds here too, and a reset elsewhere cle
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Fix it', turnId: 't1' })
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▾') // no plan: open by default
+  expect(await arrow(ui, 'agents')).toBe('⏷') // no plan: open by default
   await ui.unmount()
 
-  // The person folds Agents in another chat, after this one started.
+  // The person folds Agents in another chat, after this one started: not read here.
   store.set('prefs', { chosen: { 'agents-shown': false } })
   await $.turn.start({ text: 'And this', turnId: 't2' })
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▸')
+  expect(await arrow(ui, 'agents')).toBe('⏷')
   await ui.unmount()
+})
 
-  // A reset in another chat: back to the default here too.
-  store.set('prefs', { showEarlier: false, showDone: false, toggled: [], flipped: [], chosen: {} })
-  await $.turn.start({ text: 'Once more', turnId: 't3' })
-  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▾')
+test('a new chat starts with the latest saved choice for each section', async ($, on) => {
+  const store = new Map<string, unknown>()
+  // Agents folded in one chat, Files opened in another.
+  store.set('prefs', { chosen: { 'agents-shown': false, files: true } })
+  engine(on, [], store)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix it', turnId: 't1' })
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b', tool_use_id: 'e1' })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'agents')).toBe('⏵')
+  expect(await arrow(ui, 'files')).toBe('⏷')
   await ui.unmount()
 })
 
@@ -1400,7 +1410,7 @@ test('Agents is open whenever helpers took part, finished or not; folded when Ma
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await textOf(ui)).toContain('✓ Done')
-  expect(await arrow(ui, 'agents')).toBe('▾')
+  expect(await arrow(ui, 'agents')).toBe('⏷')
   await ui.unmount()
 })
 
@@ -1489,7 +1499,7 @@ test('agent timing: hour-plus durations fit, long names are trimmed, durations s
 
 // ---------- Review fixes ----------
 
-test('a fold choice whose save fails is kept, retried, and never undone by the read-back', async ($, on) => {
+test('a fold choice whose save fails still stands in this chat', async ($, on) => {
   let failing = false
   const store = new (class extends Map<string, unknown> {
     override set(k: string, v: unknown) {
@@ -1505,20 +1515,16 @@ test('a fold choice whose save fails is kept, retried, and never undone by the r
   await $.turn.start({ text: 'One', turnId: 't1' })
   failing = true // from now on the store refuses writes of the choices
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▸')
+  expect(await arrow(ui, 'agents')).toBe('⏵')
   await ui.press({ key: 'sec-agents' } as never) // the save fails
   await ui.unmount()
 
-  // A read-back (each message runs one): the click still stands.
+  // The next message: the click still stands (later chats just won't start with it).
   await $.turn.start({ text: 'Two', turnId: 't2' })
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await arrow(ui, 'agents')).toBe('▾')
+  expect(await arrow(ui, 'agents')).toBe('⏷')
   await ui.unmount()
-
-  // Once the store takes writes again, the retry saves it.
-  failing = false
-  await $.turn.start({ text: 'Three', turnId: 't3' })
-  expect((store.get('prefs') as { chosen?: Record<string, boolean> }).chosen?.['agents-shown']).toBe(true)
+  expect((store.get('prefs') as { chosen?: Record<string, boolean> }).chosen?.['agents-shown']).toBe(false)
 })
 
 test('only the fold choices are shared: a step filter saved by an older version stays out', async ($, on) => {
@@ -1533,7 +1539,7 @@ test('only the fold choices are shared: a step filter saved by an older version 
   await $.tool.call({ tool: 'Bash', command: 'npm test', tool_use_id: 'c1' })
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
-  expect(await arrow(ui, 'actions')).toBe('▾') // the shared choice applies
+  expect(await arrow(ui, 'actions')).toBe('⏷') // the shared choice applies
   expect(all).not.toContain('Only actions in step') // the old filter does not
   await ui.unmount()
 })
@@ -1678,7 +1684,7 @@ test('a step Claude starts in an automated turn after the task ended is ticked o
   await $.tool.call({ tool: 'mcp__ccd_turn__update_plan', tool_use_id: 'p2', advance: true } as never)
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  if ((await arrow(ui, 'plan')) === '▸') await ui.press({ key: 'sec-plan' } as never)
+  if ((await arrow(ui, 'plan')) === '⏵') await ui.press({ key: 'sec-plan' } as never)
   const all = await textOf(ui)
   expect(all).toContain('✓ Done')
   expect(all).toContain('3 of 3 complete')
@@ -2028,13 +2034,13 @@ test('verification: counts only as the output states them; a failure opens the s
   await $.tool.call({ tool: 'Bash', command: 'npm test', tool_use_id: 'v1' })
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await verifySummary(ui)).toBe('63 tests passed')
-  expect(await arrow(ui, 'verification')).toBe('▸') // folded while it passes
+  expect(await arrow(ui, 'verification')).toBe('⏵') // folded while it passes
   await ui.unmount()
 
   await $.tool.call({ tool: 'Bash', command: 'npx vitest run', tool_use_id: 'v2' })
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await verifySummary(ui)).toBe('2 tests failed')
-  expect(await arrow(ui, 'verification')).toBe('▾') // open: it failed
+  expect(await arrow(ui, 'verification')).toBe('⏷') // open: it failed
   expect(await textOf(ui)).toContain('61 passed · 2 failed')
   await ui.unmount()
 })
@@ -2073,13 +2079,13 @@ test('verification: code changed after tests passed is gray while working, amber
   await edit($, '/repo/hooks/register.tsx', 'e2')
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await verifySummary(ui)).toBe('Changed since tests')
-  expect(await arrow(ui, 'verification')).toBe('▸')
+  expect(await arrow(ui, 'verification')).toBe('⏵')
   await ui.unmount()
 
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await verifySummary(ui)).toBe('Changes after tests')
-  expect(await arrow(ui, 'verification')).toBe('▾')
+  expect(await arrow(ui, 'verification')).toBe('⏷')
   const summary = (await ui.find({ type: 'Text', text: 'Changes after tests' })) as { props: { color?: string } }
   expect(summary.props.color).toBe('#FFBE58')
   expect(await textOf(ui)).toContain('register.tsx changed after tests ran.')

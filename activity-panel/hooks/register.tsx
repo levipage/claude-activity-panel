@@ -473,7 +473,8 @@ const liveText = (a: Action): string => {
 
 // One-cell symbols only, so every row's label starts in the same column.
 const iconFor = (tool: string): string => {
-  if (tool === 'Bash' || tool === 'PowerShell') return '>'
+  // A shell prompt's λ (as in Cmder): a > read as a fold arrow beside the sections' arrows.
+  if (tool === 'Bash' || tool === 'PowerShell') return 'λ'
   if (tool === 'Read') return '·'
   if (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' || tool === 'NotebookEdit') return '+'
   if (tool === 'Grep' || tool === 'Glob' || tool === 'WebSearch') return '?'
@@ -562,37 +563,12 @@ let durations: Durations = {}
 let lastAgentPoll = 0
 let lastRefresh = 0
 let lastTick = 0
-let lastChoiceSync = 0
-// Open/folded choices this chat made that are not in the shared store yet: saving, or
-// a save that failed (retried). They win over the stored copy until saved, so a read-back
-// that started before a click can never undo it.
-const unsaved: Record<string, boolean> = {}
 // How many images the last message carried when it had no text (0 otherwise), and
 // when it was sent: the turn it starts follows at once, so an older one is stale (a
 // message that never started a turn must not make a later continuation a new task).
 let imagesOnly = 0
 let imagesAt = 0
 const IMAGES_FRESH_MS = 10_000
-
-// Picks up open/folded choices made in other chats since this one started: every chat
-// keeps its own copy of them, so without this a section the person opened elsewhere
-// stays folded here. The shared copy is the truth (a reset elsewhere clears them here
-// too); only the choices are taken, this chat's view state stays.
-async function syncChoices($: EngineInterface) {
-  // Choices whose save failed are tried again first, and win over the stored copy until
-  // they are saved: the read-back must never undo a click.
-  for (const [id, open] of Object.entries(unsaved)) await saveChoice($, id, open)
-  const stored = (await $.store.get('prefs')) as Prefs | undefined
-  if (!stored || typeof stored !== 'object') return
-  const base = stored.chosen && typeof stored.chosen === 'object' ? stored.chosen : {}
-  // The unsaved choices are read at the moment of writing, not before the store read:
-  // a click made meanwhile stays.
-  await update($, prefs, (p): Prefs => {
-    const chosen = { ...base, ...unsaved }
-
-    return JSON.stringify(p.chosen ?? {}) === JSON.stringify(chosen) ? p : { ...p, chosen }
-  })
-}
 
 // ---------- Debug file (only where a `debug` folder sits in the mod's folder) ----------
 // What the engine last told this mod, raw, so a wrong-looking panel can be checked
@@ -829,26 +805,22 @@ async function noteMode($: EngineInterface, mode?: string, effort?: { level?: st
 }
 
 // Opening it is the person's wish to see it: remembered, so the next session opens it too.
-// Saves one open/folded choice into the choices every chat shares, leaving the others
-// as they are (another chat may have changed them since this one started).
-// Only the choices are shared: this chat's view state (filters, "show earlier") stays
-// its own. A failed save is kept in `unsaved` and tried again by syncChoices.
+// Fold choices belong to each chat; the store only keeps the latest choice per section,
+// for chats that start later (read once, at session start). A chat never reads them back
+// while it runs: live syncing between chats lost clicks to races.
+// Saves one choice, leaving the others as they are: another chat may have saved newer
+// ones since this chat started, and writing this chat's whole set would undo them.
+// Only the choices are saved: view state (filters, "show earlier") stays the chat's own.
 async function saveChoice($: EngineInterface, id: string, open: boolean) {
-  try {
-    const stored = (await $.store.get('prefs')) as Prefs | undefined
-    const chosen = stored && typeof stored === 'object' && stored.chosen && typeof stored.chosen === 'object' ? stored.chosen : {}
-    await $.store.set('prefs', { chosen: { ...chosen, [id]: open } })
-    // Saved, unless the person clicked it again meanwhile (that click saves itself).
-    if (unsaved[id] === open) delete unsaved[id]
-  } catch {
-    if (unsaved[id] === undefined) unsaved[id] = open
-  }
+  const stored = (await $.store.get('prefs')) as Prefs | undefined
+  const chosen = stored && typeof stored === 'object' && stored.chosen && typeof stored.chosen === 'object' ? stored.chosen : {}
+  await $.store.set('prefs', { chosen: { ...chosen, [id]: open } })
 }
 
-// A click on a section's arrow: shown at once, saved to the shared store afterwards.
-// Waiting for the store first made clicks feel ignored while it was slow.
+// A click on a section's arrow: shown at once, saved for later chats afterwards (the
+// store is shared and its lock can be slow). A failed save only means later chats
+// don't start with it; this chat keeps the click.
 async function chooseNow($: EngineInterface, id: string, open: boolean) {
-  unsaved[id] = open
   await update($, prefs, x => ({ ...x, chosen: { ...(x.chosen ?? {}), [id]: open } }))
   void saveChoice($, id, open).catch(() => undefined)
 }
@@ -1288,10 +1260,6 @@ async function pollAgents($: EngineInterface) {
 
 async function tick($: EngineInterface) {
     const t = await $.clock.now()
-    if (t - lastChoiceSync >= 3000) {
-      lastChoiceSync = t
-      await syncChoices($).catch(() => undefined)
-    }
     const s = await read($, snap)
     // Outside a running task the panel still redraws once a minute, and at once when a
     // limit window's reset time passes, so the footer's "Resets in" stays current.
@@ -1373,12 +1341,13 @@ export const register: Register = on => {
       const stored = (await $.store.get('durations')) as Durations | undefined
       if (stored && typeof stored === 'object') durations = stored
       const storedPrefs = (await $.store.get('prefs')) as Prefs | undefined
-      // Only the person's open/folded choices (chosen) carry over between sessions; the
-      // view state (filters, "show earlier") is each chat's own, even where an older
-      // version saved it to the store.
+      // A new chat starts with the latest saved choice for each section (read once, never
+      // again while it runs). Only the open/folded choices (chosen) carry over; the view
+      // state (filters, "show earlier") is each chat's own, even where an older version
+      // saved it to the store. A click made before this read finished wins.
       if (storedPrefs && typeof storedPrefs === 'object' && storedPrefs.chosen && typeof storedPrefs.chosen === 'object') {
         const chosen = storedPrefs.chosen
-        await update($, prefs, (p): Prefs => ({ ...p, chosen }))
+        await update($, prefs, (p): Prefs => ({ ...p, chosen: { ...chosen, ...(p.chosen ?? {}) } }))
       }
       const storedRecent = (await $.store.get('recent')) as Summary[] | undefined
       if (Array.isArray(storedRecent)) {
@@ -1433,9 +1402,8 @@ export const register: Register = on => {
   on('command.run', { command: 'activity' }, async ($, e) => {
     const arg = (e.args ?? '').trim().toLowerCase()
     if (arg === 'reset') {
-      // Forget the person's open/folded choices: every section follows its default again.
-      // The shared copy first, so the sync from it can't bring them back.
-      for (const id of Object.keys(unsaved)) delete unsaved[id]
+      // Forget the person's open/folded choices: every section follows its default again,
+      // here and in chats started later (other open chats keep theirs).
       await $.store.set('prefs', { chosen: {} }).catch(() => undefined)
       await update($, prefs, (p): Prefs => ({ ...p, chosen: {} }))
       await openPane($)
@@ -1479,8 +1447,6 @@ export const register: Register = on => {
     const noted = imagesOnly
     imagesOnly = 0
     try {
-      // Picked up in the background: the store is shared and its lock can be slow.
-      void syncChoices($).catch(() => undefined)
       const t = await $.clock.now()
       mainTurnAt = t
       const images = noted && t - imagesAt <= IMAGES_FRESH_MS ? noted : 0
@@ -2021,9 +1987,8 @@ export const register: Register = on => {
     const t = Math.max(await $.clock.now(), s.endedAt ?? 0, s.startedAt ?? 0)
     const placement = (e.props as { placement?: string }).placement
     const cols = Math.max(24, (e.props as { bodyColumns?: number }).bodyColumns ?? 60)
-    // This chat's view state only. Open/folded choices are saved one by one (saveChoice):
-    // every chat shares the saved choices, so writing this chat's whole set would undo
-    // choices made in other chats since it started.
+    // This chat's view state only. Open/folded choices go through chooseNow, which also
+    // saves each one for chats started later.
     const setPrefs = (fn: (x: Prefs) => Prefs) => async () => {
       await update($, prefs, fn)
     }
@@ -2128,8 +2093,10 @@ export const register: Register = on => {
     // which then wins over any default (so a default that changes, e.g. Agents opening
     // when a helper joins, never undoes it). Choices last across tasks and sessions.
     const isOpen = (id: string, dflt: boolean) => p.chosen?.[id] ?? dflt
-    // Saved to the shared copy first, so the sync from it can't undo the click.
     const choose = (id: string, open: boolean) => () => chooseNow($, id, open)
+    // Fold arrows: the desktop draws a Button natively and ignores text size, so a bigger
+    // arrow takes a bigger glyph (⏵ ⏷, a size up from ▸ ▾). Terminal fonts may lack them.
+    const [shutArrow, openArrow] = e.surface === 'terminal' ? ['▸', '▾'] : ['⏵', '⏷']
     // `choice` names the saved choice when one section keeps separate ones per situation
     // (Agents); otherwise it is the section's id.
     // `summaryColor` colours only the summary on the right (the heading stays as it is).
@@ -2140,7 +2107,7 @@ export const register: Register = on => {
         <Box key={`fold-${id}`} flexDirection="column" paddingTop={1}>
           <Box justifyContent="space-between" gap={2}>
             <Box gap={1} alignItems="center" flexShrink={0}>
-              <Button key={`sec-${id}`} plain dimColor={!color} label={open ? '▾' : '▸'} onPress={choose(choice, !open)} />
+              <Button key={`sec-${id}`} plain dimColor={!color} label={open ? openArrow : shutArrow} onPress={choose(choice, !open)} />
               <Text size="heading" weight="semibold" bold color={color ?? C.text}>
                 {label}
               </Text>
@@ -2587,7 +2554,7 @@ export const register: Register = on => {
         {ordered.filter(a => rank(a) < 2 || !foldFinished).map(agentEntry)}
         {foldFinished && (
           <Button key="done-fold" plain dimColor onPress={setPrefs(x => ({ ...x, showDone: true }))}>
-            ▸ {plural(finished.length, 'finished agent')}: {finished.map(a => `${a.name} ${fmt((a.endedAt ?? t) - a.startedAt)}`).join(', ')}
+            {shutArrow} {plural(finished.length, 'finished agent')}: {finished.map(a => `${a.name} ${fmt((a.endedAt ?? t) - a.startedAt)}`).join(', ')}
           </Button>
         )}
       </Box>

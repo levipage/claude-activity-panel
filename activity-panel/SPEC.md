@@ -25,7 +25,7 @@ Source of truth: the Working / Done / Idle reference renderings and implementati
 | Unresolved | Red; hidden when none. Failure, first error line, step, time ago, Show / Dismiss. |
 | Files | Changed files (middle-trimmed paths, +green −red), then the files only read. |
 | All actions | Subdued monospace; type mark, label, duration, result (✓ / ✗ / "fixed" in gray). |
-| Recent tasks | ✓, or ✗ for a reply that failed (an error or a refusal); title; a gray "2 unresolved" when failures were left over; duration. The open/folded choice is remembered (shared by every chat). |
+| Recent tasks | ✓, or ✗ for a reply that failed (an error or a refusal); title; a gray "2 unresolved" when failures were left over; duration. The open/folded choice is remembered (each chat keeps its own; new chats start with the latest). |
 | Footer | Divider (1 px, #404040); settings (model · effort · mode, #929292); three equal metric columns (Context, 5-hour, Weekly), 4 cells apart (3, then 2, when narrow). "Balanced Blue", two rows per metric: label (#D0D0D0, regular) left, and right the percentage (#CCCCCC, regular, body size, never wraps) with a miniature meter one cell after it; then details (footnote size, #979797): for a limit, "Resets in 2h 6m" (rounded up, never "0m"); once its reset time has passed, the window reads as reset, 0% with an empty meter and "Reset at 3:00 PM" ("Reset Mon 3:00 PM" on an earlier day), until the next response reports the new window (limits come only with responses). The panel redraws once a minute outside a task, and at once when a reset passes. Miniature meter: SVG, 32 × 12 px, rounded track (#424242, radius 4) with a 2 px inset fill up to 28 × 8 (radius 2, #6A94C1), at least 2 px above 0%; never stretched; left out when a column is under 16 cells. Terminal (no SVG): a 4-cell text meter. Under 90% neutral · 90–94% muted amber percentage · 95–99% amber percentage and fill · 100% red. Each metric on its own. |
 
 ## Status bar (above the message box)
@@ -58,7 +58,7 @@ Agents, working or done: folded only while it repeats the plan, that is Main wor
 
 Recent tasks and typical command durations are shared the same way: this chat's new entry is merged into what the store holds now, never its whole copy written back.
 
-Choices are saved one at a time into the store every chat shares (read it, change that one section, write it back): saving a chat's whole set would undo choices made in other chats since it started. Every chat also reads them back from the store (every 3 s and at each new message), which replaces its own copy: a section opened in one chat opens in the others, and a reset in one clears them all. A click is saved to the store before this chat applies it, so the read-back can't undo it; a save that fails is kept and retried, and wins over the stored copy until it is saved. Only the choices go in the store: filters and "show earlier" are each chat's own.
+Fold choices belong to each chat: a click changes only that chat, and nothing another chat does changes it while it runs. Each click is also saved to the store, one section at a time (read it, change that one section, write it back; saving a chat's whole set would undo newer choices saved by other chats). A new chat reads them once at start, so it opens with the latest choice for each section, possibly from different chats. A save that fails only means later chats don't start with that choice. `/activity reset` clears this chat's choices and the saved ones; other open chats keep theirs. Only the choices go in the store: filters and "show earlier" are each chat's own. (Until Dec 2026 chats also read the choices back from each other every few seconds; the races that made clicks look ignored or come undone led to dropping that.)
 
 Open and closed choices are stored as the person's own choice (open or closed) and always win over defaults. They last across tasks, demo runs and sessions, until the person clicks again; defaults apply only to sections never opened or folded. `/activity reset` forgets every choice, so all sections follow their defaults again.
 
@@ -105,7 +105,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## Rendering rules
 
 - Widths are character cells. The desktop font is proportional and bold is wider, so columns get slack.
-- No double-width emoji, no oversized dots. Arrows ▸ ▾ only on sections that expand.
+- No double-width emoji, no oversized dots. Arrows ⏵ ⏷ (▸ ▾ in the terminal) only on sections that expand: a size up from ▸ ▾, which looked too small. Commands in All actions start with a prompt sign `λ` (as in Cmder), not `>`, which read as one more fold arrow.
 - Monospace only for clocks, numbers, commands and paths.
 - Live clocks are their own small components, so the panel doesn't redraw every second.
 - Narrow (< 60 cells): the plan drops its Agent column.
@@ -123,7 +123,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 ## Section headings
 
-- Heading-size, semibold labels. The small gray ▸/▾ before each is the button (the desktop draws a Button natively and ignores text size inside it, so the label sits beside it as plain heading-size text).
+- Heading-size, semibold labels. The small gray ⏵/⏷ before each is the button (the desktop draws a Button natively and ignores text size inside it, so the label sits beside it as plain heading-size text).
 - Every bar (plan progress, footer meters) is sized by percentage. Desktop/phones: two Boxes, fill and track, each 0.15 of a row tall (about 3 px; xs was about 6 px, too thick), with an xs gap above and below; a run of ━ there is redrawn in the app's own colour, so its colour never showed. Terminal: a run of ━ clipped to each share.
 - Footer percentages: heading size, regular weight.
 
@@ -226,5 +226,5 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## Long lists and fold clicks
 
 - Long lists start short: Changed shows 10 files, Read only 5, Unresolved 3, then a plain "Show N more" button (the style of "Show earlier"); open, it reads "Show fewer". Never "Show 1 more": one extra row is just shown. Kept per task, like "Show earlier" (a new task starts short). All actions already shows its last 8 with "Show N earlier", and Agents folds finished helpers past 3.
-- A click on a section's arrow redraws at once and is saved to the shared store afterwards. Waiting for the store first made clicks feel ignored while it was slow. Until saved, the click wins over the store's copy, and the read-back from other chats takes not-yet-saved clicks at the moment it writes, so a read-back that began before a click can't undo it.
-- Checked in the panel preview (`tools/preview`, view `long`).
+- A click on a section's arrow redraws at once and is saved to the store afterwards. Waiting for the store first made clicks feel ignored while it was slow. Chats no longer read choices back from each other while running, so nothing can undo a click.
+- Checked in the panel preview (`tools/preview/config.js`, view `long`).
