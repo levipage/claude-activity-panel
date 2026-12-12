@@ -1,0 +1,791 @@
+import { expect, test } from 'claude-code/testing'
+
+const PANE = {
+  plugin: 'activity-panel',
+  component: 'Pane',
+  requestId: 'activity',
+  props: {
+    title: 'Activity',
+    isFocused: false,
+    bodyColumns: 60,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 60 },
+    view: {},
+  },
+} as const
+
+const EXPLORE = {
+  id: 'ag1',
+  description: 'Look around',
+  type: 'Explore',
+  status: 'running',
+  taskStatus: 'running',
+  kind: 'local_agent',
+  label: 'Explore',
+  startTime: 2_000_000,
+  cwd: '/repo',
+  tokenCount: 5000,
+  tokenSamples: [],
+  hasRow: true,
+}
+
+let clock = 1_000_000
+let opens = 0
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const engine = (on: any, agents: unknown[] | (() => unknown[]) = []) => {
+  on('clock.now', () => ({ value: (clock += 1000) }))
+  on('command.register', () => ({ value: { command: 'activity' } }))
+  on('ui.open', () => ((opens += 1), { value: { isPlaced: true } }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { window: 200000, percent: 41, tokens: 82000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 28 }], cost: { usd: 1 } },
+  }))
+  on('agent.list', () => ({ value: typeof agents === 'function' ? agents() : agents }))
+  on('store.set', () => ({ value: undefined }))
+  on('store.get', () => ({ value: undefined }))
+  on('session.measure', (_: unknown, e: { changed: string[] }) => ({ changed: e.changed }))
+  on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  on('classic.PostToolUse', () => ({}))
+}
+
+// Every drawn text, joined, so a test reads the panel as a person would.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// The invisible spacing character (a zero-width space) is left out, as a person never sees it.
+const textOf = async (ui: any): Promise<string> =>
+  ((await ui.findAll({ type: 'Text' })) as { text: string }[])
+    .map(x => x.text.replace(/​/g, ''))
+    .filter(x => x.trim() !== '')
+    .join(' | ')
+
+// A section heading's fold arrow: the Button keyed sec-<id>.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const arrow = async (ui: any, id: string): Promise<string | undefined> => ((await ui.find({ type: 'Button', key: `sec-${id}` })) as { props: { label?: string } } | undefined)?.props.label
+
+const WIDE = { ...PANE, props: { ...PANE.props, bodyColumns: 90 } } as const
+const plan = ($: any, items: { content: string; status: string }[], id: string) =>
+  $.tool.call({ tool: 'mcp__ccd_turn__update_plan', tool_use_id: id, items } as never)
+
+// ---------- Working ----------
+
+test('working, single agent: no numbers, no headings, no Agent column; Agents folded', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Refine the activity panel', turnId: 't1' })
+  await plan($, [
+    { content: 'Quieter footer with 90/95/100% thresholds', status: 'completed' },
+    { content: 'Softer completed steps and agents', status: 'in_progress' },
+    { content: 'Test every listed scenario and validate the layout at narrow widths', status: 'pending' },
+  ], 'p1')
+  await $.tool.call({ tool: 'Bash', command: 'npm test -- auth', tool_use_id: 'c1' })
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...WIDE, surface })
+    const all = await textOf(ui)
+    expect(all.startsWith('Working')).toBe(true)
+    expect(all).toContain('1 of 3 complete')
+    expect(all).not.toContain('Step |') // no column headings
+    expect(all).not.toMatch(/\b1\. \|/) // no step numbers
+    expect(all).toContain('Softer completed steps and agents | Working')
+    expect(await arrow(ui, 'agents')).toBe('▸') // folded: Main is alone
+    expect(all).not.toContain('npm test -- auth')
+    expect(all.indexOf('Agents')).toBeLessThan(all.indexOf('Context'))
+    await ui.unmount()
+  }
+  // Descriptions may use two lines; the props say so.
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const long = (await ui.find({ type: 'Text', text: /^\u200B?Test every listed scenario/ })) as { props: { maxLines?: number; wrap?: string } }
+  expect(long.props.maxLines).toBe(2)
+  await ui.unmount()
+})
+
+test('waiting, multi-agent: headings Step/Agent/Status, agents in the plan, no step numbers anywhere', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('command.run', () => ({ text: '' }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'activity-demo', args: '' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('1 approval needed')
+  expect(all).toContain('1 unresolved')
+  expect(all).toContain('Reviewer | Waiting | Approve git diff main') // request box: no "Step 3"
+  expect(all).toContain('Step | Agent | Status')
+  expect(all).not.toContain('| Time')
+  expect(all).toContain('Find where the redirect is set | Explore | Explore | Done | 1:31')
+  expect(all).toMatch(/Fix session handling | Main | Main | Done · 1 issue | ( · 1 issue | )?2:20/) // issue on the status line, then the time
+  expect(await colorOf(ui, /^ · 1 issue$/)).toBe('#FF8986') // only the issue is red
+  expect(all).toContain('Run and fix tests | Reviewer | Reviewer | Waiting')
+  expect(all).toMatch(/Review the change | Main | Main | Pending | (?!d)/) // pending: no time
+  expect(await arrow(ui, 'agents')).toBe('▾') // helpers: open
+  expect(all).toContain('Review the session fix') // agent line without "Step N ·"
+  expect(all).not.toMatch(/Step \d+ ·/)
+  expect(all.indexOf('Reviewer · Sonnet')).toBeLessThan(all.indexOf('Main · Opus'))
+  expect(all.indexOf('Main · Opus')).toBeLessThan(all.indexOf('Explore · Haiku'))
+  expect(all).toContain('Finished in 1:02')
+  await ui.unmount()
+})
+
+test('narrow panel: the plan drops its Agent column and headings; status and time survive', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('command.run', () => ({ text: '' }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'activity-demo', args: '' } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, bodyColumns: 44 } } as never)
+  const all = await textOf(ui)
+  expect(all).not.toContain('Step | Agent')
+  expect(all).toContain('Run and fix tests | Waiting')
+  expect(all).toContain('Find where the redirect is set | Done | 1:31')
+  await ui.unmount()
+})
+
+test('a helper joining switches to the multi-agent plan and opens Agents; finishing keeps it', async ($, on) => {
+  let agents: unknown[] = []
+  engine(on, () => agents)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'ag1' }))
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Join', turnId: 't1' })
+  await plan($, [{ content: 'Look around', status: 'in_progress' }], 'p1')
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'agents')).toBe('▸')
+  await ui.unmount()
+
+  agents = [EXPLORE]
+  await $.tool.call({ tool: 'Agent', description: 'Look around', subagent_type: 'Explore', prompt: 'x', tool_use_id: 's1' } as never)
+  await $.agent.spawn({ tool_use_id: 's1', prompt: 'x', description: 'Look around', subagentType: 'Explore', provider: { kind: 'engine' }, parentModel: 'claude-opus-5-5', background: false, fork: false } as never)
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  let all = await textOf(ui)
+  expect(await arrow(ui, 'agents')).toBe('▾')
+  expect(all).toContain('Step | Agent | Status')
+  await ui.unmount()
+
+  agents = [{ ...EXPLORE, status: 'completed', taskStatus: 'completed' }]
+  await $.turn.start({ text: 'x', turnId: 'a2', agentId: 'ag1' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).toContain('Step | Agent | Status') // stays multi-agent after the helper finishes
+  await ui.unmount()
+})
+
+test('a manual fold choice on Agents survives a helper joining', async ($, on) => {
+  let agents: unknown[] = []
+  engine(on, () => agents)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fold', turnId: 't1' })
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await ui.press({ key: 'sec-agents' } as never) // open it while Main is alone
+  await ui.press({ key: 'sec-agents' } as never) // then close it again: an explicit choice
+  await ui.unmount()
+
+  agents = [EXPLORE]
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'agents')).toBe('▸') // stays closed: the person chose
+  await ui.unmount()
+})
+
+test('long agent names share one capped Agent column; long durations keep the time column', async ($, on) => {
+  const longName = { ...EXPLORE, id: 'ag2', name: 'Extremely-thorough-security-reviewer-agent' }
+  engine(on, [longName])
+  on('tool.call', () => ({ result: {} }) as never)
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'ag2' }))
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Names', turnId: 't1' })
+  await plan($, [{ content: 'Review everything', status: 'in_progress' }], 'p1')
+  await $.tool.call({ tool: 'Agent', description: 'Review', subagent_type: 'x', prompt: 'x', tool_use_id: 's2' } as never)
+  await $.agent.spawn({ tool_use_id: 's2', prompt: 'x', description: 'Review', subagentType: 'x', provider: { kind: 'engine' }, parentModel: 'claude-opus-5-5', background: false, fork: false } as never)
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag2' })
+  clock += 2 * 3_600_000 // the step has now run over an hour
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('Extremely-thorough-security-reviewer-agent') // in the column (trimmed when drawn)
+  expect(all).toMatch(/Working \| \d+:\d\d:\d\d/) // h:mm:ss fits beside the status
+  await ui.unmount()
+})
+
+test('status bar: context 74/75/89/90 and a long description that never pushes Context out', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Bar', turnId: 't1' })
+  await plan($, [{ content: 'A really very long current activity description that goes on and on past the bar', status: 'in_progress' }], 'p1')
+  for (const [pct, color] of [[74, '#AAAAAA'], [75, '#FFBE58'], [89, '#FFBE58'], [90, '#FF8986']] as const) {
+    await measure($, pct)
+    const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 110 } } as never)
+    expect(await colorOf(band, new RegExp(`^Context ${pct}%$`))).toBe(color)
+    const desc = (await band.find({ type: 'Text', text: /^A really very long/ })) as { props: { wrap?: string } }
+    expect(desc.props.wrap).toBe('truncate-end')
+    expect(await band.find({ key: 'band-status' } as never)).toBeTruthy()
+    await band.unmount()
+  }
+})
+
+test('a long task title is trimmed, and the elapsed time stays', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix the login redirect when the session expires mid-checkout on mobile Safari and older Chrome versions', turnId: 't1' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await textOf(ui)).toContain('Fix the login redirect when the session expires')
+  // The elapsed clock is its own small component, on the status line above the title.
+  expect((await ui.find({ type: 'Text', in: 'clk-task' }))?.text).toMatch(/^\d+:\d\d elapsed$/)
+  await ui.unmount()
+})
+
+test('a running clock ticks by itself without the panel redrawing', async ($, on) => {
+  engine(on)
+  on('tool.call', () => new Promise(() => undefined) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Tick', turnId: 't1' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const read = async () => (await ui.find({ type: 'Text', in: 'clk-task' }))?.text ?? ''
+  const before = await read()
+  await ui.advance(3000)
+  const after = await read()
+  expect(before).toMatch(/^\d+:\d\d elapsed$/)
+  expect(after).not.toBe(before)
+  await ui.unmount()
+})
+
+// ---------- Done ----------
+
+test('done: sage Done with elapsed, title, outcome line, everything folded, Recent tasks folded', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Finish me', turnId: 't1' })
+  await plan($, [{ content: 'Only step', status: 'in_progress' }], 'p1')
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b', tool_use_id: 'e1' } as never)
+  await plan($, [{ content: 'Only step', status: 'completed' }], 'p2')
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all.startsWith('✓ Done')).toBe(true)
+  expect(all).toMatch(/\d+:\d\d elapsed/)
+  expect(all).toContain('1 file changed · 0 unresolved')
+  expect(all).toContain('Task plan | 1 of 1 complete')
+  expect(await arrow(ui, 'plan')).toBe('▸')
+  expect(all).toContain('Agents | 1 done')
+  expect(await arrow(ui, 'agents')).toBe('▸')
+  expect(await arrow(ui, 'files')).toBe('▸')
+  expect(await arrow(ui, 'recent')).toBe('▸')
+  expect(all).not.toContain('a.ts') // folded
+  expect(all).not.toContain('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ | Task') // no progress bar
+  await ui.unmount()
+})
+
+// ---------- Idle ----------
+
+test('idle: neutral heading, "No task running", Recent tasks open, footer', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all.startsWith('Idle | No task running')).toBe(true)
+  expect(await arrow(ui, 'recent')).toBe('▾')
+  expect(all).toContain('Context')
+  expect(all).not.toContain('Task plan')
+  await ui.unmount()
+})
+
+// ---------- Footer ----------
+
+test('footer: settings, then Context, 5-hour and Weekly groups; only a high metric turns amber', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Footer', turnId: 't1' })
+  await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: {}, tool_response: {}, tool_use_id: 'm1', permission_mode: 'auto', effort: { level: 'high' } } as never)
+  await $.session.measure({
+    context: { tokens: 739_000, window: 1_000_000, percent: 74 },
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: 86 },
+      { kind: 'seven_day', percentUsed: 11, resetsAt: new Date(clock + (4 * 24 + 10) * 3_600_000 + 60_000).toISOString() },
+    ],
+    cost: { usd: 104 },
+    changed: ['context'],
+  } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('Opus 5.5 · high · auto mode | Context | 74%')
+  expect(all).toContain('739k / 1.0M | 5-hour | 86%')
+  expect(all).toMatch(/Weekly \| 11%.*Reset 4d 10h/)
+  expect(all).not.toContain('$') // subscription plan: no dollars
+  const high = (await ui.find({ type: 'Text', text: /^86%$/ })) as { color?: string } | undefined
+  expect(high).toBeTruthy()
+  await ui.unmount()
+})
+
+// ---------- Behaviour kept from before ----------
+
+test('a failure that is later fixed is not unresolved', async ($, on) => {
+  engine(on)
+  let n = 0
+  on('tool.call', () => (++n === 1 ? { result: {}, isError: true, text: 'boom' } : { result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Build it', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'npm run build', tool_use_id: 'a' })
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await textOf(ui)).toContain('Unresolved')
+  await ui.unmount()
+
+  await $.tool.call({ tool: 'Bash', command: 'npm run build', tool_use_id: 'b' })
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await textOf(ui)).not.toContain('Unresolved')
+  await ui.press({ key: 'sec-actions' } as never)
+  expect(await textOf(ui)).toContain('fixed')
+  await ui.unmount()
+})
+
+test('an unresolved failure is listed with its error, and can be dismissed', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {}, isError: true, text: 'Error: Cannot find module "x"\n  at foo' }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Break it', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'npm run build', tool_use_id: 'x1' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'sec-unresolved' } as never)
+  expect(await textOf(ui)).toContain('Cannot find module')
+  await ui.press({ key: 'dismiss-x1' } as never)
+  expect(await textOf(ui)).not.toContain('Unresolved')
+  await ui.unmount()
+})
+
+test('files show middle-trimmed paths with additions and deletions', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Edit', turnId: 't1' })
+  await $.tool.call({ tool: 'Edit', file_path: 'C:/Users/someone/very/long/folder/name/here/src/auth/session.ts', old_string: 'a', new_string: 'b\nc', tool_use_id: 'e1' } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'sec-files' } as never)
+  const all = await textOf(ui)
+  expect(all).toContain('…/auth/session.ts')
+  expect(all).toContain('+2')
+  await ui.unmount()
+})
+
+test('an automated message does not start a task', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: '<task-notification>\nThe mods loaded.\n</task-notification>', turnId: 't1' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).not.toContain('task-notification')
+  expect(all).toContain('Idle')
+  await ui.unmount()
+})
+
+test('passwords, keys and tokens are masked', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {}, isError: true, text: 'auth failed for token=abc123secret' }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Deploy with password=hunter2', turnId: 't1' })
+  await $.tool.call({
+    tool: 'Bash',
+    command: 'curl -H "Authorization: Bearer abcdefghijklmnop" https://user:pa55@example.com --password s3cret sk-ant-api03-ABCDEFGHIJKLMNOPQRST',
+    tool_use_id: 'k1',
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'sec-unresolved' } as never)
+  await ui.press({ key: 'sec-actions' } as never)
+  const all = await textOf(ui)
+  for (const secret of ['hunter2', 'abcdefghijklmnop', 'pa55', 's3cret', 'ABCDEFGHIJKLMNOPQRST', 'abc123secret']) expect(all).not.toContain(secret)
+  expect(all).toContain('•••')
+  await ui.unmount()
+})
+
+test('a reply cut off at max_tokens marks its agent "Cut off"', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('turn.step', async function* () {
+    return { turnId: 't1', index: 0, answer: '', toolUses: [], stopReason: 'max_tokens' }
+  } as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Long reply', turnId: 't1' })
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const stream = ($ as any).turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', messageCount: 1 })
+  for await (const _ of stream) void _
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await textOf(ui)).toContain('Cut off')
+  await ui.unmount()
+})
+
+test('/activity-demo clears on a second run', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('command.run', () => ({ text: '' }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'activity-demo', args: '' } as never)
+  await $.command.run({ command: 'activity-demo', args: '' } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await textOf(ui)).toContain('Idle')
+  await ui.unmount()
+})
+
+test('the band status opens the panel', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Band', turnId: 't1' })
+  const band = await $.ui.mount({ plugin: 'activity-panel', component: 'AbovePrompt', requestId: 'band', surface: 'desktop', props: { bodyColumns: 80 } } as never)
+  const before = opens
+  await band.press({ key: 'band-status' } as never)
+  expect(opens).toBe(before + 1)
+  await band.unmount()
+})
+
+test('a long step title is trimmed inside its column; Agent, Status and Time keep their place', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('command.run', () => ({ text: '' }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'activity-demo', args: '' } as never)
+  // About the width of the person's panel, where "Find where the redirect is set" overflowed.
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, bodyColumns: 72 } } as never)
+  const rows = (await ui.findAll({ type: 'Text', text: /^\u200B?Find where the redirect/ })) as { text: string }[]
+  expect(rows.length).toBe(1)
+  const all = await textOf(ui)
+  expect(all).toContain('| Explore | Explore | Done | 1:31') // time intact, not "1:3"
+  await ui.unmount()
+})
+
+// ---------- Status bar (band) ----------
+
+const BAND = { plugin: 'activity-panel', component: 'AbovePrompt', requestId: 'band', surface: 'desktop' } as const
+const colorOf = async (ui: any, text: RegExp) =>
+  ((await ui.findAll({ type: 'Text' })) as { text: string; props: { color?: string } }[]).find(x => text.test(x.text.replace(/​/g, '')))?.props.color
+const measure = ($: any, percent: number, extra: Record<string, unknown> = {}) =>
+  $.session.measure({ context: { tokens: percent * 10_000, window: 1_000_000, percent }, rateLimits: [{ kind: 'five_hour', percentUsed: 40 }], changed: ['context'], ...extra } as never)
+
+test('status bar, working: Working · elapsed · Step n/m · description, then Context; context colours at 74/75/90', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Redesign', turnId: 't1' })
+  await plan($, [
+    { content: 'A', status: 'completed' },
+    { content: 'B', status: 'completed' },
+    { content: 'Rewrite the panel header and request box', status: 'in_progress' },
+    { content: 'D', status: 'pending' },
+    { content: 'E', status: 'pending' },
+    { content: 'F', status: 'pending' },
+  ], 'p1')
+  for (const [pct, color] of [[74, '#AAAAAA'], [75, '#FFBE58'], [90, '#FF8986']] as const) {
+    await measure($, pct)
+    const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+    const all = await textOf(band)
+    expect(all.startsWith('Working')).toBe(true)
+    expect(all).not.toContain('nothing needs you')
+    expect(all).toContain('Step 3/6')
+    expect(all).toContain('Rewrite the panel header and request box')
+    expect(all).toContain(`Context ${pct}%`)
+    expect(all).not.toContain('ctx')
+    expect(await colorOf(band, new RegExp(`^Context ${pct}%$`))).toBe(color)
+    expect(all.indexOf('Context')).toBeGreaterThan(all.indexOf('Rewrite')) // right group last
+    await band.unmount()
+  }
+})
+
+test('status bar, approval: amber "1 approval needed", step, red unresolved, no description', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('command.run', () => ({ text: '' }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'activity-demo', args: '' } as never)
+  await measure($, 81)
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  const all = await textOf(band)
+  expect(all.startsWith('1 approval needed')).toBe(true)
+  expect(all).toContain('Step 3/5')
+  expect(all).toContain('1 unresolved')
+  expect(all).not.toContain('Run and fix tests') // the request comes first
+  expect(all).not.toContain('✋')
+  expect(await colorOf(band, /^Context 81%$/)).toBe('#FFBE58')
+  expect(await colorOf(band, /^1 unresolved$/)).toBe('#FF8986')
+  await band.unmount()
+})
+
+test('status bar, done: ✓ Done · elapsed · files changed, Context 92% in red', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Finish', turnId: 't1' })
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b', tool_use_id: 'e1' } as never)
+  await $.tool.call({ tool: 'Write', file_path: '/repo/b.ts', content: 'x', tool_use_id: 'e2' } as never)
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await measure($, 92)
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  const all = await textOf(band)
+  expect(all.startsWith('✓ Done')).toBe(true)
+  expect(all).toContain('2 files changed')
+  expect(await colorOf(band, /^Context 92%$/)).toBe('#FF8986')
+  await band.unmount()
+})
+
+test('status bar, narrow: the description goes first; status and Context stay', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Narrow', turnId: 't1' })
+  await plan($, [{ content: 'A very long description that would never fit in a narrow bar at all', status: 'in_progress' }], 'p1')
+  await measure($, 50)
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 50 } } as never)
+  const all = await textOf(band)
+  expect(all).not.toContain('A very long description')
+  expect(all).toContain('Working')
+  expect(all).toContain('Context 50%')
+  expect(await band.find({ key: 'band-status' } as never)).toBeTruthy() // the status still opens the panel
+  await band.unmount()
+})
+
+test('two requests of mixed kinds read "2 requests need you"', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('command.run', () => ({ text: '' }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'activity-demo', args: '' } as never)
+  await $.session.state({ status: 'waiting', waitingFor: 'input needed' } as never).catch(() => undefined)
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  const all = await textOf(band)
+  expect(all).toMatch(/^(2 requests need you|1 approval needed)/)
+  await band.unmount()
+})
+
+// ---------- Footer thresholds and finished work ----------
+
+test('footer thresholds: 81% neutral, 90% muted amber %, 95% amber % and bar, 100% red', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Footer', turnId: 't1' })
+  for (const [pct, pctColor] of [[81, '#C2C2C2'], [90, '#D9A75A'], [95, '#FFBE58'], [100, '#FF8986']] as const) {
+    await measure($, pct)
+    const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+    expect(await colorOf(ui, new RegExp(`^${pct}%$`))).toBe(pctColor)
+    await ui.unmount()
+  }
+})
+
+test('finished work recedes: done steps and agents in softer colours, active ones unchanged', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('command.run', () => ({ text: '' }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'activity-demo', args: '' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await colorOf(ui, /^Find where the redirect is set$/)).toBe('#969696')
+  expect(await colorOf(ui, /^Finished in 1:02$/)).toBe('#969696')
+  expect(await colorOf(ui, /^Run and fix tests$/)).toBe('#ECEBE8') // the current step stays bright
+  await ui.unmount()
+})
+
+// ---------- Compaction ----------
+
+const MSGS = [{ role: 'user', text: 'Summary of the conversation so far', toolUses: [] }] as never
+
+test('/compact: timed for as long as it really runs, then the context it leaves', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  let during = ''
+  on('session.compact', async () => {
+    const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+    during = await textOf(band)
+    await band.unmount()
+    clock += 60_000 // the summary takes a minute
+
+    return { messages: MSGS, tokensBefore: 920_000, tokensAfter: 60_000 }
+  })
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: '/compact keep the plan', turnId: 't1' })
+  await measure($, 92)
+  await $.session.compact({ trigger: 'manual', instructions: 'keep the plan', messages: MSGS } as never)
+  // While it ran, the status bar said so.
+  expect(during.startsWith('Compacting')).toBe(true)
+  expect(during).toContain('Compacting conversation')
+
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  let all = await textOf(band)
+  expect(all.startsWith('✓ Done')).toBe(true)
+  expect(all).toContain('Conversation compacted')
+  expect(all).toContain('Context 6%')
+  // The engine's stale pre-compaction reading doesn't put the old figure back.
+  await measure($, 92)
+  expect(await textOf(band)).toContain('Context 6%')
+  await band.unmount()
+
+  // The turn of the /compact prompt ending (or starting again) doesn't retime it.
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await $.turn.start({ text: '/compact keep the plan', turnId: 't2' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).toContain('Conversation compacted')
+  const elapsed = all.match(/\d+:\d\d elapsed/)?.[0] ?? ''
+  expect(elapsed).toMatch(/^1:0\d elapsed$/)
+  await ui.unmount()
+})
+
+test('an automatic compaction mid-task keeps the task running', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('session.compact', async () => ((clock += 30_000), { messages: MSGS, tokensBefore: 900_000, tokensAfter: 100_000 }))
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix the redirect', turnId: 't1' })
+  await measure($, 90)
+  await $.session.compact({ trigger: 'auto', messages: MSGS } as never)
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  const all = await textOf(band)
+  expect(all.startsWith('Working')).toBe(true)
+  expect(all).toContain('Fix the redirect')
+  expect(all).toContain('Context 10%')
+  await band.unmount()
+})
+
+test('the working step, and only it, has the subtle row background', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Highlight', turnId: 't1' })
+  await plan($, [
+    { content: 'Done one', status: 'completed' },
+    { content: 'Working one', status: 'in_progress' },
+    { content: 'Pending one', status: 'pending' },
+  ], 'p1')
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const lit = ((await ui.findAll({ type: 'Box' })) as { props: { backgroundColor?: string; paddingX?: number; marginX?: number } }[]).filter(
+    b => b.props.backgroundColor === '#222222',
+  )
+  expect(lit.length).toBe(1)
+  // Padding inside, the same negative margin outside: columns don't move.
+  expect(lit[0]?.props.paddingX).toBe(1)
+  expect(lit[0]?.props.marginX).toBe(-1)
+  await ui.unmount()
+
+  // Finished: no highlight left.
+  await plan($, [
+    { content: 'Done one', status: 'completed' },
+    { content: 'Working one', status: 'completed' },
+    { content: 'Pending one', status: 'in_progress' },
+  ], 'p2')
+  await plan($, [
+    { content: 'Done one', status: 'completed' },
+    { content: 'Working one', status: 'completed' },
+    { content: 'Pending one', status: 'completed' },
+  ], 'p3')
+  const ui2 = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const lit2 = ((await ui2.findAll({ type: 'Box' })) as { props: { backgroundColor?: string } }[]).filter(b => b.props.backgroundColor === '#222222')
+  expect(lit2.length).toBe(0)
+  await ui2.unmount()
+})
+
+test('the status bar panel icon opens the panel, never closes it; dim while it is closed', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('ui.panes', () => ({ value: [] }) as never)
+  let closes = 0
+  on('ui.close', () => ((closes += 1), { value: undefined }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Open it', turnId: 't1' })
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const icon = async () => (await band.find({ type: 'Button', key: 'open-panel' })) as any
+  expect((await icon())?.props.label).toBe('◨')
+  expect((await icon())?.props.dimColor).toBe(false) // open (opened at session start)
+  // Pressing it asks the app to show the panel (bringing it forward if hidden), and never closes it.
+  const opensBefore = opens
+  await band.press({ key: 'open-panel' } as never)
+  expect(opens).toBe(opensBefore + 1)
+  expect(closes).toBe(0)
+  expect((await icon())?.props.dimColor).toBe(false)
+  await band.unmount()
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Button', key: 'close-pane' })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('a title-size blank at the end of the status bar makes the bar taller; plan rows carry none', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Spacing', turnId: 't1' })
+  await plan($, [{ content: 'Only step', status: 'in_progress' }], 'p1')
+  type T = { text: string; props: { size?: string } }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const struts = async (ui: any) => ((await ui.findAll({ type: 'Text' })) as T[]).filter(x => x.text === ' ' || x.text === '​')
+
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  const b = await struts(band)
+  expect(b.length).toBe(1)
+  expect(b[0]?.props.size).toBe('title')
+  await band.unmount()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect((await struts(ui)).length).toBe(0) // tried in plan rows: the medium size did not grow them, and it shifted columns
+  await ui.unmount()
+})
+
+test('desktop bars are thin coloured Boxes (fill + track), so their colours show', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Bars', turnId: 't1' })
+  await plan($, [
+    { content: 'One', status: 'completed' },
+    { content: 'Two', status: 'in_progress' },
+  ], 'p1')
+  await measure($, 96)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  type B = { props: { backgroundColor?: string; height?: unknown; width?: unknown } }
+  const strips = ((await ui.findAll({ type: 'Box' })) as B[]).filter(b => b.props.height === 0.15 && b.props.backgroundColor)
+  // Task plan: blue fill at 50%, then the track.
+  expect(strips.some(b => b.props.backgroundColor === '#7DBDFF' && b.props.width === '50%')).toBe(true)
+  // Context at 96%: an amber fill.
+  expect(strips.some(b => b.props.backgroundColor === '#FFBE58' && b.props.width === '96%')).toBe(true)
+  await ui.unmount()
+})

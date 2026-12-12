@@ -1,0 +1,122 @@
+# Activity panel: spec
+
+Source of truth: the Working / Done / Idle reference renderings and implementation brief
+(from the ChatGPT redesign).
+
+## Priorities
+
+1. Does anything require my attention?
+2. How far along is the task?
+3. What are the agents doing?
+4. Unresolved problems.
+5. Files and commands.
+6. Session and account usage.
+
+## Layout, top to bottom
+
+| Region | Content |
+|---|---|
+| Header | Title-size status: Working (blue) · Compacting (blue) · N approval(s) needed / N question(s) need answering / N requests need you (amber) · ✓ Done (sage) · Idle (gray). Right: red "N unresolved", then "m:ss elapsed" (subdued monospace) while running and when done. Idle adds "No task running". |
+| Request boxes | Borderless, a shade lighter than the panel. Agent (identity colour), "Step N · Waiting m:ss", the request; a right-aligned primary button (Review / Answer / Go to it). |
+| Title | Task title on its own line under the header, regular weight, up to 2 lines. Done: an outcome line (files changed · unresolved · new tokens); none for a compaction. |
+| Task plan | Header: "N of M complete · ~a–b min left" and a blue progress bar from completed steps. **Single-agent** (only Main): step descriptions with a status + time group; no numbers, headings or Agent column. **Multi-agent** (any helper has joined this task; stays until the next task): headings Step · Agent · Status, plus an Agent column one shared width (longest name, capped). Descriptions wrap to 2 lines; other fields align with the first line. An issue shows inline as "Done · N issue" (only the issue part red); the Status column widens only while some step has one. |
+| Agents | Stacked entries, 3 lines: Name · Model / Status; what it's working on (no step numbers); elapsed · waiting time or estimate · or "Finished in". Folded when Main is alone; opens when a helper joins or an agent is cut off, unless the person chose otherwise. |
+| Unresolved | Red; hidden when none. Failure, first error line, step, time ago, Show / Dismiss. |
+| Files | Changed files (middle-trimmed paths, +green −red), then the files only read. |
+| All actions | Subdued monospace; type mark, label, duration, result (✓ / ✗ / "fixed" in gray). |
+| Recent tasks | ✓ / ✗, title, duration. |
+| Footer | Divider; settings (model · effort · mode); three metric groups: Context, 5-hour, Weekly. Quiet, for passive monitoring: label, percentage (medium weight, #C2C2C2), soft gray bar, detail. Under 90% neutral · 90–94% muted amber percentage · 95–99% amber percentage and bar · 100% red. Each metric on its own. |
+
+## Status bar (above the message box)
+
+Three groups, about 2 cells apart inside and 4 between (2 when narrow):
+`[Status  Elapsed]    [Step n/m  unresolved  Description…]    [Context n%  Panel]`
+
+- **Status:** Working (blue) · "1 approval needed" and so on (amber) · ✓ Done (sage). Clicking it opens the panel, like Panel.
+- **Description:** the current step. When a request is waiting, the description is left out. Done shows "N files changed".
+- **Context:** gray under 75%, amber 75–89%, red from 90%. Earlier than the footer on purpose; this is the glance surface.
+- **Narrow:** under 60 cells the description goes; under 44 the step progress goes. Status, Context and Panel always stay.
+
+## Finished work
+
+Done steps and agents recede: text #969696, Done #95AA98, identity colours softened (e.g. lavender #A69EB7). Active, waiting and failed items keep full strength.
+
+## Defaults by state
+
+|              | Working   | Done      | Idle     |
+|--------------|-----------|-----------|----------|
+| Task plan    | open      | folded    | hidden   |
+| Agents       | open      | folded    | hidden   |
+| Unresolved   | if any    | if any    | hidden   |
+| Files        | folded    | folded    | hidden   |
+| All actions  | folded    | folded    | hidden   |
+| Recent tasks | hidden    | folded    | open     |
+| Footer       | shown     | shown     | shown    |
+
+Open and closed choices are stored as the person's own choice (open or closed), which always wins over defaults, until the next task.
+
+## Agents and steps (no guessing)
+
+- A helper's step is the plan step Main was on when it started the helper (the step its Agent call was recorded in).
+- Main's step is the current step.
+- The plan's Agent column lists the helpers started in that step; otherwise it shows "Main", since the plan is Main's own list.
+- When a request is waiting from Main or a helper of the current step, that step reads "Waiting".
+
+## Colour
+
+- **Status:** amber waiting, blue working, sage done, red failed or unresolved, gray pending.
+- **Identity:** muted teal, lavender, rose, sand and slate for helpers. Main is neutral. Identity colours stay stable for the whole task and are dimmer than status colours.
+- **Theme:** the colours are the dark-theme reference values, as hex.
+
+## Rendering rules
+
+- Widths are character cells. The desktop font is proportional and bold is wider, so columns get slack.
+- No double-width emoji, no oversized dots. Arrows ▸ ▾ only on sections that expand.
+- Monospace only for clocks, numbers, commands and paths.
+- Live clocks are their own small components, so the panel doesn't redraw every second.
+- Narrow (< 60 cells): the plan drops its Agent column.
+
+## Compaction
+
+- `session.compact` (main conversation; not `precompute`) is timed by the mod itself: from when it starts to when it ends, however long the summary takes. A turn ending meanwhile does not finish it; the /compact prompt arriving just after it does not start a new task.
+- Between tasks (or /compact) it is a task of its own: "Compacting conversation", then "Conversation compacted". Mid-task (automatic) the task keeps running; the status reads Compacting meanwhile.
+- Afterwards Context shows the compacted size (`tokensAfter`, else a free local estimate). The engine keeps reporting the old figure until the next model request, so readings near the pre-compaction size are ignored until then.
+
+## Section headings
+
+- Heading-size, semibold labels. The small gray ▸/▾ before each is the button (the desktop draws a Button natively and ignores text size inside it, so the label sits beside it as plain heading-size text).
+- Every bar (plan progress, footer meters) is sized by percentage. Desktop/phones: two Boxes, fill and track, each 0.15 of a row tall (about 3 px; xs was about 6 px, too thick), with an xs gap above and below; a run of ━ there is redrawn in the app's own colour, so its colour never showed. Terminal: a run of ━ clipped to each share.
+- Footer percentages: heading size, regular weight.
+
+## Task plan rows (final)
+
+- No blank rows between steps (spacing is whole rows only; a full blank row is too loose).
+- A step that is Working (not Waiting) gets a #222222 row background, across description (both lines), agent, status and time. Every row has paddingX 1 and marginX -1, so the highlight reaches one cell past the text on each side and no column moves. No vertical padding, border or other row backgrounds.
+- Agent, status and time stay body size (as in the Option B reference): footnote size would sit top-aligned beside body text, not on its baseline.
+- Bars stay thin (one glyph line); accepted. Task plan: the blue progress bar sits directly under its heading, then a blank line. Status and time are pinned to the right edge, time right-aligned.
+
+## Opening and closing the panel
+
+- The Activity pane is the mod's own pane; the desktop app decides where it sits. It does not replace or change the app's session sidebar (Environment, Context, Connectors, Changes, Background tasks); a mod cannot edit that sidebar.
+- Opened at session start, unless the person closed it last time (remembered either way).
+- Closed by the ✕ on the app's own tab; the panel has no close control of its own.
+- The status bar ends with a panel icon ◨ after Context. It only opens the panel (or brings it forward), never closes it: closing is the tab's ✕, after which the app shows its session sidebar; a close made by the mod leaves the app's tab chooser instead. Full strength while open, dim while closed. Clicking the status text also opens it, as does /activity.
+
+## Extra vertical room (desktop)
+
+- Spacing is whole rows only. Tried: a zero-width character at a larger size inside a line (plan rows) and alone (status bar); neither grew anything: the desktop fixes each line's height, and a zero-width character is dropped.
+- Task plan rows: no spacer. Tried a heading-size blank as its own Text: rows did not grow (heading's line height matches body's there), and its width shifted the columns off the headings.
+- Status bar: a title-size non-breaking space as its own Text at the far right, the content centred on it. Confirmed on the desktop: the bar is taller. (A zero-width character is dropped as empty; a blank inside a line does nothing.)
+
+## Opening the pane
+
+- Opened at session start only when a surface is attached ($.session.surfaces()); otherwise when one attaches (session.attach). Avoids the ui.open no-surface notice after a reload.
+
+## Demo
+
+- /activity-demo shows sample data exactly as a real task looks: no banner, no Exit control, no "(demo)" in the title. Running /activity-demo again, or starting a task, clears it.
+
+## Spacing steps (desktop)
+
+- Box spacing also takes steps (xs, sm, md, lg, xl), which the desktop draws at its own finer scale; the terminal draws xs/sm down as 0. So sub-row spacing is possible on the desktop. Task plan rows use rowGap xs.
+- Status column width: "Working" + 2, or the longest "Done · N issue" + 2 while one shows.

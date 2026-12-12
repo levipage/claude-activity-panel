@@ -1,0 +1,148 @@
+export type ActionStatus = 'running' | 'ok' | 'error' | 'fixed' | 'denied' | 'dismissed'
+
+export type Action = {
+  id: string
+  agentId?: string
+  tool: string
+  icon: string
+  label: string
+  key: string
+  startedAt: number
+  endedAt?: number
+  status: ActionStatus
+  step: number
+  failStreak: number
+  isStalled?: boolean
+  /** First line of what the tool or the refusal said, for a failed action. */
+  errorText?: string
+}
+
+export type Step = {
+  title: string
+  status: 'pending' | 'in_progress' | 'completed'
+  startedAt?: number
+  endedAt?: number
+}
+
+export type FileTouch = {
+  path: string
+  isChanged: boolean
+  added: number
+  removed: number
+}
+
+export type InPlay = { kind: 'skill' | 'connector' | 'plugin'; name: string }
+
+export type Waiting = {
+  agentId?: string
+  who: string
+  what: string
+  since: number
+}
+
+export type AgentRow = {
+  id: string
+  name: string
+  model?: string
+  status: 'working' | 'waiting' | 'done' | 'failed'
+  startedAt: number
+  endedAt?: number
+  tokens: number
+  color: number
+  /** The job it was given, in its own words (the Agent call's description). */
+  task?: string
+}
+
+export type Limit = { kind: string; pct: number; resetsAt?: string }
+
+export type Usage = {
+  contextPct?: number
+  contextTokens?: number
+  contextWindow?: number
+  /** Model requests the main loop made in this task. */
+  requests?: number
+  /** Session cost so far, as /cost totals it (an estimate). */
+  sessionCostUsd?: number
+  limits: Limit[]
+  costUsd?: number
+  tokens: number
+  cachedTokens: number
+  mainTokens: number
+}
+
+export type Summary = {
+  title: string
+  startedAt: number
+  endedAt: number
+  files: number
+  agents: number
+  tokens: number
+  costUsd?: number
+  unresolved: number
+  fixed: number
+  used: string[]
+}
+
+export type Snap = {
+  title?: string
+  startedAt?: number
+  endedAt?: number
+  steps: Step[]
+  planNote?: string
+  actions: Action[]
+  files: FileTouch[]
+  inPlay: InPlay[]
+  waiting: Waiting[]
+  agents: AgentRow[]
+  usage: Usage
+  mainModel?: string
+  mainEffort?: string
+  /** Agents ('main' or an id) whose reply stopped at max_tokens. */
+  cutOff?: string[]
+  /** Sample data from /activity-demo, cleared by the next real task. */
+  isDemo?: boolean
+  /** Helper agent id → the plan step (index) during which Main started it. */
+  agentSteps?: Record<string, number>
+  permissionMode?: string
+  costAtStart?: number
+  summary?: Summary
+  /** When the conversation started compacting; set only while it runs. */
+  compactingSince?: number
+  /** This task is a compaction (/compact or an automatic one between tasks). */
+  isCompaction?: boolean
+  /**
+   * After a compaction: context readings at or near this many tokens are the
+   * pre-compaction figure the engine still reports, so they are ignored until
+   * the next model request measures the context afresh.
+   */
+  ctxStaleAbove?: number
+}
+
+export type Prefs = {
+  showEarlier: boolean
+  showDone: boolean
+  toggled: number[]
+  /** Sections whose default open or closed state the person flipped (older versions). */
+  flipped: string[]
+  /** The person's own open (true) or closed (false) choice per section; wins over defaults. */
+  chosen?: Record<string, boolean>
+  /** Show only this agent's actions: 'main' or a subagent's id. */
+  filterAgent?: string
+  /** Show only this plan step's actions (its index). */
+  filterStep?: number
+  /** Showing the /activity-sheet test sheet instead of the panel. */
+  sheet?: boolean
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'activity-panel': {
+      snap: Shaped<Snap>
+      prefs: Shaped<Prefs>
+      recent: Shaped<Summary[]>
+      now: number
+      /** Whether the Activity pane is open: set on open, cleared on any close. */
+      paneOpen: boolean
+    }
+  }
+}

@@ -1,0 +1,3 @@
+# Keep the files' own line endings (LF) on Windows too, so nothing changes on checkout.
+* text=auto eol=lf
+*.png binary

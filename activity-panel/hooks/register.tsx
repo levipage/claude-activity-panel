@@ -1,0 +1,2058 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type {
+  Action,
+  AgentRow,
+  FileTouch,
+  InPlay,
+  Limit,
+  Prefs,
+  Snap,
+  Step,
+  Summary,
+  Usage,
+  Waiting,
+} from '../types'
+
+// Observe-only by design: every tool call goes ahead first and is recorded
+// beside it. Nothing here denies, rewrites or delays what Claude does.
+
+const PANE = 'activity'
+// A blank that is never dropped (a non-breaking space). Drawn as its own Text at a
+// larger size, it may make its row taller: a "strut" for extra vertical room on the
+// desktop, which only allows whole blank rows otherwise. (The terminal ignores sizes.)
+// Inside a line it does nothing: the desktop fixes each line's height.
+const STRUT = ' '
+const TITLE = 'Activity'
+
+const EMPTY: Snap = {
+  steps: [],
+  actions: [],
+  files: [],
+  inPlay: [],
+  waiting: [],
+  agents: [],
+  usage: { limits: [], tokens: 0, cachedTokens: 0, mainTokens: 0 },
+}
+
+const DEFAULT_PREFS: Prefs = {
+  showEarlier: false,
+  showDone: false,
+  toggled: [],
+  flipped: [],
+}
+
+const snap = atom({ plugin: 'activity-panel', key: 'snap' } as const, EMPTY, { shape: 'snap-1' })
+const prefs = atom({ plugin: 'activity-panel', key: 'prefs' } as const, DEFAULT_PREFS, {
+  shape: 'prefs-3',
+})
+const recent = atom({ plugin: 'activity-panel', key: 'recent' } as const, [] as Summary[], {
+  shape: 'recent-1',
+})
+const nowAtom = atom({ plugin: 'activity-panel', key: 'now' } as const, 0)
+const paneOpen = atom({ plugin: 'activity-panel', key: 'paneOpen' } as const, false)
+
+type Durations = Record<string, { ms: number; n: number }>
+
+// Identity colours: one per agent for the whole task.
+const PALETTE: string[] = ['#7F77DD', '#1D9E75', '#D85A30', '#D4537E', '#378ADD', '#639922', '#BA7517', '#E24B4A']
+
+// ---------- small helpers ----------
+
+const fmt = (ms: number): string => {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const ss = String(s % 60).padStart(2, '0')
+
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+}
+
+const kTokens = (n: number): string =>
+  n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}k`
+
+const lines = (text: unknown): number =>
+  typeof text === 'string' && text.length > 0 ? text.split('\n').length : 0
+
+// Masks passwords, keys and tokens before anything is shown or saved.
+// Best effort: known key formats plus `name=value` forms with a secret-ish name.
+// Each pattern is a plain scan with no nested repetition, so it runs in linear time.
+const SECRET_PATTERNS: [RegExp, string][] = [
+  [/\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}/g, '$1-•••'],
+  [/\bsk-ant-[A-Za-z0-9_-]{8,}/g, 'sk-ant-•••'],
+  [/\bgh[pousr]_[A-Za-z0-9]{16,}/g, 'gh•_•••'],
+  [/\bgithub_pat_[A-Za-z0-9_]{16,}/g, 'github_pat_•••'],
+  [/\bxox[abprs]-[A-Za-z0-9-]{8,}/g, 'xox•-•••'],
+  [/\bAKIA[0-9A-Z]{16}\b/g, 'AKIA•••'],
+  [/\bAIza[0-9A-Za-z_-]{20,}/g, 'AIza•••'],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '•••jwt•••'],
+  [/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 •••'],
+  [/(:\/\/[^\s:/@]+):[^\s@/]+@/g, '$1:•••@'],
+  [/\b([A-Za-z_-]*(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth|credential)s?)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, '$1$2•••'],
+  // (Only `name=value` or `name: value`: a bare space would mask words like "auth code".)
+  [/(--?(?:p(?:ass(?:word)?)?|token|key|secret))([= ])(\S+)/gi, '$1$2•••'],
+]
+
+const redact = (text: string): string => {
+  let out = text
+  for (const [re, to] of SECRET_PATTERNS) out = out.replace(re, to)
+
+  return out
+}
+
+const firstLine = (text: string, max: number): string => {
+  const one = text.trim().split('\n')[0] ?? ''
+
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+
+// "claude-opus-5-5" reads as "Opus 5.5".
+const modelName = (id?: string): string => {
+  if (!id) return ''
+  const m = /(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?/i.exec(id)
+  if (!m || !m[1]) return id
+  const name = m[1].charAt(0).toUpperCase() + m[1].slice(1).toLowerCase()
+
+  return m[3] && m[3].length <= 2 ? `${name} ${m[2]}.${m[3]}` : `${name} ${m[2]}`
+}
+
+const MODES: Record<string, string> = {
+  default: 'asks before acting',
+  acceptEdits: 'accepts edits',
+  plan: 'plan mode',
+  auto: 'auto mode',
+  bypassPermissions: 'bypasses permissions',
+  dontAsk: "doesn't ask",
+}
+
+const modeName = (mode?: string): string => (mode ? MODES[mode] ?? mode : '')
+
+// A bar of `width` cells, filled to the nearest cell.
+const gauge = (pct: number, width: number): string => {
+  const full = Math.max(0, Math.min(width, Math.round((pct / 100) * width)))
+
+  return '▰'.repeat(full) + '▱'.repeat(width - full)
+}
+
+const EFFORT_CELLS: Record<string, number> = { low: 1, medium: 2, high: 3, xhigh: 4, max: 4 }
+
+const usd = (n: number): string => (n >= 100 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`)
+
+const limitShort = (kind: string): string =>
+  /five|5h|session/i.test(kind) ? '5h' : /seven|week|7d/i.test(kind) ? '7d' : kind.slice(0, 6)
+
+// "↻3h10m": how long until a limit window resets.
+const resetIn = (iso: string, now: number): string => {
+  const ms = Date.parse(iso) - now
+  if (!Number.isFinite(ms) || ms <= 0) return 'now'
+  const m = Math.round(ms / 60000)
+  if (m < 60) return `${m}m`
+  const h = Math.floor(m / 60)
+  // A space between units reads faster: "2h 6m", "4d 10h".
+  if (h < 24) return `${h}h${m % 60 ? ` ${m % 60}m` : ''}`
+
+  return `${Math.floor(h / 24)}d${h % 24 ? ` ${h % 24}h` : ''}`
+}
+
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
+
+// Paths keep their file name: home becomes ~, and long ones keep their last two parts.
+const shortPath = (path: string): string => {
+  const p = path
+    .replace(/\\/g, '/')
+    .replace(/^[A-Za-z]:\/Users\/[^/]+/i, '~')
+    .replace(/^\/(home|Users)\/[^/]+/, '~')
+  if (p.length <= 44) return p
+  const parts = p.split('/').filter(Boolean)
+
+  return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : p
+}
+
+// "cd <somewhere> && npm test" reads as "npm test".
+const stripCd = (cmd: string): string => {
+  let c = cmd.trim()
+  for (let i = 0; i < 3; i++) c = c.replace(/^cd\s+("[^"]*"|'[^']*'|\S+)\s*(&&|;)\s*/, '')
+
+  return c
+}
+
+// Messages the app or a background job sends start with a tag.
+const isMachine = (text: string): boolean => /^\s*<[a-z][\w-]*[\s>]/i.test(text)
+
+const connectorName = (server: string): string | undefined => {
+  if (server.startsWith('ccd_') || server === 'plugin-authoring') return undefined
+  const known: Record<string, string> = {
+    'claude-in-chrome': 'Chrome',
+    Claude_Browser: 'Browser',
+    'computer-use': 'Computer use',
+    'claude-artifacts': 'Artifacts',
+    visualize: 'Visualizer',
+    'mcp-registry': 'Connectors',
+    'scheduled-tasks': 'Scheduled tasks',
+    terminal: 'Terminal',
+  }
+  if (known[server]) return known[server]
+  if (/^[0-9a-f]{8}-[0-9a-f-]+$/i.test(server)) return 'Docs'
+
+  return server.replace(/^plugin_[^_]+_/, '').replace(/[-_]+/g, ' ')
+}
+
+const relPath = (path: string, cwd: string): string => {
+  const p = path.replace(/\\/g, '/')
+  const c = cwd.replace(/\\/g, '/').replace(/\/$/, '')
+
+  return c && p.toLowerCase().startsWith(`${c.toLowerCase()}/`) ? p.slice(c.length + 1) : p
+}
+
+const commandKey = (cmd: string): string =>
+  cmd.trim().replace(/\s+/g, ' ').split(' ').slice(0, 3).join(' ').slice(0, 60)
+
+const unresolvedKeys = (actions: Action[]): Set<string> => {
+  const latest = new Map<string, Action>()
+  for (const a of actions) if (a.status !== 'running') latest.set(a.key, a)
+  const out = new Set<string>()
+  for (const [k, a] of latest) if (a.status === 'error') out.add(k)
+
+  return out
+}
+
+const currentStep = (steps: Step[]): number => steps.findIndex(s => s.status === 'in_progress')
+
+const describeCall = (
+  tool: string,
+  input: Record<string, unknown>,
+  cwd: string,
+): { icon: string; label: string; key: string; skip?: boolean } => {
+  const file = shortPath(relPath(str(input.file_path) || str(input.notebook_path), cwd))
+  switch (tool) {
+    case 'Bash':
+    case 'PowerShell': {
+      const cmd = str(input.command)
+
+      return { icon: '›', label: firstLine(stripCd(cmd), 120), key: `sh:${commandKey(stripCd(cmd))}` }
+    }
+    case 'Read':
+      return { icon: '◦', label: `Read ${file}`, key: `read:${file}` }
+    case 'Edit':
+    case 'MultiEdit':
+    case 'NotebookEdit':
+      return { icon: '✎', label: `Edit ${file}`, key: `edit:${file}` }
+    case 'Write':
+      return { icon: '✎', label: `Write ${file}`, key: `write:${file}` }
+    case 'Grep':
+      return { icon: '⌕', label: `Search "${firstLine(str(input.pattern), 50)}"`, key: `grep:${str(input.pattern)}` }
+    case 'Glob':
+      return { icon: '⌕', label: `Find ${str(input.pattern)}`, key: `glob:${str(input.pattern)}` }
+    case 'WebSearch':
+      return { icon: '⌕', label: `Web search "${firstLine(str(input.query), 50)}"`, key: `ws:${str(input.query)}` }
+    case 'WebFetch':
+      return { icon: '↓', label: `Fetch ${str(input.url)}`, key: `wf:${str(input.url)}` }
+    case 'Skill':
+      return { icon: '✦', label: `Loaded skill ${str(input.skill)}`, key: `skill:${str(input.skill)}` }
+    case 'Agent':
+    case 'Task':
+      return { icon: '☺', label: `Started agent: ${firstLine(str(input.description), 60)}`, key: `agent:${str(input.description)}` }
+    case 'ToolSearch':
+    case 'TodoWrite':
+    case 'mcp__ccd_turn__update_plan':
+      return { icon: '', label: '', key: tool, skip: true }
+  }
+  if (tool.startsWith('mcp__')) {
+    const [, server = '', name = ''] = tool.split('__')
+    if (server.startsWith('ccd_')) return { icon: '', label: '', key: tool, skip: true }
+
+    return {
+      icon: '⇄',
+      label: `${connectorName(server) ?? server}: ${name.replace(/_/g, ' ')}`,
+      key: tool,
+    }
+  }
+
+  return { icon: '•', label: tool, key: tool }
+}
+
+// One-cell symbols only, so every row's label starts in the same column.
+const iconFor = (tool: string): string => {
+  if (tool === 'Bash' || tool === 'PowerShell') return '>'
+  if (tool === 'Read') return '·'
+  if (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' || tool === 'NotebookEdit') return '+'
+  if (tool === 'Grep' || tool === 'Glob' || tool === 'WebSearch') return '?'
+  if (tool === 'Agent' || tool === 'Task') return '@'
+  if (tool === 'Skill') return '*'
+  if (tool === 'WebFetch' || tool.startsWith('mcp__')) return '~'
+
+  return '-'
+}
+
+// The task list: this app's update_plan, or the terminal's TodoWrite.
+const applyPlan = (steps: Step[], tool: string, input: Record<string, unknown>, now: number): Step[] | undefined => {
+  const mark = (list: Step[]): Step[] =>
+    list.map((s, i) => {
+      const prev = steps[i]
+      const startedAt = s.status !== 'pending' ? prev?.startedAt ?? now : undefined
+      const endedAt = s.status === 'completed' ? prev?.endedAt ?? now : undefined
+
+      return { ...s, startedAt, endedAt }
+    })
+
+  if (tool === 'TodoWrite' && Array.isArray(input.todos)) {
+    return mark(
+      (input.todos as Record<string, unknown>[]).map(t => ({
+        title: str(t.content),
+        status: (str(t.status) as Step['status']) || 'pending',
+      })),
+    )
+  }
+  if (tool !== 'mcp__ccd_turn__update_plan') return undefined
+  if (Array.isArray(input.items)) {
+    return mark(
+      (input.items as Record<string, unknown>[]).map(t => ({
+        title: str(t.content),
+        status: (str(t.status) as Step['status']) || 'pending',
+      })),
+    )
+  }
+  let list: Step[] = steps.map(s => ({ ...s }))
+  const set = (i: number, status: Step['status']) => {
+    const one = list[i]
+    if (one) list[i] = { ...one, status }
+  }
+  if (input.advance === true) {
+    set(list.findIndex(s => s.status === 'in_progress'), 'completed')
+    set(list.findIndex(s => s.status === 'pending'), 'in_progress')
+  }
+  if (Array.isArray(input.done)) {
+    for (const n of input.done as number[]) set(n - 1, 'completed')
+  }
+  if (typeof input.start === 'number') {
+    list = list.map(s => (s.status === 'in_progress' ? { ...s, status: 'pending' as const } : s))
+    set(input.start - 1, 'in_progress')
+  }
+
+  return mark(list)
+}
+
+const etaText = (steps: Step[], now: number): string | undefined => {
+  const done = steps.filter(s => s.status === 'completed' && s.startedAt !== undefined && s.endedAt !== undefined)
+  const left = steps.filter(s => s.status !== 'completed').length
+  if (done.length < 2 || left === 0) return undefined
+  const avg = done.reduce((n, s) => n + ((s.endedAt ?? now) - (s.startedAt ?? now)), 0) / done.length
+  const lo = Math.max(1, Math.round((avg * left * 0.6) / 60000))
+  const hi = Math.max(lo + 1, Math.round((avg * left * 1.4) / 60000))
+
+  return `about ${lo}–${hi} min left`
+}
+
+// ---------- module state (rebuilt from $.store at each load) ----------
+
+let cwd = ''
+let durations: Durations = {}
+let lastAgentPoll = 0
+let lastRefresh = 0
+const toasted = new Set<string>()
+const startedById = new Map<string, Promise<unknown>>()
+
+function limitName(kind: string): string {
+  return /five|5h|session/i.test(kind) ? '5-hour' : /seven|week|7d/i.test(kind) ? 'Weekly' : kind
+}
+
+function toastOnce($: EngineInterface, key: string, text: string) {
+  if (toasted.has(key)) return
+  toasted.add(key)
+  $.ui.toast(text)
+}
+
+// Each main-loop model request: count it, and note the model and effort it ran at.
+async function noteStep($: EngineInterface, model: string, effort?: string | number) {
+  await update($, snap, s =>
+    s.startedAt === undefined || s.endedAt !== undefined
+      ? s
+      : {
+          ...s,
+          mainModel: model || s.mainModel,
+          mainEffort: effort !== undefined ? String(effort) : s.mainEffort,
+          usage: { ...s.usage, requests: (s.usage.requests ?? 0) + 1 },
+        },
+  )
+}
+
+// Sample data for /activity-demo: a task mid-way with one agent waiting on you,
+// a failure, files and steps. Usage stays real (it is the session's own).
+function buildDemo(real: Snap, t: number): Snap {
+  const ago = (s: number) => t - s * 1000
+  const act = (id: string, step: number, icon: string, label: string, key: string, start: number, took: number | undefined, status: Action['status'], extra: Partial<Action> = {}): Action => ({
+    id: `demo-${id}`,
+    tool: ({ '⌕': 'Grep', '◦': 'Read', '✎': 'Edit', '›': 'Bash' } as Record<string, string>)[icon] ?? 'Bash',
+    icon,
+    label,
+    key,
+    startedAt: ago(start),
+    endedAt: took === undefined ? undefined : ago(start) + took * 1000,
+    status,
+    step,
+    failStreak: 0,
+    ...extra,
+  })
+
+  return {
+    ...EMPTY,
+    isDemo: true,
+    title: 'Fix login redirect',
+    startedAt: ago(374),
+    mainModel: real.mainModel ?? 'claude-opus-5-5',
+    mainEffort: real.mainEffort ?? 'high',
+    permissionMode: real.permissionMode ?? 'auto',
+    usage: { ...real.usage, tokens: 12_400, cachedTokens: 311_000, mainTokens: 9_800, requests: 7 },
+    steps: [
+      { title: 'Find where the redirect is set', status: 'completed', startedAt: ago(374), endedAt: ago(283) },
+      { title: 'Fix session handling', status: 'completed', startedAt: ago(283), endedAt: ago(143) },
+      { title: 'Run and fix tests', status: 'in_progress', startedAt: ago(143) },
+      { title: 'Review the change', status: 'pending' },
+      { title: 'Summarise for you', status: 'pending' },
+    ],
+    actions: [
+      act('1', 0, '⌕', 'Search "redirectTo"', 'grep:redirectTo', 370, 1, 'ok'),
+      act('2', 0, '◦', 'Read src/auth/session.ts', 'read:session', 360, 1, 'ok'),
+      act('3', 1, '✎', 'Edit src/auth/session.ts', 'edit:session', 250, 1, 'ok'),
+      act('4', 1, '›', 'npm run lint', 'sh:npm run lint', 200, 6, 'error', { errorText: "src/auth/session.ts:42 'token' is defined but never used" }),
+      act('5', 2, '›', 'npm run build', 'sh:npm run build', 130, 8, 'fixed', { errorText: "Cannot find module './config'" }),
+      act('6', 2, '✎', 'Edit src/routes/login.tsx', 'edit:login', 110, 1, 'ok'),
+      act('7', 2, '›', 'npm run build', 'sh:npm run build', 100, 8, 'ok'),
+      act('8', 2, '›', 'npm test -- auth', 'sh:npm test -- auth', 42, undefined, 'running'),
+    ],
+    files: [
+      { path: 'src/auth/session.ts', isChanged: true, added: 6, removed: 2 },
+      { path: 'src/routes/login.tsx', isChanged: true, added: 3, removed: 1 },
+      { path: 'src/middleware.ts', isChanged: false, added: 0, removed: 0 },
+      { path: 'src/config.ts', isChanged: false, added: 0, removed: 0 },
+    ],
+    inPlay: [{ kind: 'skill', name: 'code-review' }],
+    waiting: [{ agentId: 'demo-reviewer', who: 'Reviewer', what: 'approve git diff main', since: ago(38) }],
+    // As a real session records it: the step Main was on when it started each helper.
+    agentSteps: { 'demo-reviewer': 2, 'demo-explore': 0 },
+    agents: [
+      { id: 'demo-reviewer', name: 'Reviewer', model: 'claude-sonnet-5-5', status: 'waiting', startedAt: ago(130), tokens: 22_000, color: 1, task: 'Review the session fix' },
+      { id: 'demo-explore', name: 'Explore', model: 'claude-haiku-5-5', status: 'done', startedAt: ago(300), endedAt: ago(238), tokens: 31_000, color: 2, task: 'Find callers of redirectTo' },
+    ],
+  }
+}
+
+type UsageCounts = {
+  input_tokens: number
+  output_tokens: number
+  cache_read_input_tokens: number
+  cache_creation_input_tokens: number
+}
+
+// One request's tokens. "New" is what it added; cache reads are the conversation
+// re-read. Some reports count cache reads and writes inside input_tokens too:
+// take only the part of the input that is neither.
+async function noteUsage($: EngineInterface, u: UsageCounts, agentId?: string) {
+  const read_ = u.cache_read_input_tokens ?? 0
+  const made = u.cache_creation_input_tokens ?? 0
+  const input = u.input_tokens ?? 0
+  const uncached = input >= read_ + made ? input - read_ - made : input
+  const fresh = uncached + (u.output_tokens ?? 0) + made
+  await update($, snap, s =>
+    s.startedAt === undefined || s.endedAt !== undefined
+      ? s
+      : {
+          ...s,
+          usage: {
+            ...s.usage,
+            tokens: s.usage.tokens + fresh,
+            cachedTokens: s.usage.cachedTokens + read_,
+            mainTokens: s.usage.mainTokens + (agentId === undefined ? fresh : 0),
+          },
+        },
+  )
+}
+
+async function noteCutOff($: EngineInterface, who: string) {
+  await update($, snap, s =>
+    s.startedAt === undefined || (s.cutOff ?? []).includes(who) ? s : { ...s, cutOff: [...(s.cutOff ?? []), who] },
+  )
+  const s = await read($, snap)
+  const name = who === 'main' ? 'Claude' : s.agents.find(a => a.id === who)?.name ?? 'An agent'
+  toastOnce($, `cut:${who}`, `${name} ran out of output room and may have stopped partway`)
+}
+
+async function noteMode($: EngineInterface, mode?: string, effort?: { level?: string }, agentId?: string) {
+  if (agentId) return
+  const level = effort?.level
+  if (!mode && !level) return
+  await update($, snap, s =>
+    (mode && mode !== s.permissionMode) || (level && level !== s.mainEffort)
+      ? { ...s, permissionMode: mode ?? s.permissionMode, mainEffort: level ?? s.mainEffort }
+      : s,
+  )
+}
+
+// Opening it is the person's wish to see it: remembered, so the next session opens it too.
+async function openPane($: EngineInterface) {
+  const r = await $.ui.open({ id: PANE, title: TITLE })
+  await update($, paneOpen, () => true)
+  await $.store.set('paneClosed', false)
+
+  return r
+}
+
+
+
+async function finishTask($: EngineInterface) {
+    const t = await $.clock.now()
+    let summary: Summary | undefined
+    let hadWork = false
+    await update($, snap, s => {
+      // A compaction still running ends when it does, not with the turn.
+      if (s.startedAt === undefined || s.endedAt !== undefined || s.compactingSince !== undefined) return s
+      hadWork =s.actions.length > 0 || s.agents.length > 0
+      const unresolved = unresolvedKeys(s.actions).size
+      const fixed = s.actions.filter(a => a.status === 'fixed').length
+      summary = {
+        title: s.title ?? 'Task',
+        startedAt: s.startedAt,
+        endedAt: t,
+        files: s.files.filter(f => f.isChanged).length,
+        agents: s.agents.length,
+        tokens: s.usage.tokens,
+        costUsd:
+          s.usage.costUsd !== undefined && s.costAtStart !== undefined
+            ? Math.max(0, s.usage.costUsd - s.costAtStart)
+            : undefined,
+        unresolved,
+        fixed,
+        used: s.inPlay.map(p => `${p.kind} ${p.name}`),
+      }
+
+      return {
+        ...s,
+        endedAt: t,
+        waiting: [],
+        agents: s.agents.map((a): AgentRow => (a.status === 'done' || a.status === 'failed' ? a : { ...a, status: 'done', endedAt: a.endedAt ?? t })),
+        actions: s.actions.map((a): Action => (a.status === 'running' ? { ...a, status: 'ok', endedAt: t } : a)),
+        summary,
+      }
+    })
+    if (summary && hadWork) {
+      const one = summary
+      await update($, recent, list => [one, ...list].slice(0, 10))
+      await $.store.set('recent', await read($, recent))
+    }
+    await $.store.set('durations', durations)
+}
+
+// A context reading applied to the usage, unless it is the stale pre-compaction
+// figure the engine keeps reporting until the next model request.
+function withContext(s: Snap, pct: number | undefined, tokens: number | undefined, window: number | undefined): Usage {
+  const win = window ?? s.usage.contextWindow
+  const tok = tokens ?? (pct !== undefined && win ? (pct * win) / 100 : undefined)
+  if (s.ctxStaleAbove !== undefined && tok !== undefined && tok >= s.ctxStaleAbove * 0.9) return s.usage
+
+  return { ...s.usage, contextPct: pct, contextTokens: tokens ?? s.usage.contextTokens, contextWindow: win }
+}
+
+async function refreshUsage($: EngineInterface) {
+    try {
+      const u = await $.session.usage()
+      await update($, snap, s => ({
+        ...s,
+        usage: {
+          ...withContext(s, u.context.percent, u.context.tokens, u.context.window),
+          limits: u.rateLimits.map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt })),
+          costUsd: u.cost?.usd,
+        },
+      }))
+    } catch {
+      // usage is a nice-to-have
+    }
+}
+
+const COMPACT_TITLE = /^\/compact\b/i
+
+// A compaction is starting. Mid-task (an automatic one) it is noted on the task;
+// otherwise it is a task of its own, timed from now (or from the /compact prompt).
+async function startCompaction($: EngineInterface) {
+  const t = await $.clock.now()
+  await update($, snap, s => {
+    const isOpen = s.startedAt !== undefined && s.endedAt === undefined && !s.isDemo
+    const isCompactPrompt = isOpen && COMPACT_TITLE.test(s.title ?? '')
+    if (isOpen && !isCompactPrompt) return { ...s, compactingSince: t }
+
+    return {
+      ...EMPTY,
+      title: 'Compacting conversation',
+      startedAt: isCompactPrompt ? s.startedAt : t,
+      compactingSince: t,
+      isCompaction: true,
+      mainModel: s.mainModel,
+      mainEffort: s.mainEffort,
+      permissionMode: s.permissionMode,
+      usage: s.usage,
+      costAtStart: s.usage.costUsd,
+      ctxStaleAbove: s.ctxStaleAbove,
+    }
+  })
+  await update($, nowAtom, () => t)
+}
+
+// A compaction ended: show the context as it now is, and end its task.
+async function endCompaction($: EngineInterface, out: { tokensBefore?: number; tokensAfter?: number; skip?: string } | undefined) {
+  const t = await $.clock.now()
+  const isDone = out !== undefined && out.skip === undefined
+  let after = isDone ? out.tokensAfter : undefined
+  let window: number | undefined
+  if (isDone && after === undefined) {
+    // Not recorded by the engine: estimate the compacted conversation locally (free).
+    const u = await $.session.usage({ breakdown: 'summary' }).catch(() => undefined)
+    const b = u?.context.breakdown
+    if (b && b.totalTokens > 0) {
+      after = b.totalTokens
+      window = b.rawMaxTokens || undefined
+    }
+  }
+  await update($, snap, s => {
+    if (s.compactingSince === undefined) return s
+    let usage = s.usage
+    let stale = s.ctxStaleAbove
+    if (isDone && after !== undefined) {
+      const win = window ?? s.usage.contextWindow
+      usage = { ...usage, contextTokens: after, contextPct: win ? (after / win) * 100 : usage.contextPct, contextWindow: win }
+      stale = out?.tokensBefore ?? s.usage.contextTokens ?? stale
+    }
+    const base: Snap = { ...s, compactingSince: undefined, usage, ctxStaleAbove: stale }
+    if (!s.isCompaction) return base
+
+    return { ...base, title: isDone ? 'Conversation compacted' : 'Compaction skipped', endedAt: t }
+  })
+  await update($, nowAtom, () => t)
+}
+
+async function pollAgents($: EngineInterface) {
+    const list = await $.agent.list()
+    const t = await $.clock.now()
+    await update($, snap, s => {
+      if (s.startedAt === undefined) return s
+      const rows = s.agents.slice()
+      for (const a of list) {
+        if (a.startTime < s.startedAt - 1000) continue
+        const status: AgentRow['status'] =
+          a.status === 'waiting'
+            ? 'waiting'
+            : a.taskStatus === 'failed' || a.taskStatus === 'killed' || a.status === 'failed' || a.status === 'killed'
+              ? 'failed'
+              : a.taskStatus === 'completed' || a.status === 'completed' || a.status === 'idle'
+                ? 'done'
+                : 'working'
+        const at = rows.findIndex(r => r.id === a.id)
+        const prev = at >= 0 ? rows[at] : undefined
+        const isEnded = status === 'done' || status === 'failed'
+        const row: AgentRow = {
+          id: a.id,
+          name: a.name ?? (a.type && a.type !== 'general-purpose' ? a.type : firstLine(a.description || a.label, 18)),
+          model: a.model ?? a.lastRequest?.model,
+          status,
+          startedAt: a.startTime,
+          endedAt: isEnded ? prev?.endedAt ?? t : undefined,
+          tokens: a.tokenCount,
+          color: prev?.color ?? rows.length + 1,
+          task: redact(firstLine(a.description || a.label || '', 100)) || undefined,
+        }
+        // When an agent finishes, remember how long that kind took, for "Left" next time.
+        if (status === 'done' && prev && prev.endedAt === undefined && row.endedAt !== undefined) {
+          const key = `agent:${row.name}`
+          const ms = row.endedAt - row.startedAt
+          const old = durations[key]
+          durations[key] = old ? { ms: (old.ms * old.n + ms) / (old.n + 1), n: Math.min(old.n + 1, 20) } : { ms, n: 1 }
+        }
+        if (at >= 0) rows[at] = row
+        else rows.push(row)
+      }
+
+      return { ...s, agents: rows }
+    })
+}
+
+async function tick($: EngineInterface) {
+    const s = await read($, snap)
+    if (s.startedAt === undefined || s.endedAt !== undefined) return
+    const t = await $.clock.now()
+    // Clocks tick by themselves; the panel itself refreshes only every 5 s
+    // (for "ago" and time-left texts, and surfaces that can't run a clock).
+    if (t - lastRefresh >= 5000) {
+      lastRefresh = t
+      await update($, nowAtom, () => t)
+    }
+    if (t - lastAgentPoll > 2000) {
+      lastAgentPoll = t
+      await pollAgents($)
+    }
+    for (const a of s.actions) {
+      if (a.status !== 'running' || a.isStalled || !a.key.startsWith('sh:')) continue
+      const typical = durations[a.key]?.ms
+      const ran = t - a.startedAt
+      const isStall = typical ? ran > Math.max(typical * 3, typical + 30_000) : ran > 300_000
+      if (!isStall) continue
+      await update($, snap, x => ({
+        ...x,
+        actions: x.actions.map(y => (y.id === a.id ? { ...y, isStalled: true } : y)),
+      }))
+      toastOnce(
+        $,
+        `stall:${a.id}`,
+        typical
+          ? `${firstLine(a.label, 40)} has run ${fmt(ran)}, ${Math.round(ran / typical)}× longer than usual`
+          : `${firstLine(a.label, 40)} has been running ${fmt(ran)}`,
+      )
+    }
+}
+
+// ---------- the module ----------
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const out = await next(e)
+    cwd = e.cwd ?? ''
+    try {
+      await $.command.register({ name: 'activity', description: 'Open the activity panel' })
+      await $.command.register({ name: 'activity-demo', description: 'Show the activity panel with sample data (run again to clear)' })
+      const stored = (await $.store.get('durations')) as Durations | undefined
+      if (stored && typeof stored === 'object') durations = stored
+      const storedPrefs = (await $.store.get('prefs')) as Prefs | undefined
+      if (storedPrefs && typeof storedPrefs === 'object') await update($, prefs, (p): Prefs => ({ ...p, ...storedPrefs, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, flipped: [], chosen: {} }))
+      const storedRecent = (await $.store.get('recent')) as Summary[] | undefined
+      if (Array.isArray(storedRecent)) {
+        const kept = storedRecent.filter(r => !isMachine(r.title))
+        await update($, recent, () => kept)
+      }
+      $.clock.every(1000, () => {
+        void tick($).catch(() => undefined)
+      })
+      // Open the pane unless the person closed it last time.
+      const isUp = (await $.ui.panes().catch(() => [])).some(p => p.id === PANE)
+      await update($, paneOpen, () => isUp)
+      // Open it unless the person closed it last time, and only once something can draw
+      // it (a reload can run before the app reattaches; session.attach opens it then).
+      const canDraw = (await $.session.surfaces()).length > 0
+      if (canDraw && (await $.store.get('paneClosed')) !== true) void openPane($).catch(() => undefined)
+      await refreshUsage($)
+    } catch {
+      // the panel is optional; never get in the session's way
+    }
+
+    return out
+  })
+
+  on('command.run', { command: 'activity-demo' }, async $ => {
+    const s = await read($, snap)
+    if (s.isDemo) {
+      await update($, snap, () => EMPTY)
+
+      return { text: 'Activity panel demo cleared.' }
+    }
+    const t = await $.clock.now()
+    await update($, snap, x => buildDemo(x, t))
+    await update($, nowAtom, () => t)
+    // Like a new task, the demo starts from the default open and closed sections.
+    await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [], chosen: {} }))
+    await openPane($)
+
+    return { text: 'Activity panel is showing sample data. Run /activity-demo again, or start a task, to clear it.' }
+  })
+
+  on('command.run', { command: 'activity' }, async $ => {
+    await openPane($)
+
+    return { text: 'Activity panel opened.' }
+  })
+
+  on('turn.start', async ($, e, next) => {
+    const out = await next(e)
+    if (e.agentId !== undefined) {
+      // A helper agent just started: list it now rather than at the next poll.
+      await pollAgents($).catch(() => undefined)
+
+      return out
+    }
+    try {
+      const t = await $.clock.now()
+      const s = await read($, snap)
+      // A message the app or a background job sent (<task-notification>,
+      // <system-reminder>, ...) is not a task of the person's: leave it out.
+      if (isMachine(e.text)) return out
+      // A compaction owns its own timing: a turn during it, or the /compact prompt
+      // arriving just after it finished, is part of it, not a new task.
+      if (s.compactingSince !== undefined) return out
+      if (s.isCompaction && s.endedAt !== undefined && t - s.endedAt < 15_000 && COMPACT_TITLE.test(e.text)) return out
+      // A new task replaces the last one, and always replaces demo data.
+      if (s.startedAt === undefined || s.isDemo || (s.endedAt !== undefined && e.text !== '')) {
+        let model: string | undefined
+        try {
+          model = await $.session.model()
+        } catch {
+          model = undefined
+        }
+        const u = await $.session.usage().catch(() => undefined)
+        toasted.clear()
+        await update($, snap, () => ({
+          ...EMPTY,
+          title: redact(firstLine(e.text || 'Continuing', 60)),
+          startedAt: t,
+          mainModel: model,
+          costAtStart: u?.cost?.usd,
+          ctxStaleAbove: s.ctxStaleAbove,
+          usage: {
+            ...EMPTY.usage,
+            ...(() => {
+              // The new task keeps the post-compaction figure while the engine's is stale.
+              const c = withContext(s, u?.context.percent, u?.context.tokens, u?.context.window)
+
+              return { contextPct: c.contextPct, contextTokens: c.contextTokens, contextWindow: c.contextWindow }
+            })(),
+            limits: (u?.rateLimits ?? []).map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt })),
+            costUsd: u?.cost?.usd,
+          },
+        }))
+        await update($, nowAtom, () => t)
+        // Open/closed choices are per task: a new task starts from the defaults.
+        await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [], chosen: {} }))
+      }
+    } catch {
+      // ignore
+    }
+
+    return out
+  })
+
+  // Effort and permission mode ride on the classic hook events. Observe only:
+  // each hook passes the event on unchanged and records beside it.
+  // A model request: observe it and pass the stream through untouched.
+  // A reply that stopped at max_tokens ran out of output room: flag that agent.
+  on('turn.step', async function* ($, e, next) {
+    if (e.agentId === undefined) await noteStep($, e.model, e.effort).catch(() => undefined)
+    const response = yield* next(e)
+    // Count tokens as each request answers, so the figures move while a task runs.
+    const used = (response as { usage?: UsageCounts } | undefined)?.usage
+    if (used) await noteUsage($, used, e.agentId).catch(() => undefined)
+    // A main request has now measured the context afresh: readings are current again.
+    if (e.agentId === undefined && used) {
+      const s = await read($, snap).catch(() => undefined)
+      if (s?.ctxStaleAbove !== undefined && s.compactingSince === undefined) {
+        await update($, snap, x => ({ ...x, ctxStaleAbove: undefined })).catch(() => undefined)
+        await refreshUsage($)
+      }
+    }
+    if ((response as { stopReason?: string } | undefined)?.stopReason === 'max_tokens') {
+      await noteCutOff($, e.agentId ?? 'main').catch(() => undefined)
+    }
+
+    return response
+  })
+
+  // A helper agent starting: note which plan step Main was on when it started it
+  // (the step its Agent call was recorded in). A recorded fact, never a guess.
+  on('agent.spawn', async ($, e, next) => {
+    const out = await next(e)
+    try {
+      const id = 'agentId' in out ? out.agentId : undefined
+      if (id && !e.parentAgentId) {
+        await update($, snap, s => {
+          const call = s.actions.find(a => a.id === e.tool_use_id)
+          const step = call ? call.step : currentStep(s.steps)
+          if (step < 0) return s
+
+          return { ...s, agentSteps: { ...(s.agentSteps ?? {}), [id]: step } }
+        })
+      }
+    } catch {
+      // observe only
+    }
+
+    return out
+  }).catch(($, e, next) => next(e))
+
+  on('classic.UserPromptSubmit', async ($, e, next) => {
+    const out = await next(e)
+    await noteMode($, e.permission_mode, e.effort, e.agent_id).catch(() => undefined)
+
+    return out
+  }).catch(($, e, next) => next(e))
+
+  on('classic.PostToolUse', async ($, e, next) => {
+    const out = await next(e)
+    await noteMode($, e.permission_mode, e.effort, e.agent_id).catch(() => undefined)
+
+    return out
+  }).catch(($, e, next) => next(e))
+
+  on('turn.complete', async ($, e, next) => {
+    const out = await next(e)
+    try {
+      const u = e.usage
+      const before = await read($, snap)
+      const isOpen = before.startedAt !== undefined && before.endedAt === undefined
+      if (!isOpen) {
+        // A turn outside any task (an automated message): only refresh the meters.
+        if (e.agentId === undefined) await refreshUsage($)
+
+        return out
+      }
+      // Tokens are counted per request at turn.step; here only the model name.
+      if (u && e.agentId === undefined && u.model) {
+        await update($, snap, s => ({ ...s, mainModel: u.model || s.mainModel }))
+      }
+      if (e.agentId === undefined) {
+        await refreshUsage($)
+        await pollAgents($).catch(() => undefined)
+        await finishTask($)
+      }
+    } catch {
+      // ignore
+    }
+
+    return out
+  })
+
+  on('session.measure', async ($, e, next) => {
+    const out = await next(e)
+    try {
+      const limits = e.rateLimits.map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt }))
+      await update($, snap, s => ({
+        ...s,
+        usage: {
+          ...withContext(s, e.context.percent, e.context.tokens, e.context.window),
+          limits,
+          costUsd: e.cost?.usd ?? s.usage.costUsd,
+        },
+      }))
+      for (const l of limits) {
+        if (l.pct >= 95) toastOnce($, `limit95:${l.kind}`, `${limitName(l.kind)} limit at ${Math.round(l.pct)}%`)
+        else if (l.pct >= 80) toastOnce($, `limit80:${l.kind}`, `${limitName(l.kind)} limit at ${Math.round(l.pct)}%`)
+      }
+    } catch {
+      // ignore
+    }
+
+    return out
+  })
+
+  // Compacting (/compact, or automatic): time it for as long as it really runs,
+  // and show the context it leaves. Observe only; the compaction itself is untouched.
+  // (No .catch fallback here: that would run the compaction a second time.)
+  on('session.compact', async ($, e, next) => {
+    if (e.agentId !== undefined || e.trigger === 'precompute') return next(e)
+    await startCompaction($).catch(() => undefined)
+    let out: Awaited<ReturnType<typeof next>> | undefined
+    try {
+      out = await next(e)
+    } finally {
+      await endCompaction($, out).catch(() => undefined)
+    }
+
+    return out
+  })
+
+  on('session.attach', async ($, e, next) => {
+    const out = await next(e)
+    try {
+      const isUp = (await $.ui.panes()).some(p => p.id === PANE)
+      if (!isUp && (await $.store.get('paneClosed')) !== true) await openPane($)
+    } catch {
+      // the panel is optional
+    }
+
+    return out
+  })
+
+  on('ui.close', async ($, e, next) => {
+    const out = await next(e)
+    try {
+      if (e.id === PANE) {
+        // Closed by anyone (its tab's ✕ included): the icon shows it closed.
+        await update($, paneOpen, () => false)
+        if (e.origin.kind === 'person') await $.store.set('paneClosed', true)
+      }
+    } catch {
+      // observe only
+    }
+
+    return out
+  })
+
+  on('session.state', async ($, e, next) => {
+    const out = await next(e)
+    try {
+      const t = await $.clock.now()
+      if (e.status !== 'waiting') {
+        // The session moved on, so its requests are answered. Demo data is left alone.
+        await update($, snap, s => (s.waiting.length && !s.isDemo ? { ...s, waiting: [] } : s))
+
+        return out
+      }
+      const s = await read($, snap)
+      if (s.startedAt === undefined || s.endedAt !== undefined) return out
+      const pending = s.actions.filter(a => a.status === 'running').at(-1)
+      const agent = pending?.agentId ? s.agents.find(a => a.id === pending.agentId) : undefined
+      const who = agent?.name ?? 'Claude'
+      const what =
+        e.waitingFor === 'input needed'
+          ? 'answer a question'
+          : e.waitingFor === 'permission prompt' && pending
+            ? `approve ${firstLine(pending.label, 60)}`
+            : e.waitingFor ?? 'needs your input'
+      const w: Waiting = { agentId: pending?.agentId, who, what, since: t }
+      await update($, snap, x => ({ ...x, waiting: [w] }))
+      toastOnce($, `wait:${pending?.id ?? t}`, `${who} needs you: ${what}`)
+    } catch {
+      // ignore
+    }
+
+    return out
+  })
+
+  on('tool.call', async ($, e, next) => {
+    // Let the call go ahead first; record beside it.
+    const ran = next(e)
+    try {
+      const input = e as unknown as Record<string, unknown>
+      const tool = String(e.tool)
+      const t = await $.clock.now()
+      const id = e.tool_use_id ?? `${tool}:${t}`
+      const plan = applyPlan((await read($, snap)).steps, tool, input, t)
+      if (plan) {
+        await update($, snap, s => {
+          const grew = s.steps.length > 0 && plan.length > s.steps.length
+          const note = grew ? `Plan grew from ${s.steps.length} to ${plan.length} steps` : s.planNote
+
+          return { ...s, steps: plan, planNote: note }
+        })
+      }
+      const d = describeCall(tool, input, cwd)
+      if (!d.skip) {
+        const isSkill = tool === 'Skill'
+        const skillName = str(input.skill)
+        const play: InPlay[] = []
+        if (isSkill && skillName) {
+          const [owner, name] = skillName.includes(':') ? skillName.split(':') : ['', skillName]
+          play.push({ kind: 'skill', name: name || skillName })
+          if (owner && owner !== 'anthropic-skills') play.push({ kind: 'plugin', name: owner })
+        }
+        if (tool.startsWith('mcp__')) {
+          const c = connectorName(tool.split('__')[1] ?? '')
+          if (c) play.push({ kind: 'connector', name: c })
+        }
+        const started = update($, snap, s => {
+          if (s.startedAt === undefined || s.endedAt !== undefined) return s
+          const action: Action = {
+            id,
+            agentId: e.agentId,
+            tool,
+            icon: d.icon,
+            label: redact(d.label),
+            key: redact(d.key),
+            startedAt: t,
+            status: 'running',
+            step: currentStep(s.steps),
+            failStreak: 0,
+          }
+          const inPlay = s.inPlay.slice()
+          for (const p of play) if (!inPlay.some(x => x.kind === p.kind && x.name === p.name)) inPlay.push(p)
+
+          return { ...s, actions: [...s.actions, action].slice(-400), inPlay }
+        })
+        startedById.set(id, started)
+      }
+    } catch {
+      // ignore
+    }
+
+    const result = await ran
+    try {
+      const id = e.tool_use_id
+      const started = id ? startedById.get(id) : undefined
+      if (id && started) {
+        startedById.delete(id)
+        await started
+        const t = await $.clock.now()
+        const input = e as unknown as Record<string, unknown>
+        const tool = String(e.tool)
+        const isDenied = 'deny' in result && result.deny !== undefined
+        const isError = isDenied || ('isError' in result && result.isError === true)
+        const said = isDenied ? str(result.deny) : 'text' in result ? str(result.text) : ''
+        // The error's first meaningful line, so the panel can say what went wrong.
+        const errorText = isError ? redact(firstLine(said.replace(/^\s*(<[^>]+>\s*)+/, '') || 'failed (no message)', 160)) : undefined
+        let streak = 0
+        let label = ''
+        let key = ''
+        await update($, snap, s => {
+          const a = s.actions.find(x => x.id === id)
+          if (!a) return s
+          key = a.key
+          label = a.label
+          const prior = s.actions.filter(x => x.key === a.key && x.id !== id && x.status !== 'running')
+          const last = prior.at(-1)
+          streak = isError ? (last?.status === 'error' ? last.failStreak + 1 : 1) : 0
+          const actions = s.actions.map(x => {
+            if (x.id === id) return { ...x, endedAt: t, status: isDenied ? 'denied' : isError ? 'error' : 'ok', failStreak: streak, errorText } as Action
+            if (!isError && x.key === a.key && x.status === 'error') return { ...x, status: 'fixed' } as Action
+
+            return x
+          })
+          let files = s.files
+          const path = relPath(str(input.file_path) || str(input.notebook_path), cwd)
+          if (path && !isError) {
+            const add = tool === 'Write' ? lines(input.content) : tool === 'Edit' ? lines(input.new_string) : 0
+            const rem = tool === 'Edit' ? lines(input.old_string) : 0
+            const isChange = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool)
+            const at = files.findIndex(f => f.path === path)
+            const prev: FileTouch = files[at] ?? { path, isChanged: false, added: 0, removed: 0 }
+            const nextF: FileTouch = {
+              path,
+              isChanged: prev.isChanged || isChange,
+              added: prev.added + add,
+              removed: prev.removed + rem,
+            }
+            files = at >= 0 ? files.map((f, i) => (i === at ? nextF : f)) : [...files, nextF]
+          }
+
+          return { ...s, actions, files }
+        })
+        if (streak >= 3) toastOnce($, `loop:${key}:${streak >= 3 ? 3 : 0}`, `${firstLine(label, 40)} failed ${streak} times in a row`)
+        if (!isError && key.startsWith('sh:')) {
+          const s = await read($, snap)
+          const a = s.actions.find(x => x.id === id)
+          if (a?.endedAt) {
+            const ms = a.endedAt - a.startedAt
+            const prev = durations[key]
+            durations[key] = prev ? { ms: (prev.ms * prev.n + ms) / (prev.n + 1), n: Math.min(prev.n + 1, 20) } : { ms, n: 1 }
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    return result
+  }).catch(($, e, next) => next(e))
+
+  // ---------- drawing ----------
+  // The redesign (see SPEC.md): task first, session usage in a footer.
+  //   header (what needs me) · request boxes · title + elapsed · Task plan · Agents
+  //   · Unresolved · Files · All actions · (Recent tasks) · divider · session footer
+  // Two colour systems: status (amber waiting, blue working, sage done, red failed,
+  // gray pending) and muted identity colours for helper agents (Main stays neutral).
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const ui = $.ui.resolve(e)
+    const { Box, Text, Button } = ui
+    const Client =
+      e.surface === 'desktop' || e.surface === 'terminal' ? $.ui.resolve(e as typeof e & { surface: 'desktop' }).Client : undefined
+    const s = await read($, snap)
+    const p = await read($, prefs)
+    await read($, nowAtom) // redraw on the slow refresh, for "ago" and time-left texts
+    const t = Math.max(await $.clock.now(), s.endedAt ?? 0, s.startedAt ?? 0)
+    const placement = (e.props as { placement?: string }).placement
+    const cols = Math.max(24, (e.props as { bodyColumns?: number }).bodyColumns ?? 60)
+    const setPrefs = (fn: (x: Prefs) => Prefs) => async () => {
+      await update($, prefs, fn)
+      await $.store.set('prefs', await read($, prefs)).catch(() => undefined)
+    }
+
+    // ---- palette (dark-theme reference colours from the design) ----
+    const C = {
+      box: '#252524',
+      // A working step's row: lighter than the panel, quieter than a request box.
+      activeRow: '#222222',
+      text: '#ECEBE8',
+      sub: '#A8A8A7',
+      inactive: '#999999',
+      blue: '#7DBDFF',
+      amber: '#FFBE58',
+      red: '#FF8986',
+      sage: '#A1B9A3',
+      track: '#3B3B3B',
+      divider: '#404040',
+    }
+    // Muted identity colours for helpers; none reads as a status colour.
+    const HELPER = ['#92C7C7', '#BBB0D3', '#D2AEB9', '#C8BC9A', '#AEB8C6']
+    // The same identities, softened, for finished work (e.g. lavender #A69EB7).
+    const HELPER_DONE = ['#86A9A9', '#A69EB7', '#AD9AA0', '#A9A086', '#99A1AD']
+    const identity = (a: AgentRow | undefined) => (!a || a.id === 'main' ? C.text : HELPER[(Math.max(1, a.color) - 1) % HELPER.length] ?? C.text)
+    const identityDone = (a: AgentRow | undefined) => (!a || a.id === 'main' ? DONE.text : HELPER_DONE[(Math.max(1, a.color) - 1) % HELPER_DONE.length] ?? DONE.text)
+    // Finished work recedes: dimmer text and a softer sage.
+    const DONE = { text: '#969696', status: '#95AA98' }
+
+    // A running clock ticks by itself where the surface allows; else it is text.
+    const clock = (key: string, from: number, until?: number, opts: { color?: string; bold?: boolean; dim?: boolean; suffix?: string; mono?: boolean } = {}) =>
+      until === undefined && Client ? (
+        <Client
+          key={`clk-${key}`}
+          module="./clock.tsx"
+          props={{ from, now: t, color: opts.color ?? null, bold: !!opts.bold, dim: !!opts.dim, suffix: opts.suffix ?? null, mono: opts.mono !== false }}
+        />
+      ) : (
+        <Text mono={opts.mono !== false} color={opts.color} bold={opts.bold} dimColor={opts.dim}>
+          {fmt((until ?? t) - from)}
+          {opts.suffix ?? ''}
+        </Text>
+      )
+    // A bar sized by percentage. On the desktop (and phones): two coloured Boxes, the
+    // fill and the track, each an `xs`-tall strip (padding only, no content), so the
+    // colours are real and the bar is thin. A run of line glyphs there is redrawn in
+    // the app's own colour. In the terminal, a run of the glyph clipped to each share.
+    const RUN = '━'.repeat(400)
+    const BAR_H = 0.15 // of a row: about 3 px on the desktop
+    const isGraphical = e.surface === 'desktop' || e.surface === 'mobile'
+    const bar = (value: number, max: number, fill: string, track: string) => {
+      const pct = Math.max(0, Math.min(100, Math.round((value / Math.max(1, max)) * 100)))
+      if (isGraphical) {
+        // About 3 px thick (a fraction of a row), with a small gap above and below.
+        return (
+          <Box width="100%" marginY="xs">
+            {pct > 0 && <Box width={`${pct}%`} height={BAR_H} flexShrink={0} backgroundColor={fill} />}
+            {pct < 100 && <Box flexGrow={1} flexShrink={1} height={BAR_H} backgroundColor={track} />}
+          </Box>
+        )
+      }
+
+      return (
+        <Box width="100%" overflow="hidden">
+          {pct > 0 && (
+            <Box width={`${pct}%`} flexShrink={0} overflow="hidden">
+              <Text color={fill} wrap="clip">
+                {RUN}
+              </Text>
+            </Box>
+          )}
+          {pct < 100 && (
+            <Box flexGrow={1} flexShrink={1} overflow="hidden">
+              <Text color={track} wrap="clip">
+                {RUN}
+              </Text>
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
+    // Folding sections: a default per state; a click records the person's own choice,
+    // which then wins over any default (so a default that changes, e.g. Agents opening
+    // when a helper joins, never undoes it). Choices reset when a new task starts.
+    const isOpen = (id: string, dflt: boolean) => p.chosen?.[id] ?? dflt
+    const choose = (id: string, open: boolean) => setPrefs(x => ({ ...x, chosen: { ...(x.chosen ?? {}), [id]: open } }))
+    const fold = (id: string, label: string, summary: string, dflt: boolean, body: () => unknown, color?: string, isTight = false) => {
+      const open = isOpen(id, dflt)
+
+      return (
+        <Box key={`fold-${id}`} flexDirection="column" paddingTop={1}>
+          <Box justifyContent="space-between" gap={2}>
+            <Box gap={1} alignItems="center" flexShrink={0}>
+              <Button key={`sec-${id}`} plain dimColor={!color} label={open ? '▾' : '▸'} onPress={choose(id, !open)} />
+              <Text size="heading" weight="semibold" bold color={color ?? C.text}>
+                {label}
+              </Text>
+            </Box>
+            <Box flexShrink={1}>
+              <Text color={color ?? C.sub} bold={!!color} wrap="truncate-end">
+                {summary}
+              </Text>
+            </Box>
+          </Box>
+          {open && (
+            <Box flexDirection="column" paddingLeft={2} paddingTop={isTight ? 0 : 1}>
+              {body() as never}
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
+    // ---- state ----
+    const isRunning = s.startedAt !== undefined && s.endedAt === undefined
+    const isDone = s.startedAt !== undefined && s.endedAt !== undefined
+    const stepAt = currentStep(s.steps)
+    const doneSteps = s.steps.filter(x => x.status === 'completed').length
+    const eta = isRunning ? etaText(s.steps, t) : undefined
+    const etaShort = eta ? `~${eta.replace(/^about /, '').replace(/ min left$/, '')} min left` : ''
+
+    const mainRow: AgentRow | undefined =
+      s.startedAt !== undefined
+        ? {
+            id: 'main',
+            name: 'Main',
+            model: s.mainModel,
+            status: !isRunning ? 'done' : s.waiting.some(w => !w.agentId) ? 'waiting' : 'working',
+            startedAt: s.startedAt,
+            endedAt: s.endedAt,
+            tokens: s.usage.mainTokens,
+            color: 0,
+          }
+        : undefined
+    const all = [...(mainRow ? [mainRow] : []), ...s.agents]
+    const stepOf = (a: AgentRow): number | undefined =>
+      a.id === 'main' ? (stepAt >= 0 ? stepAt : undefined) : (s.agentSteps ?? {})[a.id]
+    const waiting: Waiting[] = [
+      ...s.waiting,
+      ...s.agents
+        .filter(a => a.status === 'waiting' && !s.waiting.some(w => w.agentId === a.id))
+        .map(a => ({ agentId: a.id, who: a.name, what: 'Waiting for you', since: t })),
+    ].sort((a, b) => a.since - b.since)
+
+    const unresolved = unresolvedKeys(s.actions)
+    const openFailures = [...unresolved]
+      .map(k => s.actions.filter(x => x.key === k && x.status !== 'running').at(-1))
+      .filter((a): a is Action => a !== undefined)
+    const openIds = new Set(openFailures.map(a => a.id))
+    const showCost = s.usage.limits.length === 0
+    const cost = showCost && s.usage.costUsd !== undefined && s.costAtStart !== undefined ? Math.max(0, s.usage.costUsd - s.costAtStart) : undefined
+    const changed = s.files.filter(f => f.isChanged)
+    const readOnly = s.files.filter(f => !f.isChanged)
+
+    if (placement === 'widget') {
+      return (
+        <Box flexDirection="column" paddingX={1}>
+          <Text bold color={waiting.length ? C.amber : isRunning ? C.blue : isDone ? C.sage : C.inactive}>
+            {waiting.length ? `${waiting.length} need you` : isRunning ? 'Working' : isDone ? 'Done' : 'Idle'}
+          </Text>
+          {s.startedAt !== undefined && clock('widget', s.startedAt, s.endedAt)}
+        </Box>
+      )
+    }
+
+    // ---- 1. header: does anything need me? ----
+    const kinds = waiting.map(w => (/^approve/i.test(w.what) ? 'approval' : /question|answer/i.test(w.what) ? 'question' : 'request'))
+    const n = waiting.length
+    const headline = !n
+      ? s.compactingSince !== undefined
+        ? 'Compacting'
+        : isRunning
+        ? 'Working'
+        : isDone
+          ? '✓ Done'
+          : 'Idle'
+      : kinds.every(k => k === 'approval')
+        ? `${n} approval${n === 1 ? '' : 's'} needed`
+        : kinds.every(k => k === 'question')
+          ? `${n} question${n === 1 ? ' needs' : 's need'} answering`
+          : `${n} request${n === 1 ? ' needs' : 's need'} you`
+    const headColor = n ? C.amber : isRunning ? C.blue : isDone ? C.sage : C.inactive
+    const header = (
+      <Box flexDirection="column">
+        {/* No demo banner: /activity-demo looks exactly like a real task. Run it again, or
+            start a task, to clear it. */}
+        {/* Centred: the large status and the small right-hand texts share a middle line. */}
+        <Box justifyContent="space-between" alignItems="center" gap={2}>
+          <Text size="title" weight="semibold" bold color={headColor}>
+            {headline}
+          </Text>
+          <Box gap={2} flexShrink={0} alignItems="center">
+            {openFailures.length ? (
+              <Text bold color={C.red}>
+                {openFailures.length} unresolved
+              </Text>
+            ) : (
+              ''
+            )}
+            {s.startedAt !== undefined ? clock(isDone ? 'task-done' : 'task', s.startedAt, s.endedAt, { color: C.sub, suffix: ' elapsed' }) : ''}
+          </Box>
+        </Box>
+        {s.startedAt === undefined && <Text color={C.sub}>No task running</Text>}
+      </Box>
+    )
+
+    // ---- 2. request boxes: borderless, a shade lighter than the panel ----
+    const requests = n > 0 && (
+      <Box flexDirection="column" gap={1} paddingTop={1}>
+        {waiting.map((w, i) => {
+          const agent = all.find(a => a.id === (w.agentId ?? 'main'))
+          const verb = /^approve/i.test(w.what) ? 'Review' : /question|answer/i.test(w.what) ? 'Answer' : 'Go to it'
+
+          return (
+            <Box key={`ask-${i}`} backgroundColor={C.box} paddingX={2} paddingY={1} justifyContent="space-between" alignItems="center" gap={2}>
+              <Box flexDirection="column" flexShrink={1}>
+                <Box gap={1}>
+                  <Text bold color={identity(agent)}>
+                    {w.who}
+                  </Text>
+                  <Text color={C.sub}>
+                    Waiting
+                  </Text>
+                  {clock(`ask-${i}`, w.since, undefined, { color: C.sub })}
+                </Box>
+                <Text color={C.text} wrap="truncate-end">
+                  {w.what.charAt(0).toUpperCase() + w.what.slice(1)}
+                </Text>
+              </Box>
+              {w.agentId ? (
+                <Button key={`go-${i}`} label={verb} variant="primary" onPress={() => void $.ui.view({ agentId: w.agentId as string })} />
+              ) : (
+                <Text color={C.sub}>in the chat</Text>
+              )}
+            </Box>
+          )
+        })}
+      </Box>
+    )
+
+    // A command running far past its usual time: the one command-level thing shown.
+    const stalled = isRunning ? s.actions.filter(a => a.status === 'running' && a.isStalled) : []
+    const stall = stalled.length > 0 && (
+      <Box paddingTop={1}>
+        <Text color={C.amber} wrap="truncate-end">
+          A step's command is running {(() => {
+            const a = stalled[0] as Action
+            const usual = durations[a.key]?.ms
+
+            return usual ? `${Math.max(2, Math.round((t - a.startedAt) / usual))}× longer than usual` : 'a long time'
+          })()}
+        </Text>
+      </Box>
+    )
+
+    // ---- 3. title + elapsed ----
+    const title = s.startedAt !== undefined && (
+      <Box paddingTop={1}>
+        <Text color={C.text} wrap="wrap" maxLines={2}>
+          {s.title}
+        </Text>
+      </Box>
+    )
+    const outcome = isDone && !s.isCompaction && (
+      <Text color={C.sub} wrap="truncate-end">
+        {plural(changed.length, 'file')} changed · <Text color={openFailures.length ? C.red : C.sub}>{openFailures.length} unresolved</Text>
+        {s.usage.tokens ? ` · ~${kTokens(s.usage.tokens)} new tokens` : ''}
+        {cost !== undefined ? ` · ~${usd(cost)}` : ''}
+      </Text>
+    )
+
+    // ---- 4. Task plan: adapts to whether helpers are involved ----
+    // Single-agent (only Main): no numbers, no headings, no Agent column; the room
+    // goes to the descriptions. Multi-agent (any helper has joined this task, even if
+    // it has since finished): headings "Step  Agent  Status" and an Agent column.
+    // Status and time form one compact group in every row; descriptions wrap to two
+    // lines at most, and the other fields line up with the first line.
+    const helpersIn = (i: number) => s.agents.filter(a => (s.agentSteps ?? {})[a.id] === i)
+    const stepWaiting = (i: number) =>
+      waiting.some(w => (w.agentId ? (s.agentSteps ?? {})[w.agentId] === i : stepAt === i))
+    const stepStatus = (i: number): { text: string; color: string } => {
+      const st = s.steps[i]
+      if (!st) return { text: '', color: C.inactive }
+      if (st.status === 'completed') return { text: 'Done', color: DONE.status }
+      if (st.status === 'in_progress') return stepWaiting(i) ? { text: 'Waiting', color: C.amber } : { text: 'Working', color: C.blue }
+
+      return { text: 'Pending', color: C.inactive }
+    }
+    const issuesIn = (i: number) => s.actions.filter(a => a.step === i && openIds.has(a.id)).length
+    const longest = (xs: string[]) => Math.max(0, ...xs.map(x => x.length))
+
+    const isMulti = s.agents.length > 0
+    const inner = Math.max(20, cols - 6) // the room inside a section (panel padding, section indent)
+    // Agent column: one width for every row, from the longest name (and the heading),
+    // with slack for the proportional font; capped so a long name can't take over.
+    const agentNames = s.steps.map((_, i) => helpersIn(i).map(a => a.name).join(', ') || 'Main')
+    const agentColW = Math.min(18, Math.max(8, Math.ceil(Math.max(longest(agentNames), 'Agent'.length) * 1.3) + 2))
+    const showAgentCol = isMulti && inner >= 44
+    // Status + time: a fixed label area ("Working" plus about two cells), then the time.
+    // Status: room for "Working" plus about two cells; wider only while some step shows
+    // "Done · N issue", so that stays on one line with its status.
+    const issueLabel = (n: number) => ` · ${n} issue${n === 1 ? '' : 's'}`
+    const maxIssueLabel = longest(s.steps.map((_, i) => (issuesIn(i) ? `Done${issueLabel(issuesIn(i))}` : '')))
+    const statusW = Math.max(10, maxIssueLabel ? maxIssueLabel + 2 : 0)
+    const timeW = Math.max(5, longest(s.steps.map(x => (x.startedAt !== undefined ? fmt((x.endedAt ?? t) - x.startedAt) : '')))) + 1
+    const descW = Math.max(10, inner - (showAgentCol ? agentColW + 2 : 0) - statusW - timeW - 3)
+
+    const statusGroup = (i: number) => {
+      const st = s.steps[i]
+      const status = stepStatus(i)
+      const took = st?.startedAt !== undefined && st.status !== 'pending' ? fmt((st.endedAt ?? t) - st.startedAt) : ''
+      const issues = issuesIn(i)
+
+      return (
+        <Box flexShrink={0}>
+            <Box width={statusW} flexShrink={0}>
+              <Text color={status.color} wrap="truncate-end">
+                {status.text}
+                {issues ? <Text color={C.red}>{issueLabel(issues)}</Text> : ''}
+              </Text>
+            </Box>
+            <Box width={timeW} flexShrink={0} justifyContent="flex-end">
+              <Text mono color={C.sub}>
+                {took}
+              </Text>
+            </Box>
+        </Box>
+      )
+    }
+    const planBody = () => (
+      <Box flexDirection="column">
+        {isRunning && (
+          <Box paddingBottom={1} overflow="hidden">
+            {bar(doneSteps, s.steps.length, C.blue, C.track)}
+          </Box>
+        )}
+        {s.planNote && <Text color={C.sub}>{s.planNote}</Text>}
+        {/* A small gap between rows: the desktop draws `xs` at its own scale, under a
+            row; the terminal draws it as none. */}
+        <Box flexDirection="column" rowGap="xs">
+        {showAgentCol && (
+          <Box gap={2} justifyContent="space-between" paddingX={1} marginX={-1}>
+            <Box width={descW} flexShrink={0}>
+              <Text color={C.sub}>Step</Text>
+            </Box>
+            <Box gap={2} flexShrink={0}>
+              <Box width={agentColW} flexShrink={0}>
+                <Text color={C.sub}>Agent</Text>
+              </Box>
+              <Box width={statusW + timeW} flexShrink={0}>
+                <Text color={C.sub}>Status</Text>
+              </Box>
+            </Box>
+          </Box>
+        )}
+        {s.steps.map((st, i) => {
+          const isCurrent = st.status === 'in_progress'
+          const helpers = helpersIn(i)
+          const descColor = isCurrent ? C.text : st.status === 'completed' ? DONE.text : st.status === 'pending' ? C.sub : C.text
+
+          return (
+            // Every row runs one cell past the text on each side (padding inside, a
+            // matching negative margin outside), so a working row's background reaches
+            // past its text while every row's columns stay exactly where they were.
+            <Box
+              key={`step-${i}`}
+              gap={2}
+              alignItems="flex-start"
+              justifyContent="space-between"
+              paddingX={1}
+              marginX={-1}
+              {...(isCurrent && !stepWaiting(i) ? { backgroundColor: C.activeRow } : {})}
+            >
+              <Box width={descW} flexShrink={0}>
+                <Text bold={isCurrent} color={descColor} wrap="wrap" maxLines={2}>
+                  {st.title}
+                </Text>
+              </Box>
+              <Box gap={2} flexShrink={0} alignItems="flex-start">
+              {showAgentCol && (
+                <Box width={agentColW} flexShrink={0}>
+                  <Text wrap="truncate-end">
+                    {helpers.length ? (
+                      helpers.map((a, k) => (
+                        <Text key={`sa-${a.id}`} color={st.status === 'completed' ? identityDone(a) : identity(a)}>
+                          {k ? ', ' : ''}
+                          {a.name}
+                        </Text>
+                      ))
+                    ) : (
+                      <Text color={st.status === 'completed' ? DONE.text : C.text}>Main</Text>
+                    )}
+                  </Text>
+                </Box>
+              )}
+              {statusGroup(i)}
+              </Box>
+            </Box>
+          )
+        })}
+        </Box>
+        {s.actions.some(a => a.step === -1) && <Text color={C.sub}>{plural(s.actions.filter(a => a.step === -1).length, 'action')} outside the plan</Text>}
+      </Box>
+    )
+
+    const planSummary = `${doneSteps} of ${s.steps.length} complete${isRunning && etaShort ? ` · ${etaShort}` : ''}`
+
+    // ---- 5. Agents: stacked entries, three lines each ----
+    const cut = new Set(s.cutOff ?? [])
+    const statusOfAgent = (a: AgentRow): { text: string; color: string } =>
+      cut.has(a.id)
+        ? { text: 'Cut off', color: C.red }
+        : a.status === 'waiting'
+          ? { text: 'Waiting', color: C.amber }
+          : a.status === 'working'
+            ? { text: 'Working', color: C.blue }
+            : a.status === 'failed'
+              ? { text: 'Failed', color: C.red }
+              : { text: 'Done', color: DONE.status }
+    const workOf = (a: AgentRow): string => {
+      const step = stepOf(a)
+      const what = a.id === 'main' ? (step !== undefined ? s.steps[step]?.title : undefined) ?? s.title ?? '' : a.task ?? ''
+
+      // No step number: the plan no longer shows numbers; the agent's name and colour
+      // tie it to its row in the plan.
+      return what
+    }
+    const leftOf = (a: AgentRow): string => {
+      if (a.id === 'main') return etaShort
+      const usual = durations[`agent:${a.name}`]?.ms
+      if (!usual) return ''
+      const left = usual - (t - a.startedAt)
+
+      return left > 0 ? `~${Math.max(1, Math.round(left / 60000))} min left` : 'running long'
+    }
+    const agentEntry = (a: AgentRow) => {
+      const st = statusOfAgent(a)
+      const ended = a.status === 'done' || a.status === 'failed'
+      const w = waiting.find(x => (x.agentId ?? 'main') === a.id)
+      const model = modelName(a.model).split(' ')[0]
+      const left = !ended && !w ? leftOf(a) : ''
+
+      return (
+        <Box key={`ag-${a.id}`} flexDirection="column" paddingBottom={1}>
+          <Box justifyContent="space-between" gap={2}>
+            <Box flexShrink={1}>
+              <Text wrap="truncate-end">
+                <Text size="heading" weight="semibold" bold color={ended ? identityDone(a) : identity(a)}>
+                  {a.name}
+                </Text>
+                {model ? <Text color={C.sub}> · {model}</Text> : ''}
+              </Text>
+            </Box>
+            <Box flexShrink={0}>
+              <Text color={st.color}>{st.text}</Text>
+            </Box>
+          </Box>
+          <Text color={ended ? DONE.text : C.text} wrap="truncate-end">
+            {workOf(a)}
+          </Text>
+          {ended ? (
+            <Text color={DONE.text}>Finished in {fmt((a.endedAt ?? t) - a.startedAt)}</Text>
+          ) : (
+            <Box gap={0}>
+              {clock(`ag-${a.id}`, a.startedAt, a.id === 'main' ? s.endedAt : undefined, { color: C.sub, suffix: ' elapsed', mono: false })}
+              {w ? (
+                <Box>
+                  <Text color={C.sub}> · Waiting </Text>
+                  {clock(`agw-${a.id}`, w.since, undefined, { color: C.sub, mono: false })}
+                </Box>
+              ) : left ? (
+                <Text color={left === 'running long' ? C.amber : C.sub}> · {left}</Text>
+              ) : (
+                ''
+              )}
+            </Box>
+          )}
+        </Box>
+      )
+    }
+    const rank = (a: AgentRow) => (a.status === 'waiting' ? 0 : a.status === 'working' ? 1 : 2)
+    const ordered = all.slice().sort((a, b) => rank(a) - rank(b) || (a.id === 'main' ? -1 : b.id === 'main' ? 1 : 0))
+    const finished = ordered.filter(a => rank(a) === 2)
+    const foldFinished = finished.length > 3 && !p.showDone
+    const agentsBody = () => (
+      <Box flexDirection="column">
+        {ordered.filter(a => rank(a) < 2 || !foldFinished).map(agentEntry)}
+        {foldFinished && (
+          <Button key="done-fold" plain dimColor onPress={setPrefs(x => ({ ...x, showDone: true }))}>
+            ▸ {plural(finished.length, 'finished agent')}: {finished.map(a => `${a.name} ${fmt((a.endedAt ?? t) - a.startedAt)}`).join(', ')}
+          </Button>
+        )}
+      </Box>
+    )
+    const agentsSummary = isRunning ? String(all.length) : `${finished.length} done`
+
+    // ---- 6. Unresolved, Files, All actions, Recent tasks ----
+    const reveal = (a: Action) =>
+      setPrefs(x => ({ ...x, filterAgent: undefined, filterStep: a.step, showEarlier: true, chosen: { ...(x.chosen ?? {}), actions: true } }))
+    const dismiss = (a: Action) => async () => {
+      await update($, snap, x => ({ ...x, actions: x.actions.map(y => (y.id === a.id ? { ...y, status: 'dismissed' as const } : y)) }))
+    }
+    const unresolvedBody = () => (
+      <Box flexDirection="column" gap={1}>
+        {openFailures.map(a => (
+          <Box key={`un-${a.id}`} flexDirection="column">
+            <Text mono color={C.red} wrap="truncate-end">
+              ✗ {a.label}
+              {a.failStreak >= 2 ? ` · failed ${a.failStreak}×` : ''}
+            </Text>
+            {a.errorText ? (
+              <Text color={C.sub} wrap="truncate-end">
+                {a.errorText}
+              </Text>
+            ) : (
+              ''
+            )}
+            <Box gap={2}>
+              <Text color={C.sub} wrap="truncate-end">
+                {a.step >= 0 && s.steps[a.step] ? `In "${firstLine(s.steps[a.step]?.title ?? '', 40)}"` : 'Outside the plan'} · {fmt(t - (a.endedAt ?? a.startedAt))} ago
+              </Text>
+              {a.step >= 0 && <Button key={`reveal-${a.id}`} plain dimColor label="Show" onPress={reveal(a)} />}
+              <Button key={`dismiss-${a.id}`} plain dimColor label="Dismiss" onPress={dismiss(a)} />
+            </Box>
+          </Box>
+        ))}
+      </Box>
+    )
+    const countW = Math.max(3, ...changed.map(f => String(f.added).length + 1), ...changed.map(f => String(f.removed).length + 1)) + 1
+    const filesBody = () => (
+      <Box flexDirection="column" gap={1}>
+        {changed.length > 0 && (
+          <Box flexDirection="column">
+            <Text color={C.sub}>Changed</Text>
+            {changed.map(f => (
+              <Box key={`f-${f.path}`} gap={2}>
+                <Box flexGrow={1} flexShrink={1}>
+                  <Text mono color={C.text} wrap="truncate-middle">
+                    {shortPath(f.path)}
+                  </Text>
+                </Box>
+                <Box width={countW} flexShrink={0} justifyContent="flex-end">
+                  <Text mono color={C.sage}>
+                    +{f.added}
+                  </Text>
+                </Box>
+                <Box width={countW} flexShrink={0} justifyContent="flex-end">
+                  <Text mono color={C.red}>
+                    −{f.removed}
+                  </Text>
+                </Box>
+              </Box>
+            ))}
+          </Box>
+        )}
+        {readOnly.length > 0 && (
+          <Box flexDirection="column">
+            <Text color={C.sub}>Read only</Text>
+            {readOnly.map(f => (
+              <Text key={`r-${f.path}`} mono color={C.text} wrap="truncate-middle">
+                {shortPath(f.path)}
+              </Text>
+            ))}
+          </Box>
+        )}
+      </Box>
+    )
+    const filterName = p.filterAgent ? all.find(a => a.id === p.filterAgent)?.name : undefined
+    const filterStep = p.filterStep !== undefined && s.steps[p.filterStep] ? p.filterStep : undefined
+    const shown = s.actions.filter(
+      a =>
+        (!filterName || (p.filterAgent === 'main' ? a.agentId === undefined : a.agentId === p.filterAgent)) &&
+        (filterStep === undefined || a.step === filterStep),
+    )
+    const LIMIT = 8
+    // One result column for every row: wide only when a row says fixed, dismissed or denied.
+    const resultW = s.actions.some(a => a.status === 'fixed' || a.status === 'dismissed' || a.status === 'denied') ? 10 : 4
+    const actionsBody = () => {
+      const hidden = p.showEarlier ? 0 : Math.max(0, shown.length - LIMIT)
+
+      return (
+        <Box flexDirection="column">
+          {filterStep !== undefined && (
+            <Box gap={2}>
+              <Text color={C.blue}>Only actions in step {filterStep + 1}</Text>
+              <Button key="show-all" plain dimColor label="Show all" onPress={setPrefs(x => ({ ...x, filterAgent: undefined, filterStep: undefined }))} />
+            </Box>
+          )}
+          {hidden > 0 && (
+            <Button key="earlier-all" plain dimColor onPress={setPrefs(x => ({ ...x, showEarlier: true }))}>
+              Show {hidden} earlier
+            </Button>
+          )}
+          {shown.slice(hidden).map(a => {
+            const isOpenFail = openIds.has(a.id)
+            const result =
+              a.status === 'running'
+                ? { text: '…', color: C.blue }
+                : a.status === 'ok'
+                  ? { text: '✓', color: C.sage }
+                  : a.status === 'fixed'
+                    ? { text: 'fixed', color: C.sub }
+                    : a.status === 'dismissed'
+                      ? { text: 'dismissed', color: C.sub }
+                      : a.status === 'denied'
+                        ? { text: 'denied', color: isOpenFail ? C.red : C.sub }
+                        : { text: '✗', color: isOpenFail ? C.red : C.sub }
+
+            return (
+              <Box key={`ac-${a.id}`} gap={1}>
+                <Box width={2} flexShrink={0}>
+                  <Text mono color={C.sub}>
+                    {iconFor(a.tool)}
+                  </Text>
+                </Box>
+                <Box flexGrow={1} flexShrink={1}>
+                  <Text mono color={isOpenFail ? C.red : C.sub} wrap="truncate-end">
+                    {a.label}
+                  </Text>
+                </Box>
+                <Box flexShrink={0}>
+                  {a.endedAt !== undefined ? (
+                    <Text mono color={C.sub}>
+                      {fmt(a.endedAt - a.startedAt)}
+                    </Text>
+                  ) : (
+                    clock(`ac-${a.id}`, a.startedAt, undefined, { color: C.blue })
+                  )}
+                </Box>
+                <Box width={resultW} flexShrink={0} justifyContent="flex-end">
+                  <Text color={result.color}>{result.text}</Text>
+                </Box>
+              </Box>
+            )
+          })}
+        </Box>
+      )
+    }
+    const recentList = await read($, recent)
+    const recentBody = () => (
+      <Box flexDirection="column">
+        {recentList.length === 0 && <Text color={C.sub}>No finished tasks yet.</Text>}
+        {recentList.map((r, i) => (
+          <Box key={`r-${i}`} gap={2}>
+            <Box width={2} flexShrink={0}>
+              <Text color={r.unresolved ? C.red : C.sage}>{r.unresolved ? '✗' : '✓'}</Text>
+            </Box>
+            <Box flexGrow={1} flexShrink={1}>
+              <Text color={C.text} wrap="truncate-end">
+                {r.title}
+              </Text>
+            </Box>
+            <Box flexShrink={0}>
+              <Text mono color={C.sub}>
+                {fmt(r.endedAt - r.startedAt)}
+              </Text>
+            </Box>
+          </Box>
+        ))}
+      </Box>
+    )
+
+    // ---- 7. session footer: settings, then three metric groups ----
+    const settings = [modelName(s.mainModel), s.mainEffort, s.permissionMode ? modeName(s.permissionMode) : ''].filter(Boolean).join(' · ')
+    // The footer is for passive monitoring, so it stays quiet: soft grays, and later
+    // thresholds than the status bar (which is the at-a-glance surface).
+    //   < 90 neutral · 90–94 muted amber % · 95–99 amber % and bar · ≥ 100 red % and bar
+    const F = { label: '#929292', pct: '#C2C2C2', fill: '#858585', track: '#393939', mutedAmber: '#D9A75A' }
+    const footPct = (pct: number) => (pct >= 100 ? C.red : pct >= 95 ? C.amber : pct >= 90 ? F.mutedAmber : F.pct)
+    const footBar = (pct: number) => (pct >= 100 ? C.red : pct >= 95 ? C.amber : F.fill)
+    const metrics: { key: string; label: string; pct: number; detail: string }[] = [
+      ...(s.usage.contextPct !== undefined
+        ? [
+            {
+              key: 'ctx',
+              label: 'Context',
+              pct: s.usage.contextPct,
+              detail: s.usage.contextTokens !== undefined && s.usage.contextWindow ? `${kTokens(s.usage.contextTokens)} / ${kTokens(s.usage.contextWindow)}` : '',
+            },
+          ]
+        : []),
+      ...s.usage.limits.slice(0, 2).map(l => ({
+        key: l.kind,
+        label: limitName(l.kind),
+        pct: l.pct,
+        detail: l.resetsAt ? `Reset ${resetIn(l.resetsAt, t)}` : '',
+      })),
+    ]
+    const groupW = Math.max(10, Math.floor((cols - 4) / Math.max(1, metrics.length)) - 2)
+    const footer = (settings || metrics.length > 0) && (
+      <Box flexDirection="column" paddingTop={1}>
+        <Box overflow="hidden">
+          <Text color={C.divider} wrap="clip">
+            {'━'.repeat(Math.max(10, cols))}
+          </Text>
+        </Box>
+        {settings ? (
+          <Box paddingTop={1}>
+            <Text color={F.label} wrap="truncate-end">
+              {settings}
+            </Text>
+          </Box>
+        ) : (
+          ''
+        )}
+        {metrics.length > 0 && (
+          <Box gap={2} paddingTop={1}>
+            {metrics.map(m => (
+              <Box key={`mt-${m.key}`} flexDirection="column" width={groupW} flexShrink={1}>
+                <Text color={F.label}>{m.label}</Text>
+                <Text size="heading" weight="regular" color={footPct(m.pct)}>
+                  {Math.round(m.pct)}%
+                </Text>
+                {bar(m.pct, 100, footBar(m.pct), F.track)}
+                <Text color={F.label} wrap="truncate-end">
+                  {m.detail}
+                </Text>
+              </Box>
+            ))}
+          </Box>
+        )}
+      </Box>
+    )
+
+    // ---- assemble per state (Working / Done / Idle) ----
+    const sections =
+      s.startedAt === undefined
+        ? [fold('recent', 'Recent tasks', String(recentList.length), true, recentBody)]
+        : [
+            s.steps.length ? fold('plan', 'Task plan', planSummary, isRunning, planBody, undefined, isRunning) : '',
+            // Main alone: folded (the plan already says what it's doing). A helper joins, or an
+            // agent ran out of output room: open.
+            all.length ? fold('agents', 'Agents', agentsSummary, isRunning && (s.agents.length > 0 || cut.size > 0), agentsBody) : '',
+            openFailures.length ? fold('unresolved', 'Unresolved', String(openFailures.length), false, unresolvedBody, C.red) : '',
+            s.files.length ? fold('files', 'Files', `${changed.length} changed · ${readOnly.length} read`, false, filesBody) : '',
+            s.actions.length ? fold('actions', 'All actions', String(s.actions.length), false, actionsBody) : '',
+            isDone ? fold('recent', 'Recent tasks', String(recentList.length), false, recentBody) : '',
+          ]
+
+    return (
+      <Box flexDirection="column" paddingX={2} paddingY={1}>
+        {header}
+        {requests}
+        {stall}
+        {title}
+        {outcome}
+        <Box flexDirection="column">{sections}</Box>
+        {footer}
+      </Box>
+    )
+  }).catch(($, e, next) => {
+    // If drawing ever fails, say so in the pane instead of leaving it blank.
+    const { Box, Text } = $.ui.resolve(e)
+    const why = next.error?.kind === 'timeout' ? 'it took too long' : 'something went wrong'
+
+    return (
+      <Box flexDirection="column" paddingX={1}>
+        <Text color="error">The activity panel couldn't draw ({why}).</Text>
+        <Text dimColor>Claude keeps working normally. Tell Claude what you were doing so it can fix the panel.</Text>
+      </Box>
+    )
+  })
+
+
+  // ---------- the status bar above the message box ----------
+  //   [Status] [Elapsed] [Step 3/6] [Description, grows]        [Context 74%]
+  // Left group says what's happening; the right group stays put at the right edge.
+  // Context here is the at-a-glance warning: amber from 75%, red from 90%
+  // (deliberately earlier than the panel footer).
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const s = await read($, snap)
+    const isPaneOpen = await read($, paneOpen)
+    if ((e.props as { hasSurvey?: boolean }).hasSurvey || s.startedAt === undefined) return next(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Text, Button } = ui
+    const Client =
+      e.surface === 'desktop' || e.surface === 'terminal' ? $.ui.resolve(e as typeof e & { surface: 'desktop' }).Client : undefined
+    const B = {
+      working: '#7DBDFF',
+      attention: '#FFBE58',
+      red: '#FF8986',
+      done: '#95AA98',
+      elapsed: '#BBBBBB',
+      muted: '#AAAAAA',
+      panel: '#D4D4D4',
+    }
+    const t = Math.max(await $.clock.now(), s.endedAt ?? 0, s.startedAt)
+    const cols = (e.props as { bodyColumns?: number }).bodyColumns ?? 100
+    const isRunning = s.endedAt === undefined
+
+    // Requests waiting on the person, worded by kind.
+    const whats = [
+      ...s.waiting.map(w => w.what),
+      ...s.agents.filter(a => a.status === 'waiting' && !s.waiting.some(w => w.agentId === a.id)).map(() => 'Waiting for you'),
+    ]
+    const n = whats.length
+    const kinds = whats.map(w => (/^approve/i.test(w) ? 'approval' : /question|answer/i.test(w) ? 'question' : 'request'))
+    const status = n
+      ? {
+          text: kinds.every(k => k === 'approval')
+            ? `${n} approval${n === 1 ? '' : 's'} needed`
+            : kinds.every(k => k === 'question')
+              ? `${n} question${n === 1 ? ' needs' : 's need'} answering`
+              : `${n} request${n === 1 ? ' needs' : 's need'} you`,
+          color: B.attention,
+        }
+      : s.compactingSince !== undefined
+        ? { text: 'Compacting', color: B.working }
+        : isRunning
+          ? { text: 'Working', color: B.working }
+          : { text: '✓ Done', color: B.done }
+
+    const unresolved = unresolvedKeys(s.actions).size
+    const stepAt = currentStep(s.steps)
+    const stepNo = stepAt >= 0 ? stepAt + 1 : s.steps.filter(x => x.status === 'completed').length
+    const stepTitle = stepAt >= 0 ? s.steps[stepAt]?.title : undefined
+    const changed = s.files.filter(f => f.isChanged).length
+    const ctx = s.usage.contextPct
+    const ctxColor = ctx === undefined ? B.muted : ctx >= 90 ? B.red : ctx >= 75 ? B.attention : B.muted
+
+    // Narrow: drop the description first, then compact the step progress.
+    const showDescription = cols >= 60
+    const showStep = cols >= 44
+    // While someone is waiting, the request comes first: no task description.
+    const description = n
+      ? ''
+      : s.compactingSince !== undefined
+        ? 'Compacting conversation'
+        : s.isCompaction
+          ? s.title ?? ''
+          : isRunning
+            ? stepTitle ?? s.title ?? ''
+            : `${plural(changed, 'file')} changed`
+    const elapsed =
+      isRunning && Client ? (
+        <Client key="clk-band" module="./clock.tsx" props={{ from: s.startedAt, now: t, color: B.elapsed, bold: false, dim: false, suffix: null }} />
+      ) : (
+        <Text mono color={B.elapsed}>
+          {fmt((s.endedAt ?? t) - s.startedAt)}
+        </Text>
+      )
+
+    // Three groups, so it doesn't read as one cramped sentence:
+    //   status + elapsed  ····  step · unresolved · description  ····  Context
+    // About two cells between items in a group, four between groups (less when narrow).
+    const inGroup = 2
+    const betweenGroups = cols >= 70 ? 4 : 2
+
+    return (
+      // The strut (a title-size blank at the far right) may make the bar taller, with
+      // the content centred in it; the outer row has no gap.
+      <Box alignItems="center">
+      <Box gap={betweenGroups} justifyContent="space-between" alignItems="center" flexGrow={1}>
+        <Box gap={inGroup} flexShrink={0}>
+          {/* The status is clickable too: it opens the activity panel. */}
+          <Button key="band-status" plain onPress={() => void openPane($)}>
+            <Text bold color={status.color}>
+              {status.text}
+            </Text>
+          </Button>
+          <Box flexShrink={0}>{elapsed}</Box>
+        </Box>
+        <Box gap={inGroup} flexShrink={1} flexGrow={1}>
+          {isRunning && showStep && s.steps.length > 0 && (
+            <Box flexShrink={0}>
+              <Text color={B.muted}>
+                Step {Math.max(1, stepNo)}/{s.steps.length}
+              </Text>
+            </Box>
+          )}
+          {unresolved > 0 && (
+            <Box flexShrink={0}>
+              <Text color={B.red}>{unresolved} unresolved</Text>
+            </Box>
+          )}
+          {showDescription && description ? (
+            <Box flexGrow={1} flexShrink={1}>
+              <Text color={B.muted} wrap="truncate-end">
+                {firstLine(description, 120)}
+              </Text>
+            </Box>
+          ) : (
+            ''
+          )}
+        </Box>
+        <Box gap={inGroup} flexShrink={0}>
+          {ctx !== undefined && <Text color={ctxColor}>Context {Math.round(ctx)}%</Text>}
+          {/* The panel icon opens the panel (or brings it forward); it never closes it.
+              Closing is the tab's ✕, after which the app shows its sidebar again;
+              a close by the mod would leave the app's tab chooser instead.
+              Full strength while the panel is open, dim while it is closed. */}
+          <Button key="open-panel" plain dimColor={!isPaneOpen} label="◨" onPress={() => void openPane($)} />
+        </Box>
+      </Box>
+        <Text size="title">{STRUT}</Text>
+      </Box>
+    )
+  })
+}
