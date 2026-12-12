@@ -2297,15 +2297,16 @@ export const register: Register = on => {
                   {pathText(f.path, `fp-${f.path}`)}
                 </Box>
                 {/* Line counts only where known: a file Git found changed by other
-                    means (a script, a formatter) has none. */}
+                    means (a script, a formatter) has none. A zero is left out (a new
+                    file shows "+38", not "+38 −0"); the columns keep their place. */}
                 <Box width={countW} flexShrink={0} justifyContent="flex-end">
                   <Text mono color={C.sage}>
-                    {f.added || f.removed ? `+${f.added}` : ''}
+                    {f.added ? `+${f.added}` : ''}
                   </Text>
                 </Box>
                 <Box width={countW} flexShrink={0} justifyContent="flex-end">
                   <Text mono color={C.red}>
-                    {f.added || f.removed ? `−${f.removed}` : ''}
+                    {f.removed ? `−${f.removed}` : ''}
                   </Text>
                 </Box>
               </Box>

@@ -2165,6 +2165,23 @@ test('temporary files are left out of Files; other files outside the project sta
   await ui.unmount()
 })
 
+test('Files leaves out a zero line count: a new file shows +N only, lines only removed −N only', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Add it', turnId: 't1' })
+  await $.tool.call({ tool: 'Write', file_path: '/repo/src/New.tsx', content: 'a\nb\nc', tool_use_id: 'w1' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/src/old.ts', old_string: 'a\nb', new_string: '', tool_use_id: 'e1' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await ui.press({ key: 'sec-files' } as never)
+  const all = await textOf(ui)
+  // Each row reads path, folder (drawn apart in gray), then only the counts it has.
+  expect(all).toContain('New.tsx | src/ | +3 | src/old.ts | src/ | −2 | All actions')
+  expect(all).not.toContain('−0')
+  expect(all).not.toContain('+0')
+  await ui.unmount()
+})
+
 // ---------- Agent counts, repeated failures, approvals ----------
 
 test('a plan step with several helpers shows their count; one helper keeps its name and colour', async ($, on) => {

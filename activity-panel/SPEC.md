@@ -166,6 +166,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 - In a Git repository, a task's changed files come from Git: each changed file's content hash at the task's start vs. at its end (and every 15 s while it runs). Any file changed by any means counts; files already changed before the task count only if they change again. Files found only by Git show no line counts. A file changed before the task and clean at its end was committed (or restored): it counts only if its content differs from the start's, so a commit alone changes nothing.
 - Outside a repository: files changed by the edit tools (Edit, Write, MultiEdit, NotebookEdit), with line counts.
+- A zero line count is left out: a new file shows "+38", not "+38 −0", and a file with lines only removed shows just "−5". The two columns keep their place, so the counts still line up.
 - Task plan rows: rowGap 0.2 of a row (xs came out about 10 px, too loose).
 - Options: /activity-demo (several agents, one waiting on you), /activity-demo single (Main alone, at work), /activity-demo done (a finished task). With no option while the demo shows, it clears; an option always shows that view.
 
