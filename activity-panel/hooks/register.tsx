@@ -353,6 +353,11 @@ const verifyKind = (cmd: string): VerifyKind | undefined => {
   return undefined
 }
 
+// The part of a chained command that ran the check ("grep … ; plugin test ." shows
+// "plugin test ."), so the row names the check rather than whatever came first.
+const checkPart = (cmd: string, kind: VerifyKind): string =>
+  cmd.split(/\s*(?:&&|\|\||;|\n)\s*/).find(part => verifyKind(part) === kind) ?? cmd
+
 // Passed and failed counts, only where the output states them in a form test runners
 // use ("63 passed", "Tests: 2 failed", " 63 pass / 0 fail", "Passed: 63", "# pass 63").
 // The last statement wins (a summary comes at the end). Nothing found: no counts.
@@ -634,6 +639,8 @@ async function writeDebug($: EngineInterface, force = false) {
   }
 }
 const toasted = new Set<string>()
+// Each helper's last recorded action, kept across tasks (a task's own list starts empty).
+const lastActionOf = new Map<string, string>()
 const startedById = new Map<string, Promise<unknown>>()
 
 function limitName(kind: string): string {
@@ -1211,7 +1218,8 @@ async function pollAgents($: EngineInterface) {
         const isEnded = status === 'done' || status === 'failed'
         const row: AgentRow = {
           id: a.id,
-          name: a.name ?? (a.type && a.type !== 'general-purpose' ? a.type : firstLine(a.description || a.label, 18)),
+          // No name and no telling type: its assignment, whole (the panel trims it to fit).
+          name: a.name ?? (a.type && a.type !== 'general-purpose' ? a.type : redact(firstLine(a.description || a.label || 'Agent', 100))),
           model: a.model ?? a.lastRequest?.model,
           status,
           startedAt: a.startTime,
@@ -1219,6 +1227,9 @@ async function pollAgents($: EngineInterface) {
           tokens: a.tokenCount,
           color: prev?.color ?? nextColor++,
           task: redact(firstLine(a.description || a.label || '', 100)) || undefined,
+          // The engine's own "waiting": held on background work it started (or an agent
+          // it called), not on the person.
+          isHeld: a.status === 'waiting' || undefined,
         }
         if (at >= 0) rows[at] = row
         else rows.push(row)
@@ -1874,6 +1885,7 @@ export const register: Register = on => {
           return { ...s, actions: [...s.actions, action].slice(-400), inPlay }
         })
         startedById.set(id, started)
+        if (e.agentId !== undefined) lastActionOf.set(e.agentId, redact(d.label))
       }
     } catch {
       // ignore
@@ -2452,8 +2464,11 @@ export const register: Register = on => {
 
         return (step !== undefined ? s.steps[step]?.title : undefined) ?? s.title ?? ''
       }
-      const last = mine.at(-1)
-      if (last) return `Last action · ${last.label}`
+      if (a.isHeld && a.status === 'working') return 'Waiting on work it started'
+      // Its last action, in this task or (for a helper still at work from earlier) the last
+      // one this chat saw it take.
+      const last = mine.at(-1)?.label ?? lastActionOf.get(a.id)
+      if (last) return `Last action · ${last}`
 
       return a.status === 'working' || a.status === 'waiting' ? 'No actions yet' : ''
     }
@@ -2479,7 +2494,7 @@ export const register: Register = on => {
                 </Text>
                 {/* The project's own name stays; the job Claude gave this one follows it,
                     so agents of one type can be told apart. Trimmed with "…" first. */}
-                {a.task ? <Text color={C.sub}> · {a.task}</Text> : ''}
+                {a.task && a.task !== a.name ? <Text color={C.sub}> · {a.task}</Text> : ''}
                 {model ? <Text color={C.sub}> · {model}</Text> : ''}
               </Text>
             </Box>
@@ -2537,7 +2552,7 @@ export const register: Register = on => {
           <Box key={`bg-${b.id}`} gap={2} justifyContent="space-between">
             <Box flexShrink={1} minWidth={0}>
               <Text color={C.text} wrap="truncate-end">
-                {b.label}
+                {stripCd(b.label)}
               </Text>
             </Box>
             <Box flexShrink={0}>
@@ -2938,7 +2953,7 @@ export const register: Register = on => {
           <Box key={`vr-${a.id}`} gap={2} justifyContent="space-between">
             <Box flexShrink={1} minWidth={0}>
               <Text color={C.text} wrap="truncate-end">
-                {VERIFY_LABEL[a.verify?.kind ?? 'tests']} <Text color={C.sub}>· {a.label}</Text>
+                {VERIFY_LABEL[a.verify?.kind ?? 'tests']} <Text color={C.sub}>· {a.key.startsWith('sh:') && a.verify ? redact(checkPart(a.key.slice(3), a.verify.kind)) : a.label}</Text>
               </Text>
             </Box>
             <Box gap={2} flexShrink={0}>

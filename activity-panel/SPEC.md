@@ -206,9 +206,17 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 - What a command checks is read from the command whenever the panel draws, so every recorded run counts; counts still come only from its output.
 - A failed check outranks a running one in the summary ("Lint failed" while tests run).
+- A row names the part of a chained command that ran the check: "grep … ; npm test" shows "Tests · npm test", not the grep.
 
 ## Agents (approvals)
 
 - A command is recorded as soon as Claude asks to run it. While the person's approval for that agent is pending, its line reads "Awaiting approval for git diff main", not "Running …".
 - A changed file that two or more agents edited (by instance, from their recorded edits; never guessed from the file itself) gets a gray line under it: "Edited by Main and Reviewer", each helper's name in its identity colour (softened once finished), Main neutral. One agent alone adds nothing. Not a conflict or failure, and no notification. Worktrees have their own paths, so they stay apart.
 - Not built (decided against): recently changed files highlighted for 30 s, completion notifications, "Mark reviewed", and scope warnings. The Agents section's live line already shows what was just changed; the app already notifies when a job finishes; review and scope are better served by the app's diff view and permission rules.
+
+## Agents (held, unnamed) and Background labels
+
+- An agent the engine reports waiting (held on background work it started, its own task done) still reads Working; its second line says "Waiting on work it started" when no action of its runs, not "No actions yet".
+- A helper's last action is remembered across tasks (a task's own action list starts empty), so one still at work from an earlier message shows "Last action · …".
+- An agent with no name of its own and no telling type takes its whole assignment as its name (the width trims it), and line 1 doesn't repeat it.
+- Background rows show a command without its leading `cd …&&`, as All actions does.

@@ -1919,6 +1919,20 @@ test('verification: counts only as the output states them; a failure opens the s
   await ui.unmount()
 })
 
+test('verification names the part of a chained command that ran the check', async ($, on) => {
+  const cmd = 'grep -n "x" tests/a.ts | head -2; npm test 2>&1 | tail -3'
+  verifyEngine(on, { [cmd]: { text: 'Tests  1 failed | 4 passed (5)', isError: true } })
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix', turnId: 't1' })
+  await edit($, '/repo/src/a.ts', 'e1')
+  await $.tool.call({ tool: 'Bash', command: cmd, tool_use_id: 'v1' })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const text = await textOf(ui)
+  expect(text).toContain('Tests · npm test 2>&1 | tail -3')
+  expect(text).not.toContain('Tests · grep')
+  await ui.unmount()
+})
+
 test('verification: no count when the output gives none', async ($, on) => {
   verifyEngine(on, { 'go test ./...': { text: 'ok  example.com/x  0.2s' } })
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
@@ -2117,5 +2131,63 @@ test('a file changed by two or more agents says who edited it; one agent alone a
   const all = await textOf(ui)
   expect(all).toMatch(/src\/session\.ts[^]*Edited by Main and Reviewer/)
   expect(all.match(/Edited by/g)?.length).toBe(1) // login.tsx: Main alone; config.ts: only read
+  await ui.unmount()
+})
+
+test('a helper held on its own work says so, and keeps its last action across tasks', async ($, on) => {
+  let status = 'running'
+  engine(on, () => [{ ...EXPLORE, id: 'cr', type: 'code-reviewer', label: 'code-reviewer', description: 'Finder: removed-behavior in history', status, taskStatus: status === 'waiting' ? 'completed' : 'running' }])
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Review', turnId: 't1' })
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'cr' } as never)
+  await settle()
+  await $.tool.call({ tool: 'Read', file_path: '/repo/src/history.ts', tool_use_id: 'r1', agentId: 'cr' } as never)
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  // A new message: the task's own actions start empty, the helper's last one is kept.
+  await $.turn.start({ text: 'Anything else?', turnId: 't2' })
+  await $.turn.start({ text: '', turnId: 'a2', agentId: 'cr' } as never)
+  await settle()
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toContain('Last action · Read src/history.ts')
+  await ui.unmount()
+  // Its own task done, it waits on background work it started.
+  status = 'waiting'
+  await $.turn.start({ text: '', turnId: 'a3', agentId: 'cr' } as never)
+  await settle()
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toMatch(/code-reviewer · Finder: removed-behavior in history[^]*\| Working \|[^]*Waiting on work it started/)
+  expect(all).not.toContain('No actions yet')
+  await ui.unmount()
+})
+
+test('an agent with no name of its own shows its whole assignment once', async ($, on) => {
+  engine(on, [{ ...EXPLORE, id: 'gp', type: 'general-purpose', label: 'general-purpose', description: 'Part 1: safety rails fixes' }])
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix', turnId: 't1' })
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'gp' } as never)
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('Part 1: safety rails fixes')
+  expect(all).not.toContain('Part 1: safety ra…')
+  expect(all).not.toContain('Part 1: safety rails fixes · Part 1: safety rails fixes')
+  await ui.unmount()
+})
+
+test('background commands show without their leading cd', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('classic.Stop', () => ({}))
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Start the server', turnId: 't1' })
+  await $.classic.Stop({ background_tasks: [{ id: 'b1', type: 'shell', status: 'running', description: '', command: 'cd "C:/Users/x/AppData/Local/Temp/scratch" && npm run dev' }] } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toMatch(/npm run dev \| Running/)
+  expect(all).not.toContain('cd "C:/Users')
   await ui.unmount()
 })

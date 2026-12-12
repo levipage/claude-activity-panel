@@ -56,6 +56,8 @@ export type AgentRow = {
   color: number
   /** The job it was given, in its own words (the Agent call's description). */
   task?: string
+  /** The engine reports it waiting: held on background work it started, not on the person. */
+  isHeld?: boolean
 }
 
 export type Limit = { kind: string; pct: number; resetsAt?: string }
