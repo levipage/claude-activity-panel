@@ -120,13 +120,13 @@ test('waiting, multi-agent: headings Step/Agent/Status, agents in the plan, no s
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
   expect(all).toContain('1 approval needed')
-  expect(all).toContain('1 unresolved')
+  expect(all).not.toContain('unresolved') // failed commands are no count of their own
   expect(all).toContain('Reviewer | Waiting | Approve git diff main') // request box: no "Step 3"
   expect(all).toContain('Step | Agent | Status')
   expect(all).not.toContain('| Time')
   expect(all).toContain('Find where the redirect is set | 3 agents | 3 agents | Done | 1:31')
-  expect(all).toMatch(/Fix session handling | Main | Main | Done · 1 issue | ( · 1 issue | )?2:20/) // issue on the status line, then the time
-  expect(await colorOf(ui, /^ · 1 issue$/)).toBe('#FF8986') // only the issue is red
+  expect(all).toContain('Fix session handling | Main | Main | Done | 2:20') // no "· 1 issue" marker
+  expect(all).not.toContain('issue')
   expect(all).toContain('Run and fix tests | Reviewer | Reviewer | Waiting')
   expect(all).toMatch(/Review the change | Main | Main | Pending | (?!d)/) // pending: no time
   expect(await arrow(ui, 'agents')).toBe('⯆') // helpers: open
@@ -336,7 +336,7 @@ test('done: sage Done with elapsed, title, outcome line, everything folded, Rece
   const all = await textOf(ui)
   expect(all.startsWith('✓ Done')).toBe(true)
   expect(all).toMatch(/\d+:\d\d elapsed/)
-  expect(all).toContain('1 file changed · 0 unresolved')
+  expect(all).toContain('1 file changed')
   expect(all).toContain('Task plan | 1 of 1 complete')
   expect(await arrow(ui, 'plan')).toBe('⯈')
   expect(all).toContain('Agents | 1 done')
@@ -441,7 +441,15 @@ test('footer: a window counts down to its reset, rounded up; once past it reads 
 
 // ---------- Behaviour kept from before ----------
 
-test('a failure that is later fixed is not unresolved', async ($, on) => {
+// The failed rows still red in All actions (opened): each one's ✗ in red.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const redFails = async (ui: any): Promise<number> => {
+  if ((await arrow(ui, 'actions')) === '⯈') await ui.press({ key: 'sec-actions' } as never)
+
+  return ((await ui.findAll({ type: 'Text' })) as { text: string; props: { color?: string } }[]).filter(x => x.text === '✗' && x.props.color === '#FF8986').length
+}
+
+test('a failed command is red in All actions until it runs again cleanly, then reads "fixed"; no Unresolved list', async ($, on) => {
   engine(on)
   let n = 0
   on('tool.call', () => (++n === 1 ? { result: {}, isError: true, text: 'boom' } : { result: {} }) as never)
@@ -450,30 +458,16 @@ test('a failure that is later fixed is not unresolved', async ($, on) => {
   await $.turn.start({ text: 'Build it', turnId: 't1' })
   await $.tool.call({ tool: 'Bash', command: 'npm run build', tool_use_id: 'a' })
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await textOf(ui)).toContain('Unresolved')
+  expect(await redFails(ui)).toBe(1)
+  const all = await textOf(ui)
+  expect(all).not.toContain('Unresolved')
+  expect(all).not.toContain('unresolved')
   await ui.unmount()
 
   await $.tool.call({ tool: 'Bash', command: 'npm run build', tool_use_id: 'b' })
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await textOf(ui)).not.toContain('Unresolved')
-  await ui.press({ key: 'sec-actions' } as never)
+  expect(await redFails(ui)).toBe(0)
   expect(await textOf(ui)).toContain('fixed')
-  await ui.unmount()
-})
-
-test('an unresolved failure is listed with its error, and can be dismissed', async ($, on) => {
-  engine(on)
-  on('tool.call', () => ({ result: {}, isError: true, text: 'Error: Cannot find module "x"\n  at foo' }) as never)
-
-  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
-  await $.turn.start({ text: 'Break it', turnId: 't1' })
-  await $.tool.call({ tool: 'Bash', command: 'npm run build', tool_use_id: 'x1' })
-
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await arrow(ui, 'unresolved')).toBe('⯆') // open by default: it shows what failed
-  expect(await textOf(ui)).toContain('Cannot find module')
-  await ui.press({ key: 'dismiss-x1' } as never)
-  expect(await textOf(ui)).not.toContain('Unresolved')
   await ui.unmount()
 })
 
@@ -622,7 +616,7 @@ test('status bar, working: Working · elapsed · Step n/m · description, then C
   }
 })
 
-test('status bar, approval: amber "1 approval needed", step, red unresolved, no description', async ($, on) => {
+test('status bar, approval: amber "1 approval needed", step, no unresolved count, no description', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
   on('command.run', () => ({ text: '' }) as never)
@@ -634,11 +628,10 @@ test('status bar, approval: amber "1 approval needed", step, red unresolved, no 
   const all = await textOf(band)
   expect(all.startsWith('1 approval needed')).toBe(true)
   expect(all).toContain('Step 3/5')
-  expect(all).toContain('1 unresolved')
+  expect(all).not.toContain('unresolved') // failed commands are no count of their own
   expect(all).not.toContain('Run and fix tests') // the request comes first
   expect(all).not.toContain('✋')
   expect(await colorOf(band, /^Context 81%$/)).toBe('#FFBE58')
-  expect(await colorOf(band, /^1 unresolved$/)).toBe('#FF8986')
   await band.unmount()
 })
 
@@ -1672,10 +1665,9 @@ test('a failure is fixed only by the same command or file, not one that looks al
   await $.tool.call({ tool: 'Edit', file_path: '/repo/packages/payments-service/src/handlers/index.ts', old_string: 'a', new_string: 'b', tool_use_id: 'e1' } as never)
   await $.tool.call({ tool: 'Edit', file_path: '/repo/packages/shipping-service/src/handlers/index.ts', old_string: 'a', new_string: 'b', tool_use_id: 'e2' } as never)
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  const all = await textOf(ui)
   // test_utils passing doesn't fix test_auth; the web run doesn't fix the api run's
   // failure (it failed too); the shipping edit doesn't fix the payments edit.
-  expect(all).toContain('4 unresolved')
+  expect(await redFails(ui)).toBe(4)
   await ui.unmount()
 })
 
@@ -1794,8 +1786,7 @@ test('a re-sent plan with a step inserted keeps helpers and issues on their own 
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
   expect(all).toMatch(/Prep \| Main \| Main \| Done \|/)
-  expect(all).toMatch(/Step A \| checker \| checker \| Working · 1 issue/)
-  expect(all).toContain('In "Step A"')
+  expect(all).toMatch(/Step A \| checker \| checker \| Working \|/) // no "· 1 issue"
   await ui.unmount()
 })
 
@@ -1988,9 +1979,7 @@ test('Recent tasks: a normal task has no mark (a failure left over is in its ope
   expect(all).not.toContain('✗ Look into it')
   await openTask(ui)
   all = await textOf(ui)
-  expect(all).toContain('1 unresolved: python x.py')
-  const parts = (await ui.findAll({ type: 'Text' })) as { text: string; props: { color?: string } }[]
-  expect(parts.some(p => p.text === '1 unresolved: python x.py' && p.props.color === '#FF8986')).toBe(true) // in red
+  expect(all).not.toContain('unresolved') // a failed command is no item in the details
   await ui.unmount()
 })
 
@@ -2207,32 +2196,23 @@ test('a plan step with several helpers shows their count; one helper keeps its n
   await ui.unmount()
 })
 
-test('repeated failures of one command show what happened between them; edits only from two', async ($, on) => {
+test('a command that keeps failing says how many times in a row, in All actions', async ($, on) => {
   engine(on)
   on('tool.call', (_: unknown, x: unknown) => ((x as { command?: string }).command === 'dotnet test' ? { result: {}, isError: true, text: 'Failed RedirectTests.ReturnUrl' } : { result: {} }) as never)
   const run = (id: string) => $.tool.call({ tool: 'Bash', command: 'dotnet test', tool_use_id: id })
-  const editFile = (file: string, id: string) => $.tool.call({ tool: 'Edit', file_path: `/repo/src/${file}`, old_string: 'a', new_string: 'b', tool_use_id: id } as never)
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Fix the redirect', turnId: 't1' })
   await run('f1')
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await textOf(ui)).not.toContain('failed runs') // a one-off failure: no extra line
+  await redFails(ui)
+  expect(await textOf(ui)).not.toContain('failed 1×') // a one-off failure: no count
   await ui.unmount()
-  await editFile('LoginRedirect.cs', 'e1')
   await run('f2')
-  await editFile('Other.cs', 'e2')
   await run('f3')
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  let all = await textOf(ui)
-  expect(all).toMatch(/3 failed runs in \d+s/)
-  expect(all).not.toContain('edits to') // one edit per file is unremarkable
-  await ui.unmount()
-  await editFile('LoginRedirect.cs', 'e3')
-  await run('f4')
-  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  all = await textOf(ui)
-  expect(all).toMatch(/4 failed runs in \d+s · 2 edits to LoginRedirect\.cs/)
+  await redFails(ui)
+  expect(await textOf(ui)).toContain('dotnet test · failed 3×')
   await ui.unmount()
 })
 
@@ -2279,7 +2259,6 @@ test('verification reads checks from their commands, and a failure outranks a ru
   const all = await textOf(ui)
   // The demo: lint failed, the build passed, tests are running.
   expect(all).toContain('Verification | Lint failed')
-  expect(all).toContain('3 failed runs in 1m · 2 edits to session.ts')
   expect(all).toContain('Awaiting approval for git diff main')
   await ui.unmount()
 })
@@ -2800,7 +2779,7 @@ test('a plan billed in dollars shows the cost, and its share of a spending limit
   await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
-  expect(all).toMatch(/0 unresolved \| ~\$1\.50 \|/) // the cost alone on the task's line
+  expect(all).toMatch(/0 files changed \| ~\$1\.50 \|/) // the cost alone on the task's line
   await ui.unmount()
 })
 

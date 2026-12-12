@@ -53,7 +53,6 @@ import {
   plural,
   redact,
   relPath,
-  repeatPattern,
   reportLine,
   shortPath,
   stepMoves,
@@ -560,11 +559,6 @@ function taskDetails(s: Snap, chat: string | undefined): Partial<Summary> {
 
     return run ? [{ kind: VERIFY[k] ?? k, ok: run.status !== 'error' }] : []
   })
-  const open = [...unresolvedKeys(s.actions)]
-    .map(k => s.actions.filter(a => a.key === k && a.status !== 'running').at(-1)?.label)
-    .filter((x): x is string => !!x)
-    .slice(0, 2)
-    .map(l => redact(firstLine(l, 60)))
   const helpers = helpersText(s.agents.map(a => a.name))
 
   return {
@@ -573,7 +567,6 @@ function taskDetails(s: Snap, chat: string | undefined): Partial<Summary> {
     chat,
     fileNames: changedNames(s),
     checks: checks.length ? checks : undefined,
-    unresolvedNames: open.length ? open : undefined,
     helpers: helpers || undefined,
     skills: s.inPlay.filter(p => p.kind === 'skill').map(p => p.name).slice(0, 5),
     connectors: s.inPlay.filter(p => p.kind === 'connector').map(p => p.name).slice(0, 5),
@@ -1596,7 +1589,6 @@ export const register: Register = on => {
 
           return { ...s, actions, files }
         })
-        if (streak >= 3) toastOnce($, `loop:${key}:${streak >= 3 ? 3 : 0}`, `${firstLine(label, 40)} failed ${streak} times in a row`)
         if (!isError && key.startsWith('sh:')) {
           const s = await read($, snap)
           const a = s.actions.find(x => x.id === id)
@@ -1866,13 +1858,6 @@ export const register: Register = on => {
             </Text>
           </Box>
           <Box gap={2} flexShrink={1} minWidth={0} alignItems="center">
-            {openFailures.length ? (
-              <Text bold color={C.red} wrap="truncate-end">
-                {openFailures.length} unresolved
-              </Text>
-            ) : (
-              ''
-            )}
             {/* In the background, what is still going matters more than Main's time. */}
             {isBackground ? (
               <Box flexShrink={1} minWidth={0}>
@@ -1950,7 +1935,7 @@ export const register: Register = on => {
     )
     const outcome = isDone && !s.isCompaction && (
       <Text color={C.sub} wrap="truncate-end">
-        {plural(changed.length, 'file')} changed · <Text color={openFailures.length ? C.red : C.sub}>{openFailures.length} unresolved</Text>
+        {plural(changed.length, 'file')} changed
       </Text>
     )
     // What the task used, on a line of its own: its new tokens (all agents', background
@@ -1996,7 +1981,6 @@ export const register: Register = on => {
 
       return { text: 'Pending', color: C.inactive }
     }
-    const issuesIn = (i: number) => s.actions.filter(a => a.step === i && openIds.has(a.id)).length
     const longest = (xs: string[]) => Math.max(0, ...xs.map(x => x.length))
 
     const isMulti = s.agents.length > 0
@@ -2011,11 +1995,8 @@ export const register: Register = on => {
     const agentColW = Math.min(18, Math.max(8, Math.ceil(Math.max(longest(agentNames), 'Agent'.length) * 1.3) + 2))
     const showAgentCol = isMulti && inner >= 44
     // Status + time: a fixed label area ("Working" plus about two cells), then the time.
-    // Status: room for "Working" plus about two cells; wider only while some step shows
-    // "Done · N issue", so that stays on one line with its status.
-    const issueLabel = (n: number) => ` · ${n} issue${n === 1 ? '' : 's'}`
-    const maxIssueLabel = longest(s.steps.map((_, i) => (issuesIn(i) ? `Done${issueLabel(issuesIn(i))}` : '')))
-    const statusW = Math.max(10, maxIssueLabel ? maxIssueLabel + 2 : 0)
+    // (No "Done · N issue": a failed command isn't a step's problem unless Claude says so.)
+    const statusW = 10
     const timeW = Math.max(5, longest(s.steps.map(x => (x.startedAt !== undefined ? fmt((x.endedAt ?? t) - x.startedAt) : '')))) + 1
     const descW = Math.max(10, inner - (showAgentCol ? agentColW + 2 : 0) - statusW - timeW - 3)
 
@@ -2023,14 +2004,12 @@ export const register: Register = on => {
       const st = s.steps[i]
       const status = stepStatus(i)
       const took = st?.startedAt !== undefined && st.status !== 'pending' ? fmt((st.endedAt ?? t) - st.startedAt) : ''
-      const issues = issuesIn(i)
 
       return (
         <Box flexShrink={0}>
             <Box width={statusW} flexShrink={0}>
               <Text color={status.color} wrap="truncate-end">
                 {status.text}
-                {issues ? <Text color={C.red}>{issueLabel(issues)}</Text> : ''}
               </Text>
             </Box>
             <Box width={timeW} flexShrink={0} justifyContent="flex-end">
@@ -2313,50 +2292,7 @@ export const register: Register = on => {
       </Box>
     )
 
-    // ---- 6. Unresolved, Files, All actions, Recent tasks ----
-    const reveal = (a: Action) => async () => {
-      await update($, prefs, x => ({ ...x, filterAgent: undefined, filterStep: a.step, showEarlier: true }))
-      await chooseNow($, 'actions', true)
-    }
-    const dismiss = (a: Action) => async () => {
-      await update($, snap, x => ({ ...x, actions: x.actions.map(y => (y.id === a.id ? { ...y, status: 'dismissed' as const } : y)) }))
-    }
-    const unresolvedBody = () => (
-      <Box flexDirection="column" gap={1}>
-        {firstOf('unresolved', openFailures, 3).map(a => (
-          <Box key={`un-${a.id}`} flexDirection="column">
-            <Text mono color={C.red} wrap="truncate-end">
-              ✗ {a.label}
-              {a.failStreak >= 2 ? ` · failed ${a.failStreak}×` : ''}
-            </Text>
-            {a.errorText ? (
-              <Text color={C.sub} wrap="truncate-end">
-                {a.errorText}
-              </Text>
-            ) : (
-              ''
-            )}
-            {/* A repeated failure: what the recorded history shows, nothing inferred.
-                Only when the pattern exists, so a one-off failure keeps three lines. */}
-            {repeatPattern(s.actions, a) ? (
-              <Text color={C.sub} wrap="truncate-end">
-                {repeatPattern(s.actions, a)}
-              </Text>
-            ) : (
-              ''
-            )}
-            <Box gap={2}>
-              <Text color={C.sub} wrap="truncate-end">
-                {a.step >= 0 && s.steps[a.step] ? `In "${firstLine(s.steps[a.step]?.title ?? '', 40)}"` : 'Outside the plan'} · {fmt(t - (a.endedAt ?? a.startedAt))} ago
-              </Text>
-              {a.step >= 0 && <Button key={`reveal-${a.id}`} plain dimColor label="Show" onPress={reveal(a)} />}
-              <Button key={`dismiss-${a.id}`} plain dimColor label="Dismiss" onPress={dismiss(a)} />
-            </Box>
-          </Box>
-        ))}
-        {moreButton('unresolved', openFailures.length, 3)}
-      </Box>
-    )
+    // ---- 6. Files, Skills & connectors, All actions, Recent tasks ----
     // Each agent (by instance) whose edit of this file succeeded, in the order they first
     // edited it. Only from recorded edits; a file found changed by Git alone has none.
     const editorsOf = (path: string): AgentRow[] => {
@@ -2486,6 +2422,8 @@ export const register: Register = on => {
                 <Box flexGrow={1} flexShrink={1} minWidth={0}>
                   <Text mono color={isOpenFail ? C.red : C.sub} wrap="truncate-end">
                     {a.label}
+                    {/* A command that failed again and again: how many times in a row. */}
+                    {a.status === 'error' && a.failStreak >= 2 ? ` · failed ${a.failStreak}×` : ''}
                   </Text>
                 </Box>
                 <Box flexShrink={0}>
@@ -2573,9 +2511,9 @@ export const register: Register = on => {
                 <Box gap={2}>
                   <Box flexGrow={1} flexShrink={1} minWidth={0}>
                     {/* No mark on a normal task (a ✓ on every row said nothing); a reply that
-                        failed (an error or a refusal) reads "✗ title", all in red, as the
-                        Unresolved section marks failures. Failures left unresolved show in
-                        the opened details, not as a failed task. */}
+                        failed (an error or a refusal) reads "✗ title", all in red, as All
+                        actions marks a failure. A command that failed along the way doesn't
+                        make the task a failed one. */}
                     <Text color={r.failed ? C.red : C.text} wrap="truncate-end">
                       {r.failed ? `✗ ${r.title}` : r.title}
                     </Text>
@@ -2864,7 +2802,6 @@ export const register: Register = on => {
             // Unresolved opens by default: it shows only when something failed, and
             // folded it would hide what failed. Files opens once the task is done:
             // what changed is then the thing to check.
-            openFailures.length ? fold('unresolved', 'Unresolved', String(openFailures.length), true, unresolvedBody, C.red) : '',
             changed.length + readOnly.length ? fold('files', 'Files', `${changed.length} changed · ${readOnly.length} read`, isDone, filesBody) : '',
             used.length ? fold('skills', 'Skills & connectors', usedSummary, false, usedBody) : '',
             s.actions.length ? fold('actions', 'All actions', String(s.actions.length), false, actionsBody) : '',
@@ -2951,7 +2888,6 @@ export const register: Register = on => {
               ? { text: stoppedLabel(s), color: B.red }
               : { text: '✓ Done', color: B.done }
 
-    const unresolved = unresolvedKeys(s.actions).size
     const stepAt = currentStep(s.steps, s.heldSteps)
     const stepNo = stepAt >= 0 ? stepAt + 1 : s.steps.filter(x => x.status === 'completed').length
     const stepTitle = stepAt >= 0 ? s.steps[stepAt]?.title : undefined
@@ -3011,11 +2947,6 @@ export const register: Register = on => {
               <Text color={B.muted}>
                 Step {Math.max(1, stepNo)}/{s.steps.length}
               </Text>
-            </Box>
-          )}
-          {unresolved > 0 && (
-            <Box flexShrink={0}>
-              <Text color={B.red}>{unresolved} unresolved</Text>
             </Box>
           )}
           {showDescription && description ? (

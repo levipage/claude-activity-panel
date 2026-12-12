@@ -326,10 +326,20 @@ export const repeatPattern = (actions: Action[], a: Action): string => {
 
 export type VerifyKind = NonNullable<Action['verify']>['kind']
 
+// The parts of a command that run. Text in quotes and heredoc bodies is data: `node -e
+// "…'npm run lint'…"` or `echo 'npm test failed'` runs no check (a script whose text
+// said "npm run lint" once showed up as a Lint run). A shell started with -c, -Command
+// or /c runs what is in its quotes, so that is kept.
+export const runnableText = (cmd: string): string =>
+  cmd
+    .replace(/(<<-?\s*(['"]?)(\w+)\2[^\n]*)\n[\s\S]*?\n\s*\3[ \t]*(?=\n|$)/g, '$1')
+    .replace(/\b(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?\s+(?:-c|-command|\/c)\s+(["'])((?:\\.|(?!\1)[^\\])*)\1/gi, (_m, _q, inner: string) => ` ${inner} `)
+    .replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, ' ')
+
 // What a command verifies, from the command alone; undefined when it verifies nothing.
 // Tests first: `npm run test:build` is a test run.
 export const verifyKind = (cmd: string): VerifyKind | undefined => {
-  const c = stripCd(cmd).toLowerCase()
+  const c = runnableText(stripCd(cmd)).toLowerCase()
   if (/\b(pytest|jest|vitest|mocha|rspec|phpunit|unittest|ctest|playwright test|cypress run)\b|\b(go|cargo|dotnet|swift|mix|deno|bun|plugin) test\b|\b(npm|pnpm|yarn)( run)? test\b|\bnode --test\b|\bgradlew? test\b|\bmvn test\b/.test(c)) return 'tests'
   if (/\b(tsc|mypy|pyright|cargo check)\b|\bplugin validate\b|\b(npm|pnpm|yarn)( run)? (typecheck|type-check|check-types)\b/.test(c)) return 'types'
   if (/\b(eslint|ruff|flake8|pylint|clippy|stylelint|golangci-lint|rubocop)\b|\b(npm|pnpm|yarn)( run)? lint\b|\bprettier --check\b|\bdotnet format --verify/.test(c)) return 'lint'
@@ -690,7 +700,8 @@ export const helpersText = (names: string[]): string => {
 export type DetailPart = { text: string; isBad?: boolean }
 
 // The lines an opened Recent tasks row shows, each left out when it has nothing to say:
-// when and where (and the model), what it used, which files, its checks, its helpers,
+// when and where (and the model), what it used, which files, its checks (failed ones in
+// red; failed commands are no "unresolved" list: Claude says in its reply when one matters), its helpers,
 // skills and connectors. A task saved before these details existed shows what it has.
 // `overlapped`: another chat's task ran at the same time (its use is in the 5-hour share).
 export const taskDetail = (r: Summary, ctx: { now: number; chat?: string; overlapped: boolean }): DetailPart[][] => {
@@ -714,11 +725,6 @@ export const taskDetail = (r: Summary, ctx: { now: number; chat?: string; overla
   for (const c of r.checks ?? []) {
     if (checks.length) checks.push({ text: ' · ' })
     checks.push({ text: `${c.kind} ${c.ok ? 'passed' : 'failed'}`, isBad: !c.ok })
-  }
-  if (r.unresolved > 0) {
-    if (checks.length) checks.push({ text: ' · ' })
-    const names = r.unresolvedNames ?? []
-    checks.push({ text: `${r.unresolved} unresolved${names.length ? `: ${names.join(', ')}` : ''}`, isBad: true })
   }
   if (checks.length) lines.push(checks)
   const used = [

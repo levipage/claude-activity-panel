@@ -8,7 +8,7 @@ Source of truth: the Working / Done / Idle reference renderings and implementati
 1. Does anything require my attention?
 2. How far along is the task?
 3. What are the agents doing?
-4. Unresolved problems.
+4. Failing checks (Verification).
 5. Files and commands.
 6. Session and account usage.
 
@@ -16,22 +16,21 @@ Source of truth: the Working / Done / Idle reference renderings and implementati
 
 | Region | Content |
 |---|---|
-| Header | Title-size status: Working (blue) · Compacting (blue) · N approval(s) needed / N question(s) need answering / N requests need you (amber) · Running in background (blue) · ✓ Done (sage) · Idle (gray). Right: red "N unresolved", then "m:ss elapsed" (subdued monospace) while running and when done, or what is still going ("1 agent · 1 command") while running in background. Idle adds "No task running". |
+| Header | Title-size status: Working (blue) · Compacting (blue) · N approval(s) needed / N question(s) need answering / N requests need you (amber) · Running in background (blue) · ✓ Done (sage) · Idle (gray). Right: "m:ss elapsed" (subdued monospace) while running and when done, or what is still going ("1 agent · 1 command") while running in background. Idle adds "No task running". |
 | Request boxes | Borderless, a shade lighter than the panel. Agent (identity colour), "Step N · Waiting m:ss", the request; a right-aligned primary button (Review / Answer / Go to it). |
-| Title | Task title on its own line under the header, regular weight, up to 2 lines. Done: an outcome line (files changed · unresolved · new tokens); none for a compaction. |
+| Title | Task title on its own line under the header, regular weight, up to 2 lines. Done: an outcome line (files changed), then a usage line; none for a compaction. |
 | Task plan | Header: "N of M complete · ~a–b min left" and a blue progress bar from completed steps. **Single-agent** (only Main): step descriptions with a status + time group; no numbers, headings or Agent column. **Multi-agent** (any helper has joined this task; stays until the next task): headings Step · Agent · Status, plus an Agent column one shared width (longest name, capped). Descriptions wrap to 2 lines; other fields align with the first line. An issue shows inline as "Done · N issue" (only the issue part red); the Status column widens only while some step has one. |
 | Agents | Stacked entries, 2 lines. Line 1: Name · Assignment · Model (trimmed with "…" if long, the model first) left; the name is always the one the project gave the agent type, never renamed by the panel (people who want other names ask Claude for them); the assignment is the job Claude gave this instance, which tells agents of one type apart; status (the plan's status width) and the duration (subdued monospace, right-aligned in one shared column wide enough for hours): live while working, total runtime while waiting, final when done; no "elapsed" or "Finished in". Line 2: the live action, from the agent's recorded tool calls: one still running in the present ("Reading RemoteMessage.cs", "Running npm test", "Searching for …"), else the last action in gray ("Read …"); never a guess: a helper with none reads "No actions yet", and A helper that finished normally shows instead the first meaningful line of its report (see "Finished helpers' reports"). Main follows the same rule (between commands, the last action in gray ("…")); only before its first action does it show its current step, or the task's title without a plan. Falling back to the step or title between commands made the line flip on every command. Helpers' actions keep being recorded after Main's reply ends. Trimmed with "…", kept to line 1's name column: it ends where the status starts. No estimates under Agents: the only estimate is the Task plan's, for the whole task (Main's would repeat it, and a helper's from past runs of that agent is only a guess). Time spent waiting on the person stays in the request box. Folded only while it repeats the plan (Main alone, with a plan); otherwise open. See Defaults. |
 | Verification | Between Agents and Files. From the commands seen: tests, type checks, builds, lint (by the command), passed or failed (by the result), with counts only where the output states them ("63 tests passed"; else "Tests passed"). Summary: "Tests running"; "2 tests failed" (red, open); code edited after the latest passing run: "Changed since tests" (gray, folded) while working, "Changes after tests" (amber, open) once done, with the files and a Show changes button (opens Files); "63 tests passed" (sage, folded); code changed with no run seen: "No verification observed" (folded). Hidden when nothing ran and no code changed (docs and pictures aren't code). A later passing run makes it fresh again. The fold is kept per situation (verification / verification-alert). |
-| Unresolved | Red; hidden when none. Failure, first error line, step, time ago, Show / Dismiss. |
 | Files | Changed files (middle-trimmed paths, +green −red), then the files only read. |
 | All actions | Subdued monospace; type mark, label, duration, result (✓ / ✗ / "fixed" in gray). |
-| Recent tasks | One line per task: a small ▸ (▾ open; rows sit a level below the sections' ⯈ ⯆), the title (no mark on a normal task: a ✓ on every row said nothing; a reply that failed, an error or a refusal, reads "✗ title" all in red, as the Unresolved section marks failures; a task the person stopped gets no mark), its tokens and its duration, in fixed columns. Opened: details under the title (see "Recent tasks details"). The section's open/folded choice is remembered (each chat keeps its own; new chats start with the latest); which rows are open is not. |
+| Recent tasks | One line per task: a small ▸ (▾ open; rows sit a level below the sections' ⯈ ⯆), the title (no mark on a normal task: a ✓ on every row said nothing; a reply that failed, an error or a refusal, reads "✗ title" all in red, as All actions marks a failure; a task the person stopped gets no mark), its tokens and its duration, in fixed columns. Opened: details under the title (see "Recent tasks details"). The section's open/folded choice is remembered (each chat keeps its own; new chats start with the latest); which rows are open is not. |
 | Footer | Divider (1 px, #404040); settings (model · effort · mode, #929292); three equal metric columns (Context, 5-hour, Weekly), 4 cells apart (3, then 2, when narrow). Each column is a third of the footer even when fewer are reported (Context alone, or Context and Spend), so a percentage stays beside its label. A spending cap (the engine's `spend_limit`, reported by a Claude gateway as a percentage only, past 100 once exceeded) shows as "Spend" with its reset, ahead of 5-hour and Weekly when all three are reported (room for two). With no limit at all, the finished task's outcome line shows its estimated cost ("~$0.13"). "Balanced Blue", two rows per metric: label (#D0D0D0, regular) left, and right the percentage (#CCCCCC, regular, body size, never wraps) with a miniature meter one cell after it; then details (footnote size, #979797): for a limit, "Resets in 2h 6m" (rounded up, never "0m"); once its reset time has passed, the window reads as reset, 0% with an empty meter and "Reset at 3:00 PM" ("Reset Mon 3:00 PM" on an earlier day), until the next response reports the new window (limits come only with responses). The panel redraws once a minute outside a task, and at once when a reset passes. Miniature meter: SVG, 32 × 12 px, rounded track (#424242, radius 4) with a 2 px inset fill up to 28 × 8 (radius 2, #6A94C1), at least 2 px above 0%; never stretched; left out when a column is under 16 cells. Terminal (no SVG): a 4-cell text meter. Under 90% neutral · 90–94% muted amber percentage · 95–99% amber percentage and fill · 100% red. Each metric on its own. |
 
 ## Status bar (above the message box)
 
 Three groups, about 2 cells apart inside and 4 between (2 when narrow):
-`[Status  Elapsed]    [Step n/m  unresolved  Description…]    [Context n%  Panel]`
+`[Status  Elapsed]    [Step n/m  Description…]    [Context n%  Panel]`
 
 - **Status:** Working (blue) · "1 approval needed" and so on (amber) · ✓ Done (sage). Clicking it opens the panel, like Panel.
 - **Description:** the current step. When a request is waiting, the description is left out. Done shows "N files changed".
@@ -48,7 +47,6 @@ Done steps and agents recede: text #969696, Done #95AA98, identity colours softe
 |--------------|-----------|-----------|----------|
 | Task plan    | open      | folded    | hidden   |
 | Agents       | open unless it repeats the plan | open unless it repeats the plan | hidden |
-| Unresolved   | open, if any | open, if any | hidden |
 | Files        | folded    | open      | hidden   |
 | All actions  | folded    | folded    | hidden   |
 | Recent tasks | hidden    | folded    | open     |
@@ -98,7 +96,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 ## Colour
 
-- **Status:** amber waiting, blue working, sage done, red failed or unresolved, gray pending.
+- **Status:** amber waiting, blue working, sage done, red failed, gray pending.
 - **Identity:** twelve helper colours of equal lightness and chroma (OKLCH L 78%, C 0.065, about 30° apart; 8.5–9.1:1 on #191919), in this order, which puts contrasting hues next to each other: teal #89C6B9, dusty rose #DBA7B6, steel blue #92BEDD, sand #C7B688, lavender #BDAFDB, seafoam #9AC4A2, soft coral #DEA89F, cyan #86C3CE, orchid #D0A9CB, pistachio #B2BE8F, periwinkle #A7B6E2, apricot #D7AE8E. Main is neutral and takes no colour. Each helper instance (by id, never by name: same-named agents differ) takes the next colour as it joins and keeps it for the whole task, whatever its status, order or section; none repeats before all twelve are used, then they cycle. A new task starts again at the first; helpers carried over with a plan keep theirs. The same colour is used in Agents, the plan's Agent column and request boxes. Status colours (Working #7DBDFF, Waiting #FFBE58, Failed #FF8986, Done #95AA98) are separate.
 - **Theme:** the colours are the dark-theme reference values, as hex.
 
@@ -159,7 +157,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## Spacing steps (desktop)
 
 - Box spacing also takes steps (xs, sm, md, lg, xl), which the desktop draws at its own finer scale; the terminal draws xs/sm down as 0. So sub-row spacing is possible on the desktop. Task plan rows use rowGap xs.
-- Status column width: "Working" + 2, or the longest "Done · N issue" + 2 while one shows.
+- Status column width: "Working" + 2 (no "Done · N issue" marker).
 
 ## Changed files
 
@@ -197,10 +195,11 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 - Files leaves out temporary files (the system's temp folder, e.g. scratch scripts); other files outside the project are the task's work and stay, by full path.
 
-## Repeated failures (Unresolved)
+## Failed commands (no Unresolved list)
 
-- One gray line under an unresolved failure, only when the same command has failed at least 3 times for the same agent within 5 minutes: "4 failed runs in 3m". When one file was edited at least twice between the first and last of those failures, " · 3 edits to LoginRedirect.cs" follows. Only recorded facts: no claim that the edits caused anything, no "stuck". It goes when the failure resolves. The existing "failed 3 times in a row" warning stays the only notification.
-- Not detected (not reliable with what is recorded): which test inside a run failed (the panel knows the command, not the test), and the same error across different commands (only an error's first line is kept, often just "Exit code 1").
+- A failed command shows in All actions only: its ✗ and label red until the same command (or an edit of the same file) succeeds, then gray "fixed"; " · failed 3×" after it when it failed several times in a row. No Unresolved section, no count in the header, the status bar or the outcome line, no "Done · N issue" on plan steps, no unresolved line in Recent tasks details, no toast after repeated failures.
+- Why: most failed commands are Claude finding its way (a tool not installed, a search with no match, a path that didn't exist); it works around them, and listing each in red as "unresolved" asked the person to act on things they couldn't act on, until the red meant nothing. When a failure matters, Claude says so in its reply. The panel can't tell which do: a repeat is only known for the exact same command (`python`, then `python3`, then `py` are three commands), and some commands report an error on an ordinary result.
+- What stays red: a check (tests, build, type check, lint) whose last run failed, in Verification and the header ("Lint failed"): the one failure the panel can confirm on its own, and one Claude's reply doesn't always mention.
 
 ## Verification (more)
 
@@ -209,6 +208,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - "Changes after tests" (amber) waits until every helper has stopped too; while one is still at work it stays "Changed since tests" (gray).
 - A check sent to the background (its result reads "Command running in background with ID …") has no result yet: its row says "in background" with no time, it never counts as a pass or failure, and with nothing else seen the summary reads "Tests in background".
 - A row names the part of a chained command that ran the check: "grep … ; npm test" shows "Tests · npm test", not the grep.
+- Only the parts of a command that run count: text in quotes and heredoc bodies is data, so a script or commit message mentioning "npm run lint" is no Lint run (one showed up as "Lint · passed"). A shell started with -c, -Command or /c runs what is in its quotes, so that still counts.
 
 ## Agents (approvals)
 
@@ -225,7 +225,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 ## Long lists and fold clicks
 
-- Long lists start short: Changed shows 10 files, Read only 5, Unresolved 3, then a plain "Show N more" button (the style of "Show earlier"); open, it reads "Show fewer". Never "Show 1 more": one extra row is just shown. Kept per task, like "Show earlier" (a new task starts short). All actions already shows its last 8 with "Show N earlier", and Agents folds finished helpers past 3.
+- Long lists start short: Changed shows 10 files, Read only 5, then a plain "Show N more" button (the style of "Show earlier"); open, it reads "Show fewer". Never "Show 1 more": one extra row is just shown. Kept per task, like "Show earlier" (a new task starts short). All actions already shows its last 8 with "Show N earlier", and Agents folds finished helpers past 3.
 - A click on a section's arrow redraws at once and is saved to the store afterwards. Waiting for the store first made clicks feel ignored while it was slow. Chats no longer read choices back from each other while running, so nothing can undo a click.
 - Checked in the panel preview (`tools/preview/config.js`, view `long`).
 
@@ -252,7 +252,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## What a task used
 
 - **Each agent's tokens:** on its second row, right-aligned under its time, after its timeline: the new tokens it used in this task (as the summary counts them: fresh input, cache writes and output, not re-reads of cached context), counted per model request by agent id. A bare count ("842", "6.1k", "22k"): read as tokens, as everywhere in Claude. They add up to the task's total. Shown in the terminal and narrow panels too, where timelines are hidden; none for an agent with no reading.
-- **The task's line:** under "N files changed · N unresolved", its own line: "Used ~131k tokens · 12% of your 5-hour limit"; exact below 1,000 ("Used 152 tokens"; "~0k" said nothing), and "under 1%" below a point (the limit is reported in whole points, so a small task usually moves it by none). The share is the 5-hour window's percentage now against when the task started, written out (no + or −: both made people stop to work out the sign). Weekly left out: one task rarely moves it a point; the footer has it. On a plan billed in dollars (no 5-hour window reported): "~$4.20", and "· 0.6% of your spending limit" when a spending cap is reported. Dollars never show on a plan with a 5-hour window.
+- **The task's line:** under "N files changed", its own line: "Used ~131k tokens · 12% of your 5-hour limit"; exact below 1,000 ("Used 152 tokens"; "~0k" said nothing), and "under 1%" below a point (the limit is reported in whole points, so a small task usually moves it by none). The share is the 5-hour window's percentage now against when the task started, written out (no + or −: both made people stop to work out the sign). Weekly left out: one task rarely moves it a point; the footer has it. On a plan billed in dollars (no 5-hour window reported): "~$4.20", and "· 0.6% of your spending limit" when a spending cap is reported. Dollars never show on a plan with a 5-hour window.
 - **Recent tasks:** each row shows the task's tokens ("18k", "1.2M"), not "5h 12%": the limit share read as unexplained and was mostly "0%" or "1%". The share and the cost are in the opened details.
 - **"~":** on the 5-hour share only (in the task's line and its details): another chat's task overlapped this one, and the limits are the account's. Tokens are this chat's own, so never marked.
 - **No figure** when the window reset during the task (its reset time moved), or a reading is missing: never a guess.
@@ -267,8 +267,8 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 ## Recent tasks details
 
-- A row opens with its ▸ to show, under the title, in gray, each line left out when it has nothing to say: when and where ("Today 2:14 PM · this chat · Opus · max effort"; "another chat" for a task from another chat); what it used ("Used ~388k tokens · 9% of your 5-hour limit", or the cost on a dollar plan); which files ("6 files changed: register.tsx…" always folder and name, "auth/index.ts" (a name alone only for a file at the top of the project), so the list keeps one shape; three names then "+3 more"); its checks and what was left unresolved ("Tests passed · Lint failed · 1 unresolved: npm run lint", failures in red); who and what helped ("Helpers: 3 Explore, Reviewer · Skill: mod-lessons · Connector: Linear").
-- Saved with the task when it finishes: model, effort, chat, three file names, each check kind's last result, two unresolved names (masked), helpers grouped by name, skills and connectors. A task saved before these details existed shows what it has (when, tokens, file count).
+- A row opens with its ▸ to show, under the title, in gray, each line left out when it has nothing to say: when and where ("Today 2:14 PM · this chat · Opus · max effort"; "another chat" for a task from another chat); what it used ("Used ~388k tokens · 9% of your 5-hour limit", or the cost on a dollar plan); which files ("6 files changed: register.tsx…" always folder and name, "auth/index.ts" (a name alone only for a file at the top of the project), so the list keeps one shape; three names then "+3 more"); its checks ("Tests passed · Lint failed", a failed check in red); who and what helped ("Helpers: 3 Explore, Reviewer · Skill: mod-lessons · Connector: Linear").
+- Saved with the task when it finishes: model, effort, chat, three file names, each check kind's last result, helpers grouped by name, skills and connectors. A task saved before these details existed shows what it has (when, tokens, file count).
 - Which rows are open is this chat's alone and never saved: opening a task is a quick look, not a preference, and saving it would bring back the cross-chat syncing that lost clicks.
 - Below 44 columns the token column goes, so titles stay readable; the details still have it. The duration column has a fixed width (the longest shown), so every token count lines up.
 - Left out: full commands, diffs and error text (long, may hold secrets; they belong in the chat).

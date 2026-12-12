@@ -12,6 +12,7 @@ import {
   agentRuns,
   agentTokensText,
   checkPart,
+  verifyKind,
   hasFiveHour,
   isPastReset,
   limitDetail,
@@ -153,6 +154,19 @@ test('pctText and agentTokensText', () => {
   expect([agentTokensText(842), agentTokensText(6_149), agentTokensText(22_400), agentTokensText(1_250_000)]).toEqual(['842', '6.1k', '22k', '1.3M'])
 })
 
+test('verifyKind: words in quotes or a heredoc are data, not a check that ran', () => {
+  // A script whose text mentions a check runs none.
+  expect(verifyKind(`node -e "r('its checks (\\"Tests passed · Lint failed · npm run lint\\")')"`)).toBeUndefined()
+  expect(verifyKind("echo 'npm test failed'")).toBeUndefined()
+  expect(verifyKind('git commit -m "Fix npm run build on Windows"')).toBeUndefined()
+  expect(verifyKind("cat > x.js <<'EOF'\nnpm test\nEOF\nnode x.js")).toBeUndefined()
+  // The command itself still counts, quoted paths and shells started with -c included.
+  expect(verifyKind('"$CLAUDE_CODE_EXECPATH" plugin test .')).toBe('tests')
+  expect(verifyKind('bash -c "npm run lint"')).toBe('lint')
+  expect(verifyKind("cat <<'EOF' > notes.md\nhello\nEOF\nnpm test")).toBe('tests')
+  expect(verifyKind('npm run lint -- --fix "src/a b.ts"')).toBe('lint')
+})
+
 test('checkPart names the part of a chained command that ran the check', () => {
   expect(checkPart('grep -c x file ; plugin test .', 'tests')).toBe('plugin test .')
   expect(checkPart('cd a && npm run build && npm test', 'build')).toBe('npm run build')
@@ -291,8 +305,8 @@ test('taskDetail: every line for a full task, failures marked, empty lines left 
   expect(text[0]).toMatch(/^Today 2:14\sPM · this chat · Opus · max effort$/)
   expect(text[1]).toBe('Used ~388k tokens · 9% of your 5-hour limit')
   expect(text[2]).toBe('6 files changed: hooks/register.tsx, tests/panel.test.tsx, SPEC.md +3 more')
-  expect(text[3]).toBe('Tests passed · Lint failed · 1 unresolved: npm run lint')
-  expect(lines[3]?.filter(p => p.isBad).map(p => p.text)).toEqual(['Lint failed', '1 unresolved: npm run lint'])
+  expect(text[3]).toBe('Tests passed · Lint failed') // no unresolved commands: Claude says in its reply when one matters
+  expect(lines[3]?.filter(p => p.isBad).map(p => p.text)).toEqual(['Lint failed'])
   expect(text[4]).toBe('Helpers: 3 Explore, Reviewer · Skill: mod-lessons')
   expect(lines.length).toBe(5)
 })
