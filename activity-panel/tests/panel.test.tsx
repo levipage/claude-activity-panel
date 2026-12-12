@@ -145,6 +145,25 @@ test('waiting, multi-agent: headings Step/Agent/Status, agents in the plan, no s
   await ui.unmount()
 })
 
+test("Main's second line keeps its last action between commands, not the task's title", async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix the login page', turnId: 't1' })
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  // Before any action: the title (no plan), once at the top and once as Main's work.
+  expect((await textOf(ui)).split('Fix the login page').length - 1).toBe(2)
+  await ui.unmount()
+
+  await $.tool.call({ tool: 'Bash', command: 'npm test', tool_use_id: 'c1' }) // ran and ended
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toMatch(/Main · Opus[^]*Last action · npm test/)
+  expect(all.split('Fix the login page').length - 1).toBe(1) // the top only
+  await ui.unmount()
+})
+
 test('narrow panel: the plan drops its Agent column and headings; status and time survive', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
@@ -2335,5 +2354,151 @@ test('background commands show without their leading cd', async ($, on) => {
   const all = await textOf(ui)
   expect(all).toMatch(/npm run dev \| Running/)
   expect(all).not.toContain('cd "C:/Users')
+  await ui.unmount()
+})
+
+// ---------- Finished helpers' reports ----------
+
+// A helper's run ends: its report (answer) as the engine hands it over.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const helperEnds = ($: any, id: string, turnId: string, answer: string, reason = 'answer') =>
+  $.turn.complete({ answer, durationMs: 1, isAborted: reason === 'aborted', turnId, agentId: id, reason } as never)
+
+// Starts a task with one helper (ag1) at work; `agents` is what agent.list reports.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const withHelper = async ($: any, on: any, list: () => unknown[]) => {
+  engine(on, list)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix the redirect', turnId: 't1' })
+}
+const DONE_EXPLORE = { ...EXPLORE, status: 'completed', taskStatus: 'completed' }
+
+test("a finished helper shows its report's first meaningful line, markdown removed, not its last action", async ($, on) => {
+  let agents: unknown[] = [EXPLORE]
+  await withHelper($, on, () => agents)
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  await $.tool.call({ tool: 'Grep', pattern: 'redirectTo(', tool_use_id: 'g1', agentId: 'ag1' } as never)
+  agents = [DONE_EXPLORE]
+  await helperEnds($, 'ag1', 'a1', '## Summary\n\n---\n\n- **Found 4 callers.** Two omit `returnUrl`, so   users land on /home.\n\nDetails follow.')
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toMatch(/Explore · Look around[^]*Done[^]*Found 4 callers\. Two omit returnUrl, so users land on \/home\./)
+  expect(all).not.toContain('Last action · Search')
+  expect(all).not.toContain('Summary')
+  expect(await colorOf(ui, /^Found 4 callers/)).toBe('#B4B4B4') // a shade above "Last action", below active agents
+  await ui.unmount()
+})
+
+test('a report with nothing readable, or none, falls back to the last action', async ($, on) => {
+  let agents: unknown[] = [EXPLORE]
+  await withHelper($, on, () => agents)
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  await $.tool.call({ tool: 'Grep', pattern: 'redirectTo(', tool_use_id: 'g1', agentId: 'ag1' } as never)
+  agents = [DONE_EXPLORE]
+  await helperEnds($, 'ag1', 'a1', '# Findings\n\n```ts\nconst x = 1\n```\n| a | b |\n|---|---|\n')
+  await settle()
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toContain('Last action · Search "redirectTo("')
+  await ui.unmount()
+  // An empty answer: the same.
+  await $.turn.start({ text: 'x', turnId: 'a2', agentId: 'ag1' })
+  await helperEnds($, 'ag1', 'a2', '')
+  await settle()
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toContain('Last action · Search "redirectTo("')
+  await ui.unmount()
+})
+
+test('a report line is masked and stripped of control characters, and kept short', async ($, on) => {
+  let agents: unknown[] = [EXPLORE]
+  await withHelper($, on, () => agents)
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  agents = [DONE_EXPLORE]
+  await helperEnds($, 'ag1', 'a1', `\u001b[31mLogged in with api_key=sk-ant-abcdefghijklmnop1234 and it worked\u0007 ${'x'.repeat(500)}`)
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const line = ((await ui.find({ type: 'Text', text: /^Logged in/ })) as { text: string } | undefined)?.text ?? ''
+  expect(line.startsWith('Logged in with api_key=•••')).toBe(true)
+  expect(line).not.toContain('sk-ant-abcdef')
+  expect(line).not.toMatch(/[\u0000-\u001f]/)
+  expect(line.length).toBeLessThanOrEqual(300)
+  await ui.unmount()
+})
+
+test("a background helper finishing after Main's reply still shows its report", async ($, on) => {
+  let agents: unknown[] = [EXPLORE]
+  await withHelper($, on, () => agents)
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  await $.turn.complete({ answer: 'Started a helper.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  agents = [DONE_EXPLORE]
+  await helperEnds($, 'ag1', 'a1', 'Sessions are stored in Redis with a 30-minute TTL.')
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/Explore[^]*Done[^]*Sessions are stored in Redis with a 30-minute TTL\./)
+  await ui.unmount()
+})
+
+test("a resumed helper drops its old report; a late end of the old run doesn't bring it back", async ($, on) => {
+  let agents: unknown[] = [EXPLORE]
+  await withHelper($, on, () => agents)
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  agents = [DONE_EXPLORE]
+  await helperEnds($, 'ag1', 'a1', 'First run: nothing found.')
+  await settle()
+  // Resumed: at work again, no stale outcome.
+  agents = [EXPLORE]
+  await $.turn.start({ text: 'again', turnId: 'a2', agentId: 'ag1' })
+  await settle()
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  let all = await textOf(ui)
+  expect(all).not.toContain('First run')
+  expect(all).toMatch(/Explore[^]*Working/)
+  await ui.unmount()
+  // A repeated end of the first run arrives late: ignored.
+  agents = [DONE_EXPLORE]
+  await helperEnds($, 'ag1', 'a1', 'First run: nothing found.')
+  await settle()
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).not.toContain('First run')
+  await ui.unmount()
+  // The second run ends: its own report.
+  await helperEnds($, 'ag1', 'a2', 'Second run: found it in auth.ts.')
+  await settle()
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).toContain('Second run: found it in auth.ts.')
+  expect(all).not.toContain('First run')
+  await ui.unmount()
+})
+
+test('helpers with the same name each show their own report; an interrupted one shows none', async ($, on) => {
+  const second = { ...EXPLORE, id: 'ag2', description: 'Look elsewhere' }
+  let agents: unknown[] = [EXPLORE, second]
+  await withHelper($, on, () => agents)
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  await $.turn.start({ text: 'y', turnId: 'b1', agentId: 'ag2' })
+  agents = [DONE_EXPLORE, { ...second, status: 'completed', taskStatus: 'completed' }]
+  await helperEnds($, 'ag1', 'a1', 'Found 4 callers.')
+  await helperEnds($, 'ag2', 'b1', 'Half a sentence before the interrupt', 'aborted')
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toMatch(/Explore · Look around[^]*Found 4 callers\./)
+  expect(all).not.toContain('Half a sentence')
+  await ui.unmount()
+})
+
+test('the demo shows finished helpers with their findings beside working and waiting ones', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'activity-demo', args: '' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('Awaiting approval for git diff main') // waiting: unchanged
+  expect(all).toContain('Found 4 callers. Two omit the return URL.')
+  expect(all).toContain('Sessions are stored in Redis with a 30-minute TTL.')
+  expect(all).not.toContain('No blocking issues') // the Reviewer hasn't finished
   await ui.unmount()
 })

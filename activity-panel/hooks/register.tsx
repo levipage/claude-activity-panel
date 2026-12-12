@@ -121,6 +121,42 @@ const firstLine = (text: string, max: number): string => {
   return one.length > max ? `${one.slice(0, max - 1)}…` : one
 }
 
+// The line of a helper's report shown under it once it is done: the first meaningful
+// line, as the helper wrote it. Skipped: blank lines, code blocks, table rows, rules,
+// lone tags and bare headings ("Summary", "Findings"); dropped: markdown markers
+// (#, >, bullets, bold, backticks) and control characters. Never reworded: a line
+// taken out of its place could say something the report doesn't. '' when none.
+const BARE_HEADING = /^(summary|findings?|results?|report|overview|answer|conclusions?|tl;?dr|short answer|details|notes)\s*:?$/i
+const reportLine = (answer: string): string => {
+  let isCode = false
+  for (const raw of answer.split(/\r?\n/)) {
+    // eslint-disable-next-line no-control-regex
+    let l = raw.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '').trim()
+    if (/^(```|~~~)/.test(l)) {
+      isCode = !isCode
+      continue
+    }
+    if (isCode || !l || l.startsWith('|') || /^[-*_=#>+\s]+$/.test(l) || /^<\/?[\w-]+[^>]*>$/.test(l)) continue
+    l = l
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^>\s*/, '')
+      .replace(/^(?:[-*+•]|\d+[.)])\s+/, '')
+      .replace(/\*\*|__/g, '')
+      .replace(/`([^`]*)`/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!l || BARE_HEADING.test(l)) continue
+
+    return redact(l).slice(0, 300)
+  }
+
+  return ''
+}
+
+// Each helper's latest run (its turn id), so a late or repeated end of an earlier run
+// never stands as the outcome of the current one.
+const runOf = new Map<string, string>()
+
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
 // "claude-opus-5-5" reads as "Opus 5.5".
@@ -752,6 +788,13 @@ function buildDemo(real: Snap, t: number): Snap {
       { id: 'demo-explore-2', name: 'Explore', model: 'claude-haiku-5-5', status: 'done', startedAt: ago(300), endedAt: ago(262), tokens: 18_000, color: 3, task: 'Find where sessions are stored' },
       { id: 'demo-explore-3', name: 'Explore', model: 'claude-haiku-5-5', status: 'done', startedAt: ago(300), endedAt: ago(271), tokens: 12_000, color: 4, task: 'Find the login routes' },
     ],
+    // The first line of each finished helper's report (the Reviewer's shows once it is done).
+    results: {
+      'demo-reviewer': 'No blocking issues. One nit: the session timeout is still hard-coded.',
+      'demo-explore': 'Found 4 callers. Two omit the return URL.',
+      'demo-explore-2': 'Sessions are stored in Redis with a 30-minute TTL.',
+      'demo-explore-3': 'Both login routes use the same redirect handler.',
+    },
   }
 }
 
@@ -1438,6 +1481,15 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     const out = await next(e)
     if (e.agentId !== undefined) {
+      // A new run of a helper (a resumed one too): its last report is no longer its outcome.
+      const id = e.agentId
+      runOf.set(id, e.turnId)
+      await update($, snap, s => {
+        if (!s.results?.[id]) return s
+        const { [id]: _gone, ...results } = s.results
+
+        return { ...s, results }
+      }).catch(() => undefined)
       // A helper agent just started: list it soon rather than at the next poll, without
       // holding its first request (which waits on these hooks).
       void pollAgents($).catch(() => undefined)
@@ -1635,6 +1687,23 @@ export const register: Register = on => {
       // API error or a refusal, which must not tick steps off or read as Done.)
       const why = (e as { reason?: string }).reason ?? ((e as { isAborted?: boolean }).isAborted ? 'aborted' : 'answer')
       const reason: EndReason | undefined = why === 'aborted' || why === 'error' || why === 'refusal' ? why : undefined
+      // A helper's report: kept (its first meaningful line) for the line under it once it
+      // is done, whether or not Main's reply has ended (background helpers finish later).
+      // Only a normal end of its latest run; an interrupted or failed run leaves none.
+      if (e.agentId !== undefined && !before.isDemo) {
+        const id = e.agentId
+        const latest = runOf.get(id)
+        if (latest === undefined || latest === e.turnId) {
+          const line = why === 'answer' ? reportLine(e.answer ?? '') : ''
+          await update($, snap, s => {
+            const { [id]: _old, ...rest } = s.results ?? {}
+
+            return { ...s, results: line ? { ...rest, [id]: line } : rest }
+          })
+        }
+        // Show it Done soon rather than at the next poll.
+        void pollAgents($).catch(() => undefined)
+      }
       if (!isOpen) {
         // A turn outside any task (an automated message): refresh the meters, and tick
         // off the steps Main started in it.
@@ -2036,7 +2105,7 @@ export const register: Register = on => {
     const identity = (a: AgentRow | undefined) => (!a || a.id === 'main' ? C.text : HELPER[(Math.max(1, a.color) - 1) % HELPER.length] ?? C.text)
     const identityDone = (a: AgentRow | undefined) => (!a || a.id === 'main' ? DONE.text : HELPER_DONE[(Math.max(1, a.color) - 1) % HELPER_DONE.length] ?? DONE.text)
     // Finished work recedes: dimmer text and a softer sage.
-    const DONE = { text: '#969696', status: '#95AA98' }
+    const DONE = { text: '#969696', status: '#95AA98', result: '#B4B4B4' }
 
     // A running clock ticks by itself where the surface allows; else it is text.
     const clock = (key: string, from: number, until?: number, opts: { color?: string; bold?: boolean; dim?: boolean; suffix?: string; mono?: boolean } = {}) =>
@@ -2473,6 +2542,8 @@ export const register: Register = on => {
     // none running, the last one ("Last action · Read …"). Never a guess: with no
     // action recorded, a helper reads "No actions yet" (or nothing once it ended), and
     // Main its current step, as before. No step numbers: name and colour tie it to the plan.
+    // A helper that finished normally (not failed, not cut off) and left a report.
+    const resultOf = (a: AgentRow): string | undefined => (a.id !== 'main' && a.status === 'done' && !cut.has(a.id) ? s.results?.[a.id] : undefined)
     const workOf = (a: AgentRow): string => {
       const mine = s.actions.filter(x => (a.id === 'main' ? x.agentId === undefined : x.agentId === a.id))
       const running = mine.filter(x => x.status === 'running').at(-1)
@@ -2481,16 +2552,21 @@ export const register: Register = on => {
       const isAwaiting = waiting.some(w => (a.id === 'main' ? !w.agentId : w.agentId === a.id) && /^approve/i.test(w.what))
       if (running && isAwaiting) return `Awaiting approval for ${running.label}`
       if (running) return liveText(running)
+      if (a.isHeld && a.status === 'working') return 'Waiting on work it started'
+      // A finished helper: what its report says (its first meaningful line).
+      const result = resultOf(a)
+      if (result) return result
+      // Its last action, in this task or (for a helper still at work from earlier) the last
+      // one this chat saw it take. Main too: falling back to its step (or the task's title)
+      // between commands made the line flip on every command.
+      const last = mine.at(-1)?.label ?? (a.id === 'main' ? undefined : lastActionOf.get(a.id))
+      if (last) return `Last action · ${last}`
+      // Main before its first action: its current step, else the task's title.
       if (a.id === 'main') {
         const step = stepOf(a)
 
         return (step !== undefined ? s.steps[step]?.title : undefined) ?? s.title ?? ''
       }
-      if (a.isHeld && a.status === 'working') return 'Waiting on work it started'
-      // Its last action, in this task or (for a helper still at work from earlier) the last
-      // one this chat saw it take.
-      const last = mine.at(-1)?.label ?? lastActionOf.get(a.id)
-      if (last) return `Last action · ${last}`
 
       return a.status === 'working' || a.status === 'waiting' ? 'No actions yet' : ''
     }
@@ -2539,7 +2615,8 @@ export const register: Register = on => {
               and duration keeps it from running under the times. */}
           <Box justifyContent="space-between" gap={2}>
             <Box flexGrow={1} flexShrink={1} minWidth={0}>
-              <Text color={ended ? DONE.text : C.text} wrap="truncate-end">
+              {/* A report reads a shade brighter than "Last action", still below active agents. */}
+              <Text color={resultOf(a) ? DONE.result : ended ? DONE.text : C.text} wrap="truncate-end">
                 {workOf(a)}
               </Text>
             </Box>

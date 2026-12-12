@@ -113,6 +113,11 @@ export type Snap = {
   mainEffort?: string
   /** Agents ('main' or an id) whose reply stopped at max_tokens. */
   cutOff?: string[]
+  /**
+   * Each finished helper's report, by agent id: only its first meaningful line, masked
+   * and bounded (never the whole report). Cleared when the helper starts another run.
+   */
+  results?: Record<string, string>
   /** Sample data from /activity-demo, cleared by the next real task. */
   isDemo?: boolean
   /**
