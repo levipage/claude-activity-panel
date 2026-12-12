@@ -258,3 +258,9 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - **No figure** when the window reset during the task (its reset time moved), or a reading is missing: never a guess.
 - **After Main's reply:** tokens keep counting until the next task (background helpers, Main's turns on their results); the finished task's line and its Recent entry take the new figures when a background helper ends or an automated turn finishes.
 - Output tokens alone were considered and dropped: most of a task's work is input, so they understate it and don't track limits. A per-agent share of the limit ("~9%") was dropped too: "9% of what?", and it could only be estimated.
+
+## Where the code lives
+
+- **`hooks/core.ts`:** the pure logic: formatting, masking (`redact`), report lines, command and plan parsing, verification, limit and cost maths (`limitUse`, `taskCost`), and timeline positions (`agentRuns`, `timelineAxis`, `timelineBars`). No `$`, no atoms, no JSX, no module state: results depend only on arguments. Unit-tested directly in `tests/core.test.ts`.
+- **`hooks/register.tsx`:** everything that reads or writes engine state (hooks, atoms, polls, Git, the debug file) and the drawing. It imports from `core.ts`; a new calculation goes in `core.ts` with a test there.
+- **`tests/panel.test.tsx`:** behaviour through a mounted pane, as a person sees it.

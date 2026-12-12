@@ -2627,6 +2627,37 @@ test('timelines: none for Main alone, in the terminal, or in a narrow panel', as
   await ui.unmount()
 })
 
+// ---------- Events out of order ----------
+
+test("a helper's start and tokens heard before the agent list has it show once it is listed", async ($, on) => {
+  let agents: unknown[] = [] // the engine hasn't listed the helper yet
+  engine(on, () => agents, new Map(), reading({ five: 10 }))
+  answersRequests(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix the redirect', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'c1' })
+  await request($, 1_000)
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' }) // its run starts
+  await request($, 3_200, 'ag1') // and it answers a request
+  await settle()
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).not.toContain('Explore') // not listed: no row yet
+  await ui.unmount()
+  clock += 5_000
+  agents = [EXPLORE] // now listed
+  await $.turn.complete({ answer: 'Started a helper.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await settle()
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toMatch(/Explore · Look around[^]*\| 3\.2k/) // the tokens heard earlier are its own
+  expect(all).toContain('Used ~4k tokens')
+  const helper = await bar(ui, 'ag1')
+  expect(helper).toBeTruthy()
+  expect(helper!.gap + helper!.width).toBe(100) // still at work: its run, heard before the listing, reaches now
+  await ui.unmount()
+})
+
 // ---------- What a task used ----------
 
 // One model request answered, by Main or a helper, with these new tokens (all fresh input).
