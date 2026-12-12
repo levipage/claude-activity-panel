@@ -1392,3 +1392,121 @@ test('agent timing: hour-plus durations fit, long names are trimmed, durations s
   expect(nameText?.props.wrap).toBe('truncate-end')
   await ui.unmount()
 })
+
+// ---------- Review fixes ----------
+
+test('a fold choice whose save fails is kept, retried, and never undone by the read-back', async ($, on) => {
+  let failing = false
+  const store = new (class extends Map<string, unknown> {
+    override set(k: string, v: unknown) {
+      if (failing && k === 'prefs') throw new Error('store locked')
+      return super.set(k, v)
+    }
+  })()
+  store.set('prefs', { chosen: { agents: false } })
+  engine(on, [], store)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'One', turnId: 't1' })
+  failing = true // from now on the store refuses writes of the choices
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'agents')).toBe('▸')
+  await ui.press({ key: 'sec-agents' } as never) // the save fails
+  await ui.unmount()
+
+  // A read-back (each message runs one): the click still stands.
+  await $.turn.start({ text: 'Two', turnId: 't2' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'agents')).toBe('▾')
+  await ui.unmount()
+
+  // Once the store takes writes again, the retry saves it.
+  failing = false
+  await $.turn.start({ text: 'Three', turnId: 't3' })
+  expect((store.get('prefs') as { chosen?: Record<string, boolean> }).chosen?.agents).toBe(true)
+})
+
+test('only the fold choices are shared: a step filter saved by an older version stays out', async ($, on) => {
+  const store = new Map<string, unknown>()
+  store.set('prefs', { chosen: { actions: true }, filterStep: 0, showEarlier: true })
+  engine(on, [], store)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Filters', turnId: 't1' })
+  await plan($, [{ content: 'Only step', status: 'in_progress' }], 'p1')
+  await $.tool.call({ tool: 'Bash', command: 'npm test', tool_use_id: 'c1' })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(await arrow(ui, 'actions')).toBe('▾') // the shared choice applies
+  expect(all).not.toContain('Only actions in step') // the old filter does not
+  await ui.unmount()
+})
+
+test('a screenshot marker too old for its turn does not turn a continuation into a task', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('prompt.submit', (_: unknown, e: unknown) => e as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'First', turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await $.prompt.submit({ text: '', wait: false, attachments: [{ kind: 'image' }] } as never) // never starts a turn
+  clock += 60_000
+  await $.turn.start({ text: '', turnId: 't2' }) // a continuation, much later
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('First')
+  expect(all).not.toContain('Sent an image')
+  await ui.unmount()
+})
+
+test('the permission mode and effort stay in the footer from one message to the next', async ($, on) => {
+  engine(on)
+  on('classic.UserPromptSubmit', () => ({}) as never)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.classic.UserPromptSubmit({ prompt: 'One', permission_mode: 'auto', effort: { level: 'medium' } } as never)
+  await $.turn.start({ text: 'One', turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  // The next message's hook reports the mode before the new task begins.
+  await $.classic.UserPromptSubmit({ prompt: 'Two', permission_mode: 'auto', effort: { level: 'medium' } } as never)
+  await $.turn.start({ text: 'Two', turnId: 't2' })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toContain('Opus 5.5 · medium · auto mode')
+  await ui.unmount()
+})
+
+test("a helper's own task list doesn't replace Main's plan", async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Plan', turnId: 't1' })
+  await plan($, [
+    { content: 'Main step one', status: 'in_progress' },
+    { content: 'Main step two', status: 'pending' },
+  ], 'p1')
+  await $.tool.call({ tool: 'TodoWrite', agentId: 'ag1', tool_use_id: 'h1', todos: [{ content: 'Helper step', status: 'in_progress' }] } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('0 of 2 complete')
+  expect(all).toContain('Main step one')
+  expect(all).not.toContain('Helper step')
+  await ui.unmount()
+})
+
+test('a typed message that starts with something tag-like is a task', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Earlier', turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await $.turn.start({ text: '<Button> looks wrong on mobile', turnId: 't2' })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toContain('<Button> looks wrong on mobile')
+  await ui.unmount()
+})

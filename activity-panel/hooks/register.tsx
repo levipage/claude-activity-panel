@@ -191,10 +191,13 @@ const stripCd = (cmd: string): string => {
   return c
 }
 
-// Messages the app or a background job sends start with a tag. Text the person pasted
-// is wrapped in one too (<pasted_content>), but it is their own message.
+// Messages the app or a background job sends start with one of its own tags. Only those
+// count: a message the person types may start with something tag-like ("<Button> looks
+// wrong"), and text they paste is wrapped in <pasted_content> but is their own.
 const PASTED = /<\/?pasted_content\b[^>]*>/gi
-const isMachine = (text: string): boolean => /^\s*<[a-z][\w-]*[\s>]/i.test(text.replace(PASTED, ''))
+const MACHINE_TAG =
+  /^\s*<(task-notification|system-reminder|local-command-[a-z]+|command-(?:name|message|args)|agent-message|teammate-message|user-prompt-submit-hook|bash-(?:input|stdout|stderr)|[a-z-]+-event)[\s>]/i
+const isMachine = (text: string): boolean => MACHINE_TAG.test(text.replace(PASTED, ''))
 
 // A message's title: its first line of text, the paste's own words when it is a paste
 // (without the wrapper or a leading Markdown heading mark).
@@ -386,17 +389,26 @@ let durations: Durations = {}
 let lastAgentPoll = 0
 let lastRefresh = 0
 let lastChoiceSync = 0
-// How many images the last message carried when it had no text (0 otherwise).
+// Open/folded choices this chat made whose save to the shared store failed (retried).
+const unsaved: Record<string, boolean> = {}
+// How many images the last message carried when it had no text (0 otherwise), and
+// when it was sent: the turn it starts follows at once, so an older one is stale (a
+// message that never started a turn must not make a later continuation a new task).
 let imagesOnly = 0
+let imagesAt = 0
+const IMAGES_FRESH_MS = 10_000
 
 // Picks up open/folded choices made in other chats since this one started: every chat
 // keeps its own copy of them, so without this a section the person opened elsewhere
 // stays folded here. The shared copy is the truth (a reset elsewhere clears them here
 // too); only the choices are taken, this chat's view state stays.
 async function syncChoices($: EngineInterface) {
+  // Choices whose save failed are tried again first, and win over the stored copy until
+  // they are saved: the read-back must never undo a click.
+  for (const [id, open] of Object.entries(unsaved)) await saveChoice($, id, open)
   const stored = (await $.store.get('prefs')) as Prefs | undefined
   if (!stored || typeof stored !== 'object') return
-  const chosen = stored.chosen && typeof stored.chosen === 'object' ? stored.chosen : {}
+  const chosen = { ...(stored.chosen && typeof stored.chosen === 'object' ? stored.chosen : {}), ...unsaved }
   const mine = (await read($, prefs)).chosen ?? {}
   if (JSON.stringify(mine) === JSON.stringify(chosen)) return
   await update($, prefs, (p): Prefs => ({ ...p, chosen }))
@@ -624,13 +636,16 @@ async function noteMode($: EngineInterface, mode?: string, effort?: { level?: st
 // Opening it is the person's wish to see it: remembered, so the next session opens it too.
 // Saves one open/folded choice into the choices every chat shares, leaving the others
 // as they are (another chat may have changed them since this one started).
+// Only the choices are shared: this chat's view state (filters, "show earlier") stays
+// its own. A failed save is kept in `unsaved` and tried again by syncChoices.
 async function saveChoice($: EngineInterface, id: string, open: boolean) {
   try {
-    const stored = ((await $.store.get('prefs')) as Prefs | undefined) ?? undefined
-    const base: Prefs = stored && typeof stored === 'object' ? stored : await read($, prefs)
-    await $.store.set('prefs', { ...base, chosen: { ...(base.chosen ?? {}), [id]: open } })
+    const stored = (await $.store.get('prefs')) as Prefs | undefined
+    const chosen = stored && typeof stored === 'object' && stored.chosen && typeof stored.chosen === 'object' ? stored.chosen : {}
+    await $.store.set('prefs', { chosen: { ...chosen, [id]: open } })
+    delete unsaved[id]
   } catch {
-    // the choice still holds in this chat
+    unsaved[id] = open
   }
 }
 
@@ -678,10 +693,24 @@ async function gitState($: EngineInterface): Promise<GitState | null> {
     }
     if (present.length) {
       const h = await $.process.run(['git', 'hash-object', '--stdin-paths'], { cwd: root, stdin: `${present.join('\n')}\n`, timeoutMs: 20_000 })
-      const hashes = h.stdout.split('\n')
-      present.forEach((p, k) => {
-        files[p] = hashes[k] ?? '?'
-      })
+      const hashes = h.stdout.split('\n').filter(Boolean)
+      if (h.exitCode === 0 && hashes.length === present.length) {
+        present.forEach((p, k) => {
+          files[p] = hashes[k] ?? '?'
+        })
+      } else {
+        // One path git can't hash (a submodule's folder, a file gone since `status`)
+        // stops the batch, and every path after it would read as unchanged: hash them
+        // one by one instead, the unhashable ones by name only. Capped, as each is a run.
+        for (const [k, p] of present.entries()) {
+          if (k >= 300) {
+            files[p] = '?'
+            continue
+          }
+          const one = await $.process.run(['git', 'hash-object', '--', p], { cwd: root, timeoutMs: 10_000 }).catch(() => undefined)
+          files[p] = one && one.exitCode === 0 ? one.stdout.trim() : `unhashable:${p}`
+        }
+      }
     }
 
     return { root, files }
@@ -719,7 +748,10 @@ async function finishTask($: EngineInterface, isAborted = false) {
     await update($, snap, s => {
       // A compaction still running ends when it does, not with the turn.
       if (s.startedAt === undefined || s.endedAt !== undefined || s.compactingSince !== undefined) return s
-      hadWork =s.actions.length > 0 || s.agents.length > 0
+      // This task's own work: helpers carried over from an earlier task's plan don't
+      // make a follow-up question a task worth keeping.
+      const started = s.startedAt
+      hadWork = s.actions.length > 0 || s.agents.some(a => a.startedAt >= started)
       const unresolved = unresolvedKeys(s.actions).size
       const fixed = s.actions.filter(a => a.status === 'fixed').length
       summary = {
@@ -1007,9 +1039,13 @@ export const register: Register = on => {
       const stored = (await $.store.get('durations')) as Durations | undefined
       if (stored && typeof stored === 'object') durations = stored
       const storedPrefs = (await $.store.get('prefs')) as Prefs | undefined
-      // The person's open/folded choices (chosen) carry over between sessions; the
-      // per-task view state (filters, "show earlier") does not.
-      if (storedPrefs && typeof storedPrefs === 'object') await update($, prefs, (p): Prefs => ({ ...p, ...storedPrefs, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, flipped: [] }))
+      // Only the person's open/folded choices (chosen) carry over between sessions; the
+      // view state (filters, "show earlier") is each chat's own, even where an older
+      // version saved it to the store.
+      if (storedPrefs && typeof storedPrefs === 'object' && storedPrefs.chosen && typeof storedPrefs.chosen === 'object') {
+        const chosen = storedPrefs.chosen
+        await update($, prefs, (p): Prefs => ({ ...p, chosen }))
+      }
       const storedRecent = (await $.store.get('recent')) as Summary[] | undefined
       if (Array.isArray(storedRecent)) {
         const kept = storedRecent.filter(r => !isMachine(r.title))
@@ -1065,7 +1101,8 @@ export const register: Register = on => {
     if (arg === 'reset') {
       // Forget the person's open/folded choices: every section follows its default again.
       // The shared copy first, so the sync from it can't bring them back.
-      await $.store.set('prefs', { ...(await read($, prefs)), chosen: {} }).catch(() => undefined)
+      for (const id of Object.keys(unsaved)) delete unsaved[id]
+      await $.store.set('prefs', { chosen: {} }).catch(() => undefined)
       await update($, prefs, (p): Prefs => ({ ...p, chosen: {} }))
       await openPane($)
 
@@ -1084,6 +1121,7 @@ export const register: Register = on => {
     const out = await next(e)
     if (e.text.trim() === '' && !e.command && !e.isMeta && !e.turnId && (e.attachments?.length ?? 0) > 0) {
       imagesOnly = e.attachments?.length ?? 0
+      imagesAt = await $.clock.now().catch(() => 0)
     }
 
     return out
@@ -1099,11 +1137,12 @@ export const register: Register = on => {
     }
     // A message with only an image (a screenshot) reaches turn.start with no text, as a
     // continuation does; prompt.submit noted whether the person sent one. Taken once.
-    const images = imagesOnly
+    const noted = imagesOnly
     imagesOnly = 0
     try {
       await syncChoices($).catch(() => undefined)
       const t = await $.clock.now()
+      const images = noted && t - imagesAt <= IMAGES_FRESH_MS ? noted : 0
       const s = await read($, snap)
       // A message the app or a background job sent (<task-notification>,
       // <system-reminder>, ...) is not a task of the person's: leave it out.
@@ -1151,6 +1190,10 @@ export const register: Register = on => {
           background: s.isDemo ? undefined : s.background,
           startedAt: t,
           mainModel: model,
+          // The session's settings stay: the prompt's hook reported them just before this
+          // (and a reply with no tool call reports them nowhere else).
+          mainEffort: s.isDemo ? undefined : s.mainEffort,
+          permissionMode: s.isDemo ? undefined : s.permissionMode,
           costAtStart: u?.cost?.usd,
           ctxStaleAbove: s.ctxStaleAbove,
           usage: {
@@ -1403,9 +1446,13 @@ export const register: Register = on => {
       // with it. (Helpers still running stay listed under Agents.)
       const isWhole = Array.isArray(input.items) || (tool === 'TodoWrite' && Array.isArray(input.todos))
       const replacesCarried = before.planCarried === true && isWhole
-      const plan = replacesCarried
-        ? applyPlan([], tool, input, t)
-        : applyPlan(before.steps, tool, input, t, before.heldSteps)
+      // Only Main's task list is the plan: a helper's own list is its business.
+      const plan =
+        e.agentId !== undefined
+          ? undefined
+          : replacesCarried
+            ? applyPlan([], tool, input, t)
+            : applyPlan(before.steps, tool, input, t, before.heldSteps)
       if (plan) {
         await update($, snap, s => {
           if (replacesCarried) {

@@ -55,11 +55,14 @@ Done steps and agents recede: text #969696, Done #95AA98, identity colours softe
 
 Agents, working or done: open whenever helper agents took part in the task (running or finished), or a reply was cut off; folded when Main worked alone. It follows who took part, not who is still running, so it doesn't fold when the last helper finishes.
 
-Choices are saved one at a time into the store every chat shares (read it, change that one section, write it back): saving a chat's whole set would undo choices made in other chats since it started. Every chat also reads them back from the store (every 3 s and at each new message), which replaces its own copy: a section opened in one chat opens in the others, and a reset in one clears them all. A click is saved to the store before this chat applies it, so the read-back can't undo it.
+Choices are saved one at a time into the store every chat shares (read it, change that one section, write it back): saving a chat's whole set would undo choices made in other chats since it started. Every chat also reads them back from the store (every 3 s and at each new message), which replaces its own copy: a section opened in one chat opens in the others, and a reset in one clears them all. A click is saved to the store before this chat applies it, so the read-back can't undo it; a save that fails is kept and retried, and wins over the stored copy until it is saved. Only the choices go in the store: filters and "show earlier" are each chat's own.
 
 Open and closed choices are stored as the person's own choice (open or closed) and always win over defaults. They last across tasks, demo runs and sessions, until the person clicks again; defaults apply only to sections never opened or folded. `/activity reset` forgets every choice, so all sections follow their defaults again.
 
 ## Plan steps at the end of a reply
+
+- The plan is Main's task list only: a helper's own TodoWrite or update_plan is left out.
+- A new task keeps the session's effort and permission mode (reported by the prompt's hook just before it), so the footer's settings line doesn't lose them on a reply without tool calls. Recent tasks keeps a task only for its own work (actions, or helpers started during it), not for helpers carried over from an earlier plan.
 
 - The model leaves its last plan step "in progress" and the app ticks it off when the reply ends; no tool call reports that. So when Main's reply ends normally, any step still in progress is marked done. A stopped reply (isAborted) leaves steps as they were.
 - Except a step with a helper started in it still running: it stays Working (held) and is marked done when its last helper finishes. A held step isn't Main's: Main's current step, advance and start leave it out.
@@ -104,7 +107,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## Which messages start a task
 
 - Every message the person sends starts a new task, typed or not: a message with only an image (a screenshot) reaches `turn.start` with no text, as a continuation does, so `prompt.submit` (attachments, no text, no command, not mid-turn) marks it. Its title is "Sent an image" ("Sent N images"). A continuation with no message still doesn't start one.
-- Messages the app or a background job sends start with a tag (`<task-notification>`, `<system-reminder>`…) and are not tasks. Pasted text arrives wrapped in `<pasted_content>`, but it is the person's own message: it starts a task, titled by the paste's first line (without the wrapper or a leading "#").
+- Messages the app or a background job sends start with one of its own tags (`<task-notification>`, `<system-reminder>`, `<local-command-…>`, `<agent-message>`, `<…-event>`…) and are not tasks; only those tags count, so a typed message starting with something tag-like ("<Button> looks wrong") is a task. A screenshot-only message counts only for the turn that follows it within 10 s. Pasted text arrives wrapped in `<pasted_content>`, but it is the person's own message: it starts a task, titled by the paste's first line (without the wrapper or a leading "#").
 
 ## Compaction
 
