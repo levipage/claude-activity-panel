@@ -253,7 +253,7 @@ test('status bar: context 74/75/89/90 and a long description that never pushes C
     expect(await colorOf(band, new RegExp(`^Context ${pct}%$`))).toBe(color)
     const desc = (await band.find({ type: 'Text', text: /^A really very long/ })) as { props: { wrap?: string } }
     expect(desc.props.wrap).toBe('truncate-end')
-    expect(await band.find({ key: 'band-status' } as never)).toBeTruthy()
+    expect(await band.find({ key: 'open-panel' } as never)).toBeTruthy() // the icon stays
     await band.unmount()
   }
 })
@@ -477,15 +477,16 @@ test('/activity-demo clears on a second run', async ($, on) => {
   await ui.unmount()
 })
 
-test('the band status opens the panel', async ($, on) => {
+test('the band status is plain text; the panel icon is the one control that opens the panel', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Band', turnId: 't1' })
   const band = await $.ui.mount({ plugin: 'activity-panel', component: 'AbovePrompt', requestId: 'band', surface: 'desktop', props: { bodyColumns: 80 } } as never)
+  expect(await band.find({ type: 'Button', key: 'band-status' } as never)).toBeFalsy()
   const before = opens
-  await band.press({ key: 'band-status' } as never)
+  await band.press({ key: 'open-panel' } as never)
   expect(opens).toBe(before + 1)
   await band.unmount()
 })
@@ -595,7 +596,7 @@ test('status bar, narrow: the description goes first; status and Context stay', 
   expect(all).not.toContain('A very long description')
   expect(all).toContain('Working')
   expect(all).toContain('Context 50%')
-  expect(await band.find({ key: 'band-status' } as never)).toBeTruthy() // the status still opens the panel
+  expect(await band.find({ key: 'open-panel' } as never)).toBeTruthy() // the panel icon stays
   await band.unmount()
 })
 

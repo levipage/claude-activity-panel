@@ -2564,12 +2564,11 @@ export const register: Register = on => {
       <Box alignItems="center" width="100%">
       <Box gap={betweenGroups} justifyContent="space-between" alignItems="center" flexGrow={1} flexShrink={1} minWidth={0} paddingRight={1}>
         <Box gap={inGroup} flexShrink={0}>
-          {/* The status is clickable too: it opens the activity panel. */}
-          <Button key="band-status" plain onPress={() => void openPane($)}>
-            <Text bold color={status.color}>
-              {status.text}
-            </Text>
-          </Button>
+          {/* Plain text: the panel icon at the right end is the one control that opens
+              the panel (a clickable status as well was redundant). */}
+          <Text bold color={status.color}>
+            {status.text}
+          </Text>
           {/* No time while running in background: it would be Main's finished reply,
               not the work still going (whose agents have their own times in the panel). */}
           {bandInFlight ? '' : <Box flexShrink={0}>{elapsed}</Box>}

@@ -32,7 +32,7 @@ Source of truth: the Working / Done / Idle reference renderings and implementati
 Three groups, about 2 cells apart inside and 4 between (2 when narrow):
 `[Status  Elapsed]    [Step n/m  unresolved  Description…]    [Context n%  Panel]`
 
-- **Status:** Working (blue) · "1 approval needed" and so on (amber) · ✓ Done (sage). Clicking it opens the panel, like Panel.
+- **Status:** Working (blue) · "1 approval needed" and so on (amber) · ✓ Done (sage). Plain text: the panel icon is the one control that opens the panel.
 - **Description:** the current step. When a request is waiting, the description is left out. Done shows "N files changed".
 - **Context:** gray under 75%, amber 75–89%, red from 90%. Earlier than the footer on purpose; this is the glance surface.
 - **Narrow:** under 60 cells the description goes; under 44 the step progress goes. Status, Context and Panel always stay.
@@ -133,7 +133,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - The Activity pane is the mod's own pane; the desktop app decides where it sits. It does not replace or change the app's session sidebar (Environment, Context, Connectors, Changes, Background tasks); a mod cannot edit that sidebar.
 - Opened at session start, unless the person closed it last time (remembered either way).
 - Closed by the ✕ on the app's own tab; the panel has no close control of its own.
-- The status bar ends with a panel icon ◨ after Context. It only opens the panel (or brings it forward), never closes it: closing is the tab's ✕, after which the app shows its session sidebar; a close made by the mod leaves the app's tab chooser instead. Full strength while open, dim while closed. Clicking the status text also opens it, as does /activity.
+- The status bar ends with a panel icon ◨ after Context. It only opens the panel (or brings it forward), never closes it: closing is the tab's ✕, after which the app shows its session sidebar; a close made by the mod leaves the app's tab chooser instead. Full strength while open, dim while closed. /activity also opens it. The status text is not clickable: a second control for the same thing was redundant.
 
 ## Extra vertical room (desktop)
 
