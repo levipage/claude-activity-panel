@@ -1752,7 +1752,7 @@ test('a reply that ends on an API error reads "Stopped (error)": its step stops,
   expect(all).toContain('0 of 2 complete')
   expect(all).toMatch(/Move the helpers \| Stopped \| 0:0\d/)
   await ui.press({ key: 'sec-recent' } as never)
-  expect(await textOf(ui)).toMatch(/✗ \| Refactor/)
+  expect(await textOf(ui)).toMatch(/Recent tasks \| 1 \| ✗ Refactor \|/)
   await ui.unmount()
   const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
   expect(await textOf(band)).toContain('Stopped (error)')
@@ -1975,7 +1975,7 @@ const verifySummary = async (ui: any): Promise<string> => {
   return m?.[1]?.trim() ?? '(hidden)'
 }
 
-test('Recent tasks: a finished task with a failure left over shows ✓; the failure is in its opened details, in red', async ($, on) => {
+test('Recent tasks: a normal task has no mark (a failure left over is in its opened details, in red); only a failed reply gets ✗', async ($, on) => {
   verifyEngine(on, { 'python x.py': { text: 'Python was not found', isError: true } })
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Look into it', turnId: 't1' })
@@ -1984,8 +1984,8 @@ test('Recent tasks: a finished task with a failure left over shows ✓; the fail
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   await ui.press({ key: 'sec-recent' } as never)
   let all = await textOf(ui)
-  expect(all).toMatch(/✓ \| Look into it \| \d+:\d\d/) // no count in the row
-  expect(all).not.toMatch(/✗ \| Look into it/)
+  expect(all).toMatch(/Recent tasks \| 1 \| Look into it \| \d+:\d\d/) // no mark, no count in the row
+  expect(all).not.toContain('✗ Look into it')
   await openTask(ui)
   all = await textOf(ui)
   expect(all).toContain('1 unresolved: python x.py')

@@ -2569,16 +2569,15 @@ export const register: Register = on => {
                   return { ...x, openTasks: [...open] }
                 })}
               />
-              <Box width={2} flexShrink={0}>
-                {/* ✗ only for a reply that failed (an error or a refusal). Failures left
-                    unresolved show in the opened details, not as a failed task. */}
-                <Text color={r.failed ? C.red : C.sage}>{r.failed ? '✗' : '✓'}</Text>
-              </Box>
               <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
                 <Box gap={2}>
                   <Box flexGrow={1} flexShrink={1} minWidth={0}>
-                    <Text color={C.text} wrap="truncate-end">
-                      {r.title}
+                    {/* No mark on a normal task (a ✓ on every row said nothing); a reply that
+                        failed (an error or a refusal) reads "✗ title", all in red, as the
+                        Unresolved section marks failures. Failures left unresolved show in
+                        the opened details, not as a failed task. */}
+                    <Text color={r.failed ? C.red : C.text} wrap="truncate-end">
+                      {r.failed ? `✗ ${r.title}` : r.title}
                     </Text>
                   </Box>
                   {showTaskTokens && taskTokW > 0 ? (
