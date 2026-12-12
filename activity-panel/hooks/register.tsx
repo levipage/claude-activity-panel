@@ -364,6 +364,57 @@ let cwd = ''
 let durations: Durations = {}
 let lastAgentPoll = 0
 let lastRefresh = 0
+
+// ---------- Debug file (only where a `debug` folder sits in the mod's folder) ----------
+// What the engine last told this mod, raw, so a wrong-looking panel can be checked
+// against real data. Off unless `<mod folder>/debug/` exists: that folder is kept
+// out of Git, so a copy installed from GitHub never writes anything.
+
+type DebugRaw = { agents?: unknown; background?: unknown; state?: unknown }
+const debugRaw: DebugRaw = {}
+let debugDir: string | null | undefined // undefined: not looked up yet
+let lastDebugJson = ''
+let lastDebugAt = 0
+
+async function findDebugDir($: EngineInterface): Promise<string | null> {
+  if (debugDir !== undefined) return debugDir
+  try {
+    const root = ((await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT ?? '').replace(/[\\/]+$/, '')
+    const dir = root ? `${root}/debug` : ''
+    debugDir = dir && (await $.fs.exists(dir)) ? dir : null
+  } catch {
+    debugDir = null
+  }
+
+  return debugDir
+}
+
+// Writes this chat's raw data (masked like the panel), at most every 5 s and only
+// when it changed. One file per chat, named by its session (transcript) id.
+async function writeDebug($: EngineInterface, force = false) {
+  try {
+    const dir = await findDebugDir($)
+    if (!dir) return
+    const t = await $.clock.now()
+    if (!force && t - lastDebugAt < 5000) return
+    const s = await read($, snap)
+    const body = {
+      title: s.title,
+      startedAt: s.startedAt,
+      endedAt: s.endedAt,
+      shown: { agents: s.agents.map(a => ({ id: a.id, name: a.name, status: a.status, endedAt: a.endedAt })), background: s.background ?? [], waiting: s.waiting },
+      raw: debugRaw,
+    }
+    const json = redact(JSON.stringify(body, null, 2))
+    if (json === lastDebugJson) return
+    lastDebugJson = json
+    lastDebugAt = t
+    const id = await $.session.id()
+    await $.fs.write(`${dir}/${id}.json`, `${JSON.stringify({ savedAt: new Date(t).toISOString() })}\n${json}\n`)
+  } catch {
+    // debugging aid only
+  }
+}
 const toasted = new Set<string>()
 const startedById = new Map<string, Promise<unknown>>()
 
@@ -761,6 +812,17 @@ async function endCompaction($: EngineInterface, out: { tokensBefore?: number; t
 async function pollAgents($: EngineInterface) {
     const list = await $.agent.list()
     const t = await $.clock.now()
+    // For the debug file: the fields the panel's decisions rest on, as reported.
+    debugRaw.agents = list.map(a => ({
+      id: a.id,
+      name: a.name,
+      type: a.type,
+      kind: a.kind,
+      status: a.status,
+      taskStatus: a.taskStatus,
+      startTime: a.startTime,
+      description: firstLine(a.description || a.label || '', 100),
+    }))
     await update($, snap, s => {
       if (s.startedAt === undefined || s.isDemo) return s
       const rows = s.agents.slice()
@@ -768,12 +830,14 @@ async function pollAgents($: EngineInterface) {
         // An agent's own "waiting" means held on background work it owns (or a plan's
         // approval, or an agent it called), not waiting on the person: it still counts
         // as at work. Requests for the person arrive through session.state instead.
-        const status: AgentRow['status'] =
-          a.taskStatus === 'failed' || a.taskStatus === 'killed' || a.status === 'failed' || a.status === 'killed'
+        // The live loop status wins over the task's: a background agent's task reads
+        // "completed" once a turn ends, though the agent is still waiting on its own job.
+        const isLive = a.status === 'running' || a.status === 'waiting' || a.status === 'pending'
+        const status: AgentRow['status'] = isLive
+          ? 'working'
+          : a.taskStatus === 'failed' || a.taskStatus === 'killed' || a.status === 'failed' || a.status === 'killed'
             ? 'failed'
-            : a.taskStatus === 'completed' || a.status === 'completed' || a.status === 'idle'
-              ? 'done'
-              : 'working'
+            : 'done'
         const at = rows.findIndex(r => r.id === a.id)
         // This task's agents, plus any still running from earlier (a background agent
         // outlives the message that started it). Ones that finished before this task
@@ -806,6 +870,7 @@ async function pollAgents($: EngineInterface) {
 
       return { ...s, agents: rows }
     })
+    await writeDebug($)
 }
 
 async function tick($: EngineInterface) {
@@ -865,6 +930,9 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const out = await next(e)
     cwd = e.cwd ?? ''
+    // Look for the debug folder afresh (it may have been made or removed since).
+    debugDir = undefined
+    lastDebugJson = ''
     try {
       await $.command.register({
         name: 'activity',
@@ -1088,6 +1156,8 @@ export const register: Register = on => {
         .filter(x => x.type !== 'subagent' && x.status !== 'completed' && x.status !== 'failed' && x.status !== 'killed')
         .map(x => ({ id: x.id, type: x.type, label: redact(firstLine(x.description || x.name || x.command || x.type, 100)) }))
       await update($, snap, s => (s.isDemo ? s : { ...s, background }))
+      debugRaw.background = tasks.map(x => ({ id: x.id, type: x.type, status: x.status, description: firstLine(x.description || x.name || x.command || '', 100) }))
+      await writeDebug($, true)
     } catch {
       // observe only
     }
@@ -1194,6 +1264,7 @@ export const register: Register = on => {
     const out = await next(e)
     try {
       const t = await $.clock.now()
+      debugRaw.state = { status: e.status, waitingFor: e.status === 'waiting' ? e.waitingFor : undefined, at: new Date(t).toISOString() }
       if (e.status !== 'waiting') {
         // The session moved on, so its requests are answered. Demo data is left alone.
         await update($, snap, s => (s.waiting.length && !s.isDemo ? { ...s, waiting: [] } : s))

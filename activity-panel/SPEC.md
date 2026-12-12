@@ -144,3 +144,13 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - Outside a repository: files changed by the edit tools (Edit, Write, MultiEdit, NotebookEdit), with line counts.
 - Task plan rows: rowGap 0.2 of a row (xs came out about 10 px, too loose).
 - Options: /activity-demo (several agents, one waiting on you), /activity-demo single (Main alone, at work), /activity-demo done (a finished task). With no option while the demo shows, it clears; an option always shows that view.
+
+## Debug file
+
+- Only when a `debug` folder exists inside the mod's folder (`CLAUDE_PLUGIN_ROOT`, looked up again at each session start). The folder is ignored by Git, so a copy installed from GitHub never writes anything.
+- One file per chat, `debug/<session id>.json` (the session id is the transcript file's name), rewritten when its content changes, at most every 5 s (at once after each reply):
+  - `raw.agents`: what `$.agent.list()` reported (id, name, type, kind, status, taskStatus, startTime, description).
+  - `raw.background`: `classic.Stop`'s `background_tasks` (id, type, status, description).
+  - `raw.state`: the last `session.state`.
+  - `shown`: what the panel made of it (agents and their status, background, requests).
+- Masked like the panel. Read it when the panel looks wrong, and turn a real case into a test.

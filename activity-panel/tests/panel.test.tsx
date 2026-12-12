@@ -1132,3 +1132,57 @@ test('Agents is open whenever helpers took part, finished or not; folded when Ma
   expect(await arrow(ui, 'agents')).toBe('▾')
   await ui.unmount()
 })
+
+test('an agent whose task reads completed but which is still waiting on its own job counts as working', async ($, on) => {
+  engine(on, [{ ...EXPLORE, id: 'ver', type: 'qa-verifier', label: 'qa-verifier', description: 'Verify QA run c on phone 2', startTime: 500_000, status: 'waiting', taskStatus: 'completed' }])
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: "what's still running?", turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all.startsWith('Running in background | 1 agent')).toBe(true)
+  expect(all).toContain('qa-verifier | Working') // not "Finished in" (only Main has finished)
+  expect(all).toContain('1 running · 1 done')
+  await ui.unmount()
+})
+
+test('debug file: written per chat only when the mod folder has a debug folder, with secrets masked', async ($, on) => {
+  engine(on, [{ ...EXPLORE, id: 'ver', status: 'waiting', taskStatus: 'completed', description: 'Deploy with password=hunter2' }])
+  on('tool.call', () => ({ result: {} }) as never)
+  const writes: { path: string; data: string }[] = []
+  const looked: string[] = []
+  // The engine hands hooks full Windows paths (backslashes) on this machine.
+  const norm = (p: string) => p.replace(/[\\]/g, '/')
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/mods/activity-panel' } }) as never)
+  on('fs.exists', (_: unknown, e: { path: string }) => (looked.push(e.path), { value: norm(e.path).endsWith('/activity-panel/debug') }) as never)
+  on('fs.write', (_: unknown, e: { readonly path: string; readonly text: string }) => (writes.push({ path: e.path, data: String(e.text) }), { value: undefined }) as never)
+  on('session.id', () => ({ value: 'chat-123' }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Check', turnId: 't1' })
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'ver' } as never) // polls agents
+  expect(looked.some(p => norm(p).endsWith('/activity-panel/debug'))).toBe(true) // it looked for <mod folder>/debug
+  expect(writes.length).toBeGreaterThan(0)
+  const last = writes[writes.length - 1] as { path: string; data: string }
+  expect(norm(last.path).endsWith('/activity-panel/debug/chat-123.json')).toBe(true) // one file per chat
+  expect(last.data).toContain('"status": "waiting"')
+  expect(last.data).toContain('"taskStatus": "completed"')
+  expect(last.data).not.toContain('hunter2') // masked like the panel
+})
+
+test('debug file: nothing is written without the debug folder', async ($, on) => {
+  engine(on, [EXPLORE])
+  on('tool.call', () => ({ result: {} }) as never)
+  let writes = 0
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/cache/activity-panel/0.2.0' } }) as never)
+  on('fs.exists', () => ({ value: false }) as never)
+  on('fs.write', () => ((writes += 1), { value: undefined }) as never)
+  on('session.id', () => ({ value: 'chat-1' }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Check', turnId: 't1' })
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'ag1' } as never)
+  expect(writes).toBe(0)
+})
