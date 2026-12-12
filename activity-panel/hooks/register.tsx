@@ -2556,13 +2556,12 @@ export const register: Register = on => {
     const betweenGroups = cols >= 70 ? 4 : 2
 
     return (
-      // The strut (a title-size blank at the far right) may make the bar taller, with
-      // the content centred in it; the outer row has no gap.
       // Every box that holds the description may shrink below its text's width
       // (minWidth 0), so a long description ends in "…" and Context and the panel
-      // icon always keep their place; paddingRight keeps the icon off the edge.
+      // icon always keep their place. No padding of the mod's own at either end: the
+      // status and the icon are both native buttons, so the gaps match (about 20 px).
       <Box alignItems="center" width="100%">
-      <Box gap={betweenGroups} justifyContent="space-between" alignItems="center" flexGrow={1} flexShrink={1} minWidth={0} paddingRight={1}>
+      <Box gap={betweenGroups} justifyContent="space-between" alignItems="center" flexGrow={1} flexShrink={1} minWidth={0}>
         <Box gap={inGroup} flexShrink={0}>
           {/* The status is clickable too: it opens the activity panel. */}
           <Button key="band-status" plain onPress={() => void openPane($)}>
@@ -2596,6 +2595,13 @@ export const register: Register = on => {
           ) : (
             ''
           )}
+          {/* The strut: a title-size blank that makes the bar taller, the content
+              centred in it. It sits at the end of this stretching group, where its
+              width comes out of spare room (at the far right it widened the right-hand
+              gap); its own gap is cancelled, so nothing visible moves. */}
+          <Box key="band-strut" flexShrink={0} marginLeft={-inGroup}>
+            <Text size="title">{STRUT}</Text>
+          </Box>
         </Box>
         <Box gap={inGroup} flexShrink={0}>
           {ctx !== undefined && <Text color={ctxColor}>Context {Math.round(ctx)}%</Text>}
@@ -2606,7 +2612,6 @@ export const register: Register = on => {
           <Button key="open-panel" plain dimColor={!isPaneOpen} label="◨" onPress={() => void openPane($)} />
         </Box>
       </Box>
-        <Text size="title">{STRUT}</Text>
       </Box>
     )
   })

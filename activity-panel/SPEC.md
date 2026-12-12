@@ -139,7 +139,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 - Spacing is whole rows only. Tried: a zero-width character at a larger size inside a line (plan rows) and alone (status bar); neither grew anything: the desktop fixes each line's height, and a zero-width character is dropped.
 - Task plan rows: no spacer. Tried a heading-size blank as its own Text: rows did not grow (heading's line height matches body's there), and its width shifted the columns off the headings.
-- Status bar: a title-size non-breaking space as its own Text at the far right, the content centred on it. Confirmed on the desktop: the bar is taller. (A zero-width character is dropped as empty; a blank inside a line does nothing.)
+- Status bar: a title-size non-breaking space as its own Text, the content centred on it. Confirmed on the desktop: the bar is taller. It sits at the end of the stretching middle group (its own gap cancelled with a negative margin), not at the far right: there its width, with a one-cell padding after the icon, made the right gap about 36 px against the left's 20. No padding of the mod's own at either end; the status and the icon are both native buttons, so the gaps match. (A zero-width character is dropped as empty; a blank inside a line does nothing.)
 
 ## Opening the pane
 

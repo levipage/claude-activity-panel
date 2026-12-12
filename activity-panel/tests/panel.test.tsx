@@ -820,7 +820,7 @@ test('the status bar panel icon opens the panel, never closes it; dim while it i
   await ui.unmount()
 })
 
-test('a title-size blank at the end of the status bar makes the bar taller; plan rows carry none', async ($, on) => {
+test('a title-size blank in the status bar makes the bar taller, without widening either end; plan rows carry none', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
 
@@ -835,6 +835,10 @@ test('a title-size blank at the end of the status bar makes the bar taller; plan
   const b = await struts(band)
   expect(b.length).toBe(1)
   expect(b[0]?.props.size).toBe('title')
+  // In the stretching middle group, its gap cancelled; nothing pads the right end.
+  type Bx = { key?: string; props: { marginLeft?: number; paddingRight?: number } }
+  expect(((await band.find({ type: 'Box', key: 'band-strut' } as never)) as Bx | undefined)?.props.marginLeft).toBe(-2)
+  expect(((await band.findAll({ type: 'Box' })) as unknown as Bx[]).some(x => (x.props.paddingRight ?? 0) > 0)).toBe(false)
   await band.unmount()
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect((await struts(ui)).length).toBe(0) // tried in plan rows: the medium size did not grow them, and it shifted columns
