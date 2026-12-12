@@ -852,3 +852,37 @@ test('/activity-demo single and done show the one-agent and finished views', asy
   const cleared = await $.command.run({ command: 'activity-demo', args: '' } as never)
   expect((cleared as { text?: string }).text).toContain('cleared')
 })
+
+test('open/folded choices last across tasks and demo runs; defaults only for untouched sections', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'activity-demo', args: '' } as never) // several agents: Agents open by default
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'agents')).toBe('▾')
+  await ui.press({ key: 'sec-agents' } as never) // the person folds it
+  expect(await arrow(ui, 'agents')).toBe('▸')
+  await ui.unmount()
+
+  // Another demo run, then a real task: still folded, as they chose.
+  await $.command.run({ command: 'activity-demo', args: 'multi' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'agents')).toBe('▸')
+  // Files, never touched, still follows its default (folded while working).
+  expect(await arrow(ui, 'files')).toBe('▸')
+  await ui.unmount()
+
+  await $.turn.start({ text: 'A new task', turnId: 't9' })
+  await plan($, [{ content: 'One', status: 'in_progress' }], 'p9')
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b', tool_use_id: 'e9' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await ui.press({ key: 'sec-files' } as never) // opens Files
+  await ui.unmount()
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't9', reason: 'answer' } as never)
+  await $.turn.start({ text: 'And another', turnId: 't10' })
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/b.ts', old_string: 'a', new_string: 'b', tool_use_id: 'e10' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'files')).toBe('▾') // stays open in the next task
+  await ui.unmount()
+})

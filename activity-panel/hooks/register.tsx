@@ -829,7 +829,9 @@ export const register: Register = on => {
       const stored = (await $.store.get('durations')) as Durations | undefined
       if (stored && typeof stored === 'object') durations = stored
       const storedPrefs = (await $.store.get('prefs')) as Prefs | undefined
-      if (storedPrefs && typeof storedPrefs === 'object') await update($, prefs, (p): Prefs => ({ ...p, ...storedPrefs, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, flipped: [], chosen: {} }))
+      // The person's open/folded choices (chosen) carry over between sessions; the
+      // per-task view state (filters, "show earlier") does not.
+      if (storedPrefs && typeof storedPrefs === 'object') await update($, prefs, (p): Prefs => ({ ...p, ...storedPrefs, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, flipped: [] }))
       const storedRecent = (await $.store.get('recent')) as Summary[] | undefined
       if (Array.isArray(storedRecent)) {
         const kept = storedRecent.filter(r => !isMachine(r.title))
@@ -869,8 +871,8 @@ export const register: Register = on => {
     const t = await $.clock.now()
     await update($, snap, x => buildDemoKind(x, t, kind))
     await update($, nowAtom, () => t)
-    // Like a new task, the demo starts from the default open and closed sections.
-    await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [], chosen: {} }))
+    // Like a new task: fresh view state, but the person's open/folded choices stay.
+    await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [] }))
     await openPane($)
 
     const view = kind === 'single' ? 'one agent' : kind === 'done' ? 'a finished task' : 'several agents'
@@ -938,8 +940,10 @@ export const register: Register = on => {
         // What Git shows changed before the task: only changes after this count as its own.
         gitAtStart = await gitState($)
         lastGitCheck = t
-        // Open/closed choices are per task: a new task starts from the defaults.
-        await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [], chosen: {} }))
+        // A new task starts with fresh view state (filters, "show earlier"); the person's
+        // open/folded choices stay until they click again. Defaults apply only to
+        // sections they have never opened or folded.
+        await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [] }))
       }
     } catch {
       // ignore
@@ -1362,7 +1366,7 @@ export const register: Register = on => {
 
     // Folding sections: a default per state; a click records the person's own choice,
     // which then wins over any default (so a default that changes, e.g. Agents opening
-    // when a helper joins, never undoes it). Choices reset when a new task starts.
+    // when a helper joins, never undoes it). Choices last across tasks and sessions.
     const isOpen = (id: string, dflt: boolean) => p.chosen?.[id] ?? dflt
     const choose = (id: string, open: boolean) => setPrefs(x => ({ ...x, chosen: { ...(x.chosen ?? {}), [id]: open } }))
     const fold = (id: string, label: string, summary: string, dflt: boolean, body: () => unknown, color?: string, isTight = false) => {

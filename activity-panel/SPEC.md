@@ -53,7 +53,9 @@ Done steps and agents recede: text #969696, Done #95AA98, identity colours softe
 | Recent tasks | hidden    | folded    | open     |
 | Footer       | shown     | shown     | shown    |
 
-Open and closed choices are stored as the person's own choice (open or closed), which always wins over defaults, until the next task.
+Agents while working: open only with helpers (or an agent cut off); folded when Main is alone.
+
+Open and closed choices are stored as the person's own choice (open or closed) and always win over defaults. They last across tasks, demo runs and sessions, until the person clicks again; defaults apply only to sections never opened or folded.
 
 ## Agents and steps (no guessing)
 
