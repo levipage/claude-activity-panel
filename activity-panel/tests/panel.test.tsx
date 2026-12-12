@@ -597,12 +597,35 @@ test('footer thresholds: 81% neutral, 90% muted amber %, 95% amber % and bar, 10
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Footer', turnId: 't1' })
-  for (const [pct, pctColor] of [[81, '#C2C2C2'], [90, '#D9A75A'], [95, '#FFBE58'], [100, '#FF8986']] as const) {
+  type B = { props: { backgroundColor?: string; height?: unknown; width?: unknown } }
+  for (const [pct, pctColor, barColor] of [[81, '#E0E0E0', '#999999'], [90, '#D9A75A', '#999999'], [95, '#FFBE58', '#FFBE58'], [100, '#FF8986', '#FF8986']] as const) {
     await measure($, pct)
     const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
     expect(await colorOf(ui, new RegExp(`^${pct}%$`))).toBe(pctColor)
+    const fills = ((await ui.findAll({ type: 'Box' })) as B[]).filter(b => b.props.height === 0.15 && b.props.width === `${pct}%`)
+    expect(fills.some(b => b.props.backgroundColor === barColor)).toBe(true)
     await ui.unmount()
   }
+})
+
+test('footer: label and percentage share a line, then the meter, then the details', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Footer', turnId: 't1' })
+  await measure($, 52)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  type T = { text: string; props: { color?: string; size?: string; weight?: string } }
+  const texts = (await ui.findAll({ type: 'Text' })) as T[]
+  const at = texts.findIndex(x => x.text === 'Context')
+  expect(texts[at + 1]?.text).toBe('52%') // inline, right after its label
+  expect(texts[at + 1]?.props.weight).toBe('semibold')
+  expect(texts[at]?.props.color).toBe('#AAAAAA')
+  const detail = texts.find(x => x.text === '520k / 1.0M')
+  expect(detail?.props.size).toBe('footnote')
+  expect(detail?.props.color).toBe('#979797')
+  await ui.unmount()
 })
 
 test('finished work recedes: done steps and agents in softer colours, active ones unchanged', async ($, on) => {
@@ -998,6 +1021,33 @@ test('work still in flight after a reply shows in a Background section and the s
   await ui.unmount()
 
   const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
-  expect(await textOf(band)).toContain('2 still running')
+  const bar = await textOf(band)
+  expect(bar.startsWith('Running in background')).toBe(true) // not "✓ Done" while work remains
+  expect(bar).toContain('1 agent · 1 command')
+  await band.unmount()
+
+  // The panel's header says the same, with what is still going on its right.
+  const pane = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const head = await textOf(pane)
+  expect(head.startsWith('Running in background | 1 agent · 1 command')).toBe(true)
+  await pane.unmount()
+})
+
+test('once all background work has finished, the task reads Done', async ($, on) => {
+  let qaStatus = 'running'
+  engine(on, () => [{ ...EXPLORE, id: 'qa', type: 'qa-runner', label: 'qa-runner', description: 'QA pass', startTime: 500_000, status: qaStatus, taskStatus: qaStatus }])
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Check on it', turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  let band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  expect((await textOf(band)).startsWith('Running in background')).toBe(true)
+  await band.unmount()
+
+  qaStatus = 'completed'
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'qa' } as never) // an agent turn polls agents
+  band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  expect((await textOf(band)).startsWith('✓ Done')).toBe(true)
   await band.unmount()
 })

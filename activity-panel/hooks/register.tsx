@@ -160,6 +160,17 @@ const resetIn = (iso: string, now: number): string => {
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
 
+// Work still going after Main's reply ended: helper agents at work, and background
+// commands, monitors or workflows. "1 agent · 2 commands", or '' when none.
+const inFlightText = (s: Snap): string => {
+  const agents = s.agents.filter(a => a.status === 'working' || a.status === 'waiting').length
+  const other = s.background ?? []
+  const commands = other.filter(b => b.type === 'shell').length
+  const rest = other.length - commands
+
+  return [agents ? plural(agents, 'agent') : '', commands ? plural(commands, 'command') : '', rest ? plural(rest, 'task') : ''].filter(Boolean).join(' · ')
+}
+
 // Paths keep their file name: home becomes ~, and long ones keep their last two parts.
 const shortPath = (path: string): string => {
   const p = path
@@ -1457,6 +1468,9 @@ export const register: Register = on => {
     // ---- state ----
     const isRunning = s.startedAt !== undefined && s.endedAt === undefined
     const isDone = s.startedAt !== undefined && s.endedAt !== undefined
+    // Main has replied, but work it started is still going: not Done yet.
+    const inFlight = isDone ? inFlightText(s) : ''
+    const isBackground = inFlight !== ''
     const stepAt = currentStep(s.steps)
     const doneSteps = s.steps.filter(x => x.status === 'completed').length
     const eta = isRunning ? etaText(s.steps, t) : undefined
@@ -1498,8 +1512,8 @@ export const register: Register = on => {
     if (placement === 'widget') {
       return (
         <Box flexDirection="column" paddingX={1}>
-          <Text bold color={waiting.length ? C.amber : isRunning ? C.blue : isDone ? C.sage : C.inactive}>
-            {waiting.length ? `${waiting.length} need you` : isRunning ? 'Working' : isDone ? 'Done' : 'Idle'}
+          <Text bold color={waiting.length ? C.amber : isRunning || isBackground ? C.blue : isDone ? C.sage : C.inactive}>
+            {waiting.length ? `${waiting.length} need you` : isRunning ? 'Working' : isBackground ? 'In background' : isDone ? 'Done' : 'Idle'}
           </Text>
           {s.startedAt !== undefined && clock('widget', s.startedAt, s.endedAt)}
         </Box>
@@ -1514,15 +1528,17 @@ export const register: Register = on => {
         ? 'Compacting'
         : isRunning
         ? 'Working'
-        : isDone
-          ? '✓ Done'
-          : 'Idle'
+        : isBackground
+          ? 'Running in background'
+          : isDone
+            ? '✓ Done'
+            : 'Idle'
       : kinds.every(k => k === 'approval')
         ? `${n} approval${n === 1 ? '' : 's'} needed`
         : kinds.every(k => k === 'question')
           ? `${n} question${n === 1 ? ' needs' : 's need'} answering`
           : `${n} request${n === 1 ? ' needs' : 's need'} you`
-    const headColor = n ? C.amber : isRunning ? C.blue : isDone ? C.sage : C.inactive
+    const headColor = n ? C.amber : isRunning || isBackground ? C.blue : isDone ? C.sage : C.inactive
     const header = (
       <Box flexDirection="column">
         {/* No demo banner: /activity-demo looks exactly like a real task. Run it again, or
@@ -1540,7 +1556,14 @@ export const register: Register = on => {
             ) : (
               ''
             )}
-            {s.startedAt !== undefined ? clock(isDone ? 'task-done' : 'task', s.startedAt, s.endedAt, { color: C.sub, suffix: ' elapsed' }) : ''}
+            {/* In the background, what is still going matters more than Main's time. */}
+            {isBackground ? (
+              <Text color={C.sub}>{inFlight}</Text>
+            ) : s.startedAt !== undefined ? (
+              clock(isDone ? 'task-done' : 'task', s.startedAt, s.endedAt, { color: C.sub, suffix: ' elapsed' })
+            ) : (
+              ''
+            )}
           </Box>
         </Box>
         {s.startedAt === undefined && <Text color={C.sub}>No task running</Text>}
@@ -2030,7 +2053,9 @@ export const register: Register = on => {
     // The footer is for passive monitoring, so it stays quiet: soft grays, and later
     // thresholds than the status bar (which is the at-a-glance surface).
     //   < 90 neutral · 90–94 muted amber % · 95–99 amber % and bar · ≥ 100 red % and bar
-    const F = { label: '#929292', pct: '#C2C2C2', fill: '#858585', track: '#393939', mutedAmber: '#D9A75A' }
+    // Inline-percentage layout (Option 1): a little more contrast than before, so the
+    // percentages are the strongest element of each metric without competing with the task.
+    const F = { label: '#AAAAAA', pct: '#E0E0E0', fill: '#999999', track: '#393939', detail: '#979797', settings: '#A1A1A1', divider: '#404040', mutedAmber: '#D9A75A' }
     const footPct = (pct: number) => (pct >= 100 ? C.red : pct >= 95 ? C.amber : pct >= 90 ? F.mutedAmber : F.pct)
     const footBar = (pct: number) => (pct >= 100 ? C.red : pct >= 95 ? C.amber : F.fill)
     const metrics: { key: string; label: string; pct: number; detail: string }[] = [
@@ -2051,17 +2076,27 @@ export const register: Register = on => {
         detail: l.resetsAt ? `Reset ${resetIn(l.resetsAt, t)}` : '',
       })),
     ]
-    const groupW = Math.max(10, Math.floor((cols - 4) / Math.max(1, metrics.length)) - 2)
+    // Three equal columns with a clear gap between them (about 36 px at ~590 px wide:
+    // 4 cells, fewer when narrow). Each column: label and percentage on one line, the
+    // meter at full column width, then the supporting text.
+    const metricGap = cols >= 60 ? 4 : cols >= 44 ? 3 : 2
+    const groupW = Math.max(10, Math.floor((cols - 4 - metricGap * Math.max(0, metrics.length - 1)) / Math.max(1, metrics.length)))
     const footer = (settings || metrics.length > 0) && (
       <Box flexDirection="column" paddingTop={1}>
-        <Box overflow="hidden">
-          <Text color={C.divider} wrap="clip">
-            {'━'.repeat(Math.max(10, cols))}
-          </Text>
-        </Box>
+        {/* The divider: a 1 px strip on the desktop (a run of ━ there is drawn in the
+            app's own colour), the glyph run in the terminal. */}
+        {isGraphical ? (
+          <Box width="100%" height={0.05} backgroundColor={F.divider} />
+        ) : (
+          <Box overflow="hidden">
+            <Text color={C.divider} wrap="clip">
+              {'━'.repeat(Math.max(10, cols))}
+            </Text>
+          </Box>
+        )}
         {settings ? (
           <Box paddingTop={1}>
-            <Text color={F.label} wrap="truncate-end">
+            <Text color={F.settings} wrap="truncate-end">
               {settings}
             </Text>
           </Box>
@@ -2069,15 +2104,25 @@ export const register: Register = on => {
           ''
         )}
         {metrics.length > 0 && (
-          <Box gap={2} paddingTop={1}>
+          <Box gap={metricGap} paddingTop={1}>
             {metrics.map(m => (
-              <Box key={`mt-${m.key}`} flexDirection="column" width={groupW} flexShrink={1}>
-                <Text color={F.label}>{m.label}</Text>
-                <Text size="heading" weight="regular" color={footPct(m.pct)}>
-                  {Math.round(m.pct)}%
-                </Text>
+              // Equal widths that still grow to fill the footer.
+              <Box key={`mt-${m.key}`} flexDirection="column" width={groupW} flexGrow={1} flexShrink={1}>
+                <Box justifyContent="space-between" gap={1}>
+                  <Box flexShrink={1}>
+                    <Text color={F.label} wrap="truncate-end">
+                      {m.label}
+                    </Text>
+                  </Box>
+                  {/* Never wraps or trims, room for "100%" included. */}
+                  <Box flexShrink={0}>
+                    <Text weight="semibold" bold color={footPct(m.pct)}>
+                      {Math.round(m.pct)}%
+                    </Text>
+                  </Box>
+                </Box>
                 {bar(m.pct, 100, footBar(m.pct), F.track)}
-                <Text color={F.label} wrap="truncate-end">
+                <Text size="footnote" color={F.detail} wrap="truncate-end">
                   {m.detail}
                 </Text>
               </Box>
@@ -2157,6 +2202,8 @@ export const register: Register = on => {
     const t = Math.max(await $.clock.now(), s.endedAt ?? 0, s.startedAt)
     const cols = (e.props as { bodyColumns?: number }).bodyColumns ?? 100
     const isRunning = s.endedAt === undefined
+    // Main has replied but work it started is still going ("1 agent · 1 command").
+    const bandInFlight = isRunning ? '' : inFlightText(s)
 
     // Requests waiting on the person, worded by kind.
     const whats = [
@@ -2178,7 +2225,9 @@ export const register: Register = on => {
         ? { text: 'Compacting', color: B.working }
         : isRunning
           ? { text: 'Working', color: B.working }
-          : { text: '✓ Done', color: B.done }
+          : bandInFlight
+            ? { text: 'Running in background', color: B.working }
+            : { text: '✓ Done', color: B.done }
 
     const unresolved = unresolvedKeys(s.actions).size
     const stepAt = currentStep(s.steps)
@@ -2188,8 +2237,6 @@ export const register: Register = on => {
     const ctx = s.usage.contextPct
     const ctxColor = ctx === undefined ? B.muted : ctx >= 90 ? B.red : ctx >= 75 ? B.attention : B.muted
 
-    // Work that outlives Main's reply: helper agents still at work, background commands.
-    const stillInFlight = s.agents.filter(a => a.status === 'working' || a.status === 'waiting').length + (s.background ?? []).length
     // Narrow: drop the description first, then compact the step progress.
     const showDescription = cols >= 60
     const showStep = cols >= 44
@@ -2202,7 +2249,7 @@ export const register: Register = on => {
           ? s.title ?? ''
           : isRunning
             ? stepTitle ?? s.title ?? ''
-            : `${plural(changed, 'file')} changed${stillInFlight ? ` · ${stillInFlight} still running` : ''}`
+            : bandInFlight || `${plural(changed, 'file')} changed`
     const elapsed =
       isRunning && Client ? (
         <Client key="clk-band" module="./clock.tsx" props={{ from: s.startedAt, now: t, color: B.elapsed, bold: false, dim: false, suffix: null }} />
@@ -2221,8 +2268,11 @@ export const register: Register = on => {
     return (
       // The strut (a title-size blank at the far right) may make the bar taller, with
       // the content centred in it; the outer row has no gap.
-      <Box alignItems="center">
-      <Box gap={betweenGroups} justifyContent="space-between" alignItems="center" flexGrow={1}>
+      // Every box that holds the description may shrink below its text's width
+      // (minWidth 0), so a long description ends in "…" and Context and the panel
+      // icon always keep their place; paddingRight keeps the icon off the edge.
+      <Box alignItems="center" width="100%">
+      <Box gap={betweenGroups} justifyContent="space-between" alignItems="center" flexGrow={1} flexShrink={1} minWidth={0} paddingRight={1}>
         <Box gap={inGroup} flexShrink={0}>
           {/* The status is clickable too: it opens the activity panel. */}
           <Button key="band-status" plain onPress={() => void openPane($)}>
@@ -2232,7 +2282,7 @@ export const register: Register = on => {
           </Button>
           <Box flexShrink={0}>{elapsed}</Box>
         </Box>
-        <Box gap={inGroup} flexShrink={1} flexGrow={1}>
+        <Box gap={inGroup} flexShrink={1} flexGrow={1} minWidth={0} overflow="hidden">
           {isRunning && showStep && s.steps.length > 0 && (
             <Box flexShrink={0}>
               <Text color={B.muted}>
@@ -2246,7 +2296,7 @@ export const register: Register = on => {
             </Box>
           )}
           {showDescription && description ? (
-            <Box flexGrow={1} flexShrink={1}>
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
               <Text color={B.muted} wrap="truncate-end">
                 {firstLine(description, 120)}
               </Text>

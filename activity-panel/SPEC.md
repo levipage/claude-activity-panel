@@ -16,7 +16,7 @@ Source of truth: the Working / Done / Idle reference renderings and implementati
 
 | Region | Content |
 |---|---|
-| Header | Title-size status: Working (blue) · Compacting (blue) · N approval(s) needed / N question(s) need answering / N requests need you (amber) · ✓ Done (sage) · Idle (gray). Right: red "N unresolved", then "m:ss elapsed" (subdued monospace) while running and when done. Idle adds "No task running". |
+| Header | Title-size status: Working (blue) · Compacting (blue) · N approval(s) needed / N question(s) need answering / N requests need you (amber) · Running in background (blue) · ✓ Done (sage) · Idle (gray). Right: red "N unresolved", then "m:ss elapsed" (subdued monospace) while running and when done, or what is still going ("1 agent · 1 command") while running in background. Idle adds "No task running". |
 | Request boxes | Borderless, a shade lighter than the panel. Agent (identity colour), "Step N · Waiting m:ss", the request; a right-aligned primary button (Review / Answer / Go to it). |
 | Title | Task title on its own line under the header, regular weight, up to 2 lines. Done: an outcome line (files changed · unresolved · new tokens); none for a compaction. |
 | Task plan | Header: "N of M complete · ~a–b min left" and a blue progress bar from completed steps. **Single-agent** (only Main): step descriptions with a status + time group; no numbers, headings or Agent column. **Multi-agent** (any helper has joined this task; stays until the next task): headings Step · Agent · Status, plus an Agent column one shared width (longest name, capped). Descriptions wrap to 2 lines; other fields align with the first line. An issue shows inline as "Done · N issue" (only the issue part red); the Status column widens only while some step has one. |
@@ -25,7 +25,7 @@ Source of truth: the Working / Done / Idle reference renderings and implementati
 | Files | Changed files (middle-trimmed paths, +green −red), then the files only read. |
 | All actions | Subdued monospace; type mark, label, duration, result (✓ / ✗ / "fixed" in gray). |
 | Recent tasks | ✓ / ✗, title, duration. |
-| Footer | Divider; settings (model · effort · mode); three metric groups: Context, 5-hour, Weekly. Quiet, for passive monitoring: label, percentage (medium weight, #C2C2C2), soft gray bar, detail. Under 90% neutral · 90–94% muted amber percentage · 95–99% amber percentage and bar · 100% red. Each metric on its own. |
+| Footer | Divider (1 px, #404040); settings (model · effort · mode, #A1A1A1); three equal metric columns (Context, 5-hour, Weekly), 4 cells apart (3, then 2, when narrow), together the full width. Each column, three rows (inline percentages, "Option 1"): label (#AAAAAA, regular) left and percentage (#E0E0E0, semibold, body size, never wraps) right on one line; the meter at full column width (fill #999999, track #393939); details (footnote size, #979797). Under 90% neutral · 90–94% muted amber percentage · 95–99% amber percentage and bar · 100% red. Each metric on its own. |
 
 ## Status bar (above the message box)
 
@@ -66,7 +66,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - The task's own helpers, plus any helper still running from an earlier message (a background agent outlives the message that started it). Helpers that finished before the task began are left out.
 - Agents are polled every 2 s while one runs, every 5 s otherwise (also after Main's reply ends), and once at session start, so agents already running are found right after a reload.
 - **Background** section: shell commands, monitors and workflows still in flight, as the engine reports them at the end of each of Main's replies (`classic.Stop`'s `background_tasks`; subagents left out, Agents shows them). Labelled "As of Claude's last reply", since that is the only time the list is reported; carried over to the next task. Open by default while any.
-- Status bar, done: "N files changed · M still running" while helpers or background work remain.
+- **Running in background** (blue) is a state of its own, between Working and Done: Main has replied (the person can keep chatting) but helper agents or background commands it started are still going. Header: "Running in background" with what is going on its right ("1 agent · 1 command") in place of the elapsed time; status bar: "Running in background", elapsed, then the same counts. ✓ Done only once all of it has finished.
 - Main's reply ending does not mark helpers done. While any helper is still working or waiting, the mod keeps polling (every 2 s) after the reply ends, and marks each done when it really finishes.
 
 ## Agents and steps (no guessing)
