@@ -103,6 +103,16 @@ export type Snap = {
   isDemo?: boolean
   /** Helper agent id → the plan step (index) during which Main started it. */
   agentSteps?: Record<string, number>
+  /**
+   * Steps left in progress when Main's reply ended because a helper started in them
+   * was still running; each is marked done when its last helper finishes.
+   */
+  heldSteps?: number[]
+  /**
+   * The plan came over from an earlier task whose helpers or background commands were
+   * still running; the next full plan Claude sends replaces it.
+   */
+  planCarried?: boolean
   permissionMode?: string
   costAtStart?: number
   summary?: Summary

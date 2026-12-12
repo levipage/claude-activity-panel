@@ -134,8 +134,9 @@ test('waiting, multi-agent: headings Step/Agent/Status, agents in the plan, no s
   expect(all).toMatch(/Explore · Haiku[^]*\| Done \| 1:02 \| Find callers of redirectTo/)
   expect(all).not.toContain('Finished in')
   expect(all).not.toContain('elapsed ·')
-  expect(all).toMatch(/Main · Opus[^]*Working[^]*Run and fix tests \| 3–8m left/) // Main's estimate under its time
-  expect(all).not.toMatch(/Review the session fix \| \d+m left/) // waiting: no estimate
+  // No estimates under Agents: the only one is the Task plan's.
+  expect(all).toMatch(/Main · Opus[^]*Working[^]*Run and fix tests/)
+  expect(all).not.toMatch(/\d+m left|running long/)
   await ui.unmount()
 })
 
@@ -995,6 +996,91 @@ test('background agents still running from an earlier message are listed, and st
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
   expect(all).toMatch(/qa-runner \| qa-runner \| Done \| \d+:\d\d/) // done, with its final duration
+  await ui.unmount()
+})
+
+test('a plan stays through follow-up questions while its helpers run, then gives way', async ($, on) => {
+  // The TV Remote case: Claude plans, starts a QA helper in step 2, and replies; the
+  // person then asks questions that make no plan of their own.
+  let qaStatus = 'running'
+  const qa = () => ({ ...EXPLORE, id: 'qa', type: 'qa-runner', label: 'qa-runner', description: 'QA pass for #109-#115', status: qaStatus, taskStatus: qaStatus })
+  engine(on, () => [qa()])
+  on('tool.call', () => ({ result: {} }) as never)
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'qa' }))
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix #109-#115', turnId: 't1' })
+  await plan($, [
+    { content: 'Fix the bugs', status: 'completed' },
+    { content: 'QA run and verifier', status: 'in_progress' },
+    { content: 'Commit and push', status: 'pending' },
+  ], 'p1')
+  await $.tool.call({ tool: 'Agent', description: 'QA pass', subagent_type: 'qa-runner', prompt: 'x', tool_use_id: 's1' } as never)
+  await $.agent.spawn({ tool_use_id: 's1', prompt: 'x', description: 'QA pass', subagentType: 'qa-runner', provider: { kind: 'engine' }, parentModel: 'claude-opus-5-5', background: true, fork: false } as never)
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+
+  // The QA step stays Working after the reply: its helper is still running.
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'plan')) === '▸') await ui.press({ key: 'sec-plan' } as never)
+  let all = await textOf(ui)
+  expect(all).toContain('1 of 3 complete')
+  expect(all).toMatch(/QA run and verifier[^]*Working/)
+  await ui.unmount()
+
+  // A follow-up question: the plan is still shown, with its helper in the Agent column.
+  await $.turn.start({ text: 'why is it taking so long?', turnId: 't2' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'plan')) === '▸') await ui.press({ key: 'sec-plan' } as never)
+  all = await textOf(ui)
+  expect(all).toContain('why is it taking so long?') // the title is the new message
+  expect(all).toContain('1 of 3 complete')
+  expect(all).toMatch(/QA run and verifier \| qa-runner[^]*Working/)
+  // Main is answering the question, not on the QA step.
+  expect(all).toMatch(/Main \| {2}· Opus \| Working \|( [\d:]+ \|)? why is it taking so long\?/)
+  await ui.unmount()
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+
+  // The helper finishes: its step is done.
+  qaStatus = 'completed'
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'qa' } as never) // an agent turn polls agents
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).toContain('2 of 3 complete')
+  await ui.unmount()
+
+  // With nothing from it still running, the next plan-less message shows no plan.
+  await $.turn.start({ text: 'thanks', turnId: 't3' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).not.toContain('Task plan')
+  await ui.unmount()
+})
+
+test('a new plan replaces a carried one', async ($, on) => {
+  const qa = { ...EXPLORE, id: 'qa', type: 'qa-runner', label: 'qa-runner', description: 'QA pass' }
+  engine(on, [qa])
+  on('tool.call', () => ({ result: {} }) as never)
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'qa' }))
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix it', turnId: 't1' })
+  await plan($, [{ content: 'QA run', status: 'in_progress' }], 'p1')
+  await $.tool.call({ tool: 'Agent', description: 'QA pass', subagent_type: 'qa-runner', prompt: 'x', tool_use_id: 's1' } as never)
+  await $.agent.spawn({ tool_use_id: 's1', prompt: 'x', description: 'QA pass', subagentType: 'qa-runner', provider: { kind: 'engine' }, parentModel: 'claude-opus-5-5', background: true, fork: false } as never)
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+
+  await $.turn.start({ text: 'Now rename the app', turnId: 't2' })
+  await plan($, [
+    { content: 'Rename in the manifest', status: 'in_progress' },
+    { content: 'Rename in the docs', status: 'pending' },
+  ], 'p2')
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'plan')) === '▸') await ui.press({ key: 'sec-plan' } as never)
+  const all = await textOf(ui)
+  expect(all).toContain('0 of 2 complete')
+  expect(all).toContain('Rename in the manifest')
+  expect(all).not.toContain('QA run |')
+  expect(all).toContain('qa-runner') // still running: still listed under Agents
   await ui.unmount()
 })
 

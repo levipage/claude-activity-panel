@@ -20,7 +20,7 @@ Source of truth: the Working / Done / Idle reference renderings and implementati
 | Request boxes | Borderless, a shade lighter than the panel. Agent (identity colour), "Step N · Waiting m:ss", the request; a right-aligned primary button (Review / Answer / Go to it). |
 | Title | Task title on its own line under the header, regular weight, up to 2 lines. Done: an outcome line (files changed · unresolved · new tokens); none for a compaction. |
 | Task plan | Header: "N of M complete · ~a–b min left" and a blue progress bar from completed steps. **Single-agent** (only Main): step descriptions with a status + time group; no numbers, headings or Agent column. **Multi-agent** (any helper has joined this task; stays until the next task): headings Step · Agent · Status, plus an Agent column one shared width (longest name, capped). Descriptions wrap to 2 lines; other fields align with the first line. An issue shows inline as "Done · N issue" (only the issue part red); the Status column widens only while some step has one. |
-| Agents | Stacked entries, 2 lines. Line 1: Name · Model (trimmed if long) left; status (the plan's status width) and the duration (subdued monospace, right-aligned in one shared column wide enough for hours): live while working, total runtime while waiting, final when done; no "elapsed" or "Finished in". Line 2: the work (no step numbers, trimmed with "…"), and only when an existing estimate applies, "3–8m left" / "5m left" (footnote, #999999) right-aligned under the duration; never while waiting or done. Time spent waiting on the person stays in the request box. Folded when Main is alone; opens when a helper takes part or an agent is cut off, unless the person chose otherwise. |
+| Agents | Stacked entries, 2 lines. Line 1: Name · Model (trimmed if long) left; status (the plan's status width) and the duration (subdued monospace, right-aligned in one shared column wide enough for hours): live while working, total runtime while waiting, final when done; no "elapsed" or "Finished in". Line 2: the work (no step numbers, trimmed with "…"), kept to line 1's name column: it ends where the status starts, never running under the status or duration. No estimates under Agents: the only estimate is the Task plan's, for the whole task (Main's would repeat it, and a helper's from past runs of that agent is only a guess). Time spent waiting on the person stays in the request box. Folded when Main is alone; opens when a helper takes part or an agent is cut off, unless the person chose otherwise. |
 | Unresolved | Red; hidden when none. Failure, first error line, step, time ago, Show / Dismiss. |
 | Files | Changed files (middle-trimmed paths, +green −red), then the files only read. |
 | All actions | Subdued monospace; type mark, label, duration, result (✓ / ✗ / "fixed" in gray). |
@@ -62,6 +62,14 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## Plan steps at the end of a reply
 
 - The model leaves its last plan step "in progress" and the app ticks it off when the reply ends; no tool call reports that. So when Main's reply ends normally, any step still in progress is marked done. A stopped reply (isAborted) leaves steps as they were.
+- Except a step with a helper started in it still running: it stays Working (held) and is marked done when its last helper finishes. A held step isn't Main's: Main's current step, advance and start leave it out.
+
+## The plan follows the work
+
+- Claude makes a plan per request that does real work (edits files or runs more than one command), not per message; a question gets none. So a new message does not by itself end the plan.
+- When a new message starts a task while a helper started in one of the last plan's steps is still running, the new task keeps that plan, its helper links and those helpers. The title is the new message; Main's line shows the new message, not the held step.
+- The next whole plan Claude sends (update_plan items, or TodoWrite) replaces the carried one: its helper links and held steps go; helpers still running stay listed under Agents.
+- Once nothing from the plan is running, the next message without a plan shows none. Background commands don't keep a plan: which plan started one isn't reported, and a server left running would keep an old plan up for good.
 
 ## Which agents are listed
 

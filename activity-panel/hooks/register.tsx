@@ -231,7 +231,15 @@ const unresolvedKeys = (actions: Action[]): Set<string> => {
   return out
 }
 
-const currentStep = (steps: Step[]): number => steps.findIndex(s => s.status === 'in_progress')
+// Main's current step: the one in progress, leaving out steps held open only by
+// helpers still running after Main's reply ended (Main has moved on from those).
+const currentStep = (steps: Step[], held: number[] = []): number =>
+  steps.findIndex((s, i) => s.status === 'in_progress' && !held.includes(i))
+
+// A helper started in a plan step that is still at work.
+const isHelperActive = (a: AgentRow): boolean => a.status === 'working' || a.status === 'waiting'
+const activeHelpersIn = (s: Snap, step: number): AgentRow[] =>
+  s.agents.filter(a => (s.agentSteps ?? {})[a.id] === step && isHelperActive(a))
 
 const describeCall = (
   tool: string,
@@ -300,7 +308,9 @@ const iconFor = (tool: string): string => {
 }
 
 // The task list: this app's update_plan, or the terminal's TodoWrite.
-const applyPlan = (steps: Step[], tool: string, input: Record<string, unknown>, now: number): Step[] | undefined => {
+// Held steps (open only for helpers still running) are not Main's: advance and start
+// leave them alone, as the app already counts them done.
+const applyPlan = (steps: Step[], tool: string, input: Record<string, unknown>, now: number, held: number[] = []): Step[] | undefined => {
   const mark = (list: Step[]): Step[] =>
     list.map((s, i) => {
       const prev = steps[i]
@@ -333,14 +343,14 @@ const applyPlan = (steps: Step[], tool: string, input: Record<string, unknown>, 
     if (one) list[i] = { ...one, status }
   }
   if (input.advance === true) {
-    set(list.findIndex(s => s.status === 'in_progress'), 'completed')
+    set(currentStep(list, held), 'completed')
     set(list.findIndex(s => s.status === 'pending'), 'in_progress')
   }
   if (Array.isArray(input.done)) {
     for (const n of input.done as number[]) set(n - 1, 'completed')
   }
   if (typeof input.start === 'number') {
-    list = list.map(s => (s.status === 'in_progress' ? { ...s, status: 'pending' as const } : s))
+    list = list.map((s, i) => (s.status === 'in_progress' && !held.includes(i) ? { ...s, status: 'pending' as const } : s))
     set(input.start - 1, 'in_progress')
   }
 
@@ -701,14 +711,30 @@ async function finishTask($: EngineInterface, isAborted = false) {
         used: s.inPlay.map(p => `${p.kind} ${p.name}`),
       }
 
+      // The app ticks off the step still in progress when a reply ends normally (the
+      // model leaves the last one in progress for it), but no tool call says so: do it
+      // here too. A stopped reply leaves its steps as they were. A step with a helper
+      // still running stays in progress (held) until its last helper finishes.
+      const held = new Set(s.heldSteps ?? [])
+      const steps = isAborted
+        ? s.steps
+        : s.steps.map((st, i) => {
+            if (st.status !== 'in_progress') return st
+            if (activeHelpersIn(s, i).length) {
+              held.add(i)
+
+              return st
+            }
+
+            return { ...st, status: 'completed' as const, endedAt: st.endedAt ?? t }
+          })
+
       return {
         ...s,
         endedAt: t,
         waiting: [],
-        // The app ticks off the step still in progress when a reply ends normally (the
-        // model leaves the last one in progress for it), but no tool call says so: do it
-        // here too. A stopped reply leaves its steps as they were.
-        steps: isAborted ? s.steps : s.steps.map(st => (st.status === 'in_progress' ? { ...st, status: 'completed' as const, endedAt: st.endedAt ?? t } : st)),
+        steps,
+        heldSteps: held.size ? [...held] : undefined,
         // Helpers are left as they are: a background agent can still be working after
         // Main's reply ends; polling marks it done when it really finishes.
         actions: s.actions.map((a): Action => (a.status === 'running' ? { ...a, status: 'ok', endedAt: t } : a)),
@@ -857,18 +883,21 @@ async function pollAgents($: EngineInterface) {
           color: prev?.color ?? rows.length + 1,
           task: redact(firstLine(a.description || a.label || '', 100)) || undefined,
         }
-        // When an agent finishes, remember how long that kind took, for "Left" next time.
-        if (status === 'done' && prev && prev.endedAt === undefined && row.endedAt !== undefined) {
-          const key = `agent:${row.name}`
-          const ms = row.endedAt - row.startedAt
-          const old = durations[key]
-          durations[key] = old ? { ms: (old.ms * old.n + ms) / (old.n + 1), n: Math.min(old.n + 1, 20) } : { ms, n: 1 }
-        }
         if (at >= 0) rows[at] = row
         else rows.push(row)
       }
 
-      return { ...s, agents: rows }
+      // A step held open by its helpers is done once the last of them finishes.
+      const next: Snap = { ...s, agents: rows }
+      const stillHeld = (s.heldSteps ?? []).filter(i => activeHelpersIn(next, i).length > 0)
+      if (stillHeld.length === (s.heldSteps ?? []).length) return next
+      const released = new Set((s.heldSteps ?? []).filter(i => !stillHeld.includes(i)))
+
+      return {
+        ...next,
+        heldSteps: stillHeld.length ? stillHeld : undefined,
+        steps: s.steps.map((st, i) => (released.has(i) && st.status === 'in_progress' ? { ...st, status: 'completed' as const, endedAt: t } : st)),
+      }
     })
     await writeDebug($)
 }
@@ -1044,8 +1073,26 @@ export const register: Register = on => {
         }
         const u = await $.session.usage().catch(() => undefined)
         toasted.clear()
+        // The plan stays with the work it started: while a helper started in one of its
+        // steps is still running, the new task keeps showing
+        // it, with those helpers, until Claude sends a plan of its own. (Background
+        // commands don't count: which plan started one isn't reported, and a dev server
+        // left running would keep an old plan up for good.)
+        const links = s.agentSteps ?? {}
+        const planHelpers = s.agents.filter(a => links[a.id] !== undefined)
+        const carry = !s.isDemo && s.steps.length > 0 && planHelpers.some(isHelperActive)
         await update($, snap, () => ({
           ...EMPTY,
+          ...(carry
+            ? {
+                steps: s.steps,
+                planNote: s.planNote,
+                agentSteps: links,
+                heldSteps: s.heldSteps,
+                agents: planHelpers,
+                planCarried: true,
+              }
+            : {}),
           // Where the title is cut is the panel's job: it wraps to two lines at the
           // pane's current width and ends in "…" only past that. 300 characters is
           // only a safety net for a very long first message, never the visible limit.
@@ -1118,7 +1165,7 @@ export const register: Register = on => {
       if (id && !e.parentAgentId) {
         await update($, snap, s => {
           const call = s.actions.find(a => a.id === e.tool_use_id)
-          const step = call ? call.step : currentStep(s.steps)
+          const step = call ? call.step : currentStep(s.steps, s.heldSteps)
           if (step < 0) return s
 
           return { ...s, agentSteps: { ...(s.agentSteps ?? {}), [id]: step } }
@@ -1300,9 +1347,28 @@ export const register: Register = on => {
       const tool = String(e.tool)
       const t = await $.clock.now()
       const id = e.tool_use_id ?? `${tool}:${t}`
-      const plan = applyPlan((await read($, snap)).steps, tool, input, t)
+      const before = await read($, snap)
+      // A whole list sent in a task that shows an earlier task's plan is Claude's new
+      // plan: it replaces the carried one, which takes its helper links and held steps
+      // with it. (Helpers still running stay listed under Agents.)
+      const isWhole = Array.isArray(input.items) || (tool === 'TodoWrite' && Array.isArray(input.todos))
+      const replacesCarried = before.planCarried === true && isWhole
+      const plan = replacesCarried
+        ? applyPlan([], tool, input, t)
+        : applyPlan(before.steps, tool, input, t, before.heldSteps)
       if (plan) {
         await update($, snap, s => {
+          if (replacesCarried) {
+            return {
+              ...s,
+              steps: plan,
+              planNote: undefined,
+              planCarried: undefined,
+              heldSteps: undefined,
+              agentSteps: {},
+              agents: s.agents.filter(a => isHelperActive(a) || (s.startedAt !== undefined && a.startedAt >= s.startedAt)),
+            }
+          }
           const grew = s.steps.length > 0 && plan.length > s.steps.length
           const note = grew ? `Plan grew from ${s.steps.length} to ${plan.length} steps` : s.planNote
 
@@ -1334,7 +1400,7 @@ export const register: Register = on => {
             key: redact(d.key),
             startedAt: t,
             status: 'running',
-            step: currentStep(s.steps),
+            step: currentStep(s.steps, s.heldSteps),
             failStreak: 0,
           }
           const inPlay = s.inPlay.slice()
@@ -1562,7 +1628,7 @@ export const register: Register = on => {
     // Main has replied, but work it started is still going: not Done yet.
     const inFlight = isDone ? inFlightText(s) : ''
     const isBackground = inFlight !== ''
-    const stepAt = currentStep(s.steps)
+    const stepAt = currentStep(s.steps, s.heldSteps)
     const doneSteps = s.steps.filter(x => x.status === 'completed').length
     const eta = isRunning ? etaText(s.steps, t) : undefined
     const etaShort = eta ? `~${eta.replace(/^about /, '').replace(/ min left$/, '')} min left` : ''
@@ -1862,7 +1928,7 @@ export const register: Register = on => {
 
     const planSummary = `${doneSteps} of ${s.steps.length} complete${isRunning && etaShort ? ` · ${etaShort}` : ''}`
 
-    // ---- 5. Agents: stacked entries, three lines each ----
+    // ---- 5. Agents: stacked entries, two lines each ----
     const cut = new Set(s.cutOff ?? [])
     const statusOfAgent = (a: AgentRow): { text: string; color: string } =>
       cut.has(a.id)
@@ -1882,29 +1948,17 @@ export const register: Register = on => {
       // tie it to its row in the plan.
       return what
     }
-    // An existing estimate only, never a new one: Main's from the plan, a helper's from
-    // how long that kind of agent took before. "3–8m left", "5m left"; "running long"
-    // once a helper is past its usual time.
-    const leftOf = (a: AgentRow): string => {
-      if (a.id === 'main') return eta ? `${eta.replace(/^about /, '').replace(/ min left$/, '')}m left` : ''
-      const usual = durations[`agent:${a.name}`]?.ms
-      if (!usual) return ''
-      const left = usual - (t - a.startedAt)
-
-      return left > 0 ? `${Math.max(1, Math.round(left / 60000))}m left` : 'running long'
-    }
     // Agents' timing columns: the plan's status width, and a duration area wide enough
     // for the longest one shown (an hour and more included), so all line up.
     const agentTimeW = Math.max(timeW, ...all.map(a => fmt((a.endedAt ?? t) - a.startedAt).length + 1))
     // Two lines: name · model, then status and the duration (running, total while
-    // waiting, final when done); then the work, with an estimate under the duration when
-    // one exists. The time spent waiting on the person stays in the request box.
+    // waiting, final when done); then the work. No estimates here: the only one is the
+    // Task plan's, for the whole task. The time spent waiting on the person stays in
+    // the request box.
     const agentEntry = (a: AgentRow) => {
       const st = statusOfAgent(a)
       const ended = a.status === 'done' || a.status === 'failed'
-      const isWaiting = a.status === 'waiting' || waiting.some(x => (x.agentId ?? 'main') === a.id)
       const model = modelName(a.model).split(' ')[0]
-      const left = !ended && !isWaiting ? leftOf(a) : ''
 
       return (
         <Box key={`ag-${a.id}`} flexDirection="column" paddingBottom={1}>
@@ -1932,21 +1986,15 @@ export const register: Register = on => {
               </Box>
             </Box>
           </Box>
+          {/* The work stays in the name's column: an empty block as wide as the status
+              and duration keeps it from running under the times. */}
           <Box justifyContent="space-between" gap={2}>
-            <Box flexShrink={1} minWidth={0}>
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
               <Text color={ended ? DONE.text : C.text} wrap="truncate-end">
                 {workOf(a)}
               </Text>
             </Box>
-            {left ? (
-              <Box flexShrink={0}>
-                <Text size="footnote" color={left === 'running long' ? C.amber : '#999999'}>
-                  {left}
-                </Text>
-              </Box>
-            ) : (
-              ''
-            )}
+            <Box width={statusW + agentTimeW} flexShrink={0} />
           </Box>
         </Box>
       )
@@ -2367,7 +2415,7 @@ export const register: Register = on => {
             : { text: '✓ Done', color: B.done }
 
     const unresolved = unresolvedKeys(s.actions).size
-    const stepAt = currentStep(s.steps)
+    const stepAt = currentStep(s.steps, s.heldSteps)
     const stepNo = stepAt >= 0 ? stepAt + 1 : s.steps.filter(x => x.status === 'completed').length
     const stepTitle = stepAt >= 0 ? s.steps[stepAt]?.title : undefined
     const changed = s.files.filter(f => f.isChanged).length
