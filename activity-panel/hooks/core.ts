@@ -3,7 +3,7 @@
 // module state: each function's result depends only on its arguments, so tests can call
 // them directly (tests/core.test.ts). Hooks and drawing live in register.tsx.
 
-import type { Action, AgentRow, Limit, Snap, Step, Usage } from '../types'
+import type { Action, AgentRow, Limit, Snap, Step, Summary, Usage } from '../types'
 
 // ---------- small helpers ----------
 
@@ -648,4 +648,85 @@ export const timelineBars = (runs: Run[], axis: { from: number; span: number }, 
   }
 
   return out
+}
+
+// ---------- task details (Recent tasks, the finished task's line) ----------
+
+// A file as the details name it: its folder and name, always ("auth/index.ts"); a file
+// at the top of the project, its name alone.
+export const fileLabel = (path: string): string => path.replace(/\\/g, '/').split('/').filter(Boolean).slice(-2).join('/')
+
+// A token count for a line of text: exact below 1,000 ("152 tokens"), else rounded
+// ("~6.1k tokens", "~131k tokens").
+export const tokensPhrase = (n: number): string => (n < 1000 ? `${n} tokens` : `~${agentTokensText(n)} tokens`)
+
+// A share of the 5-hour window: whole points; "under 1%" below one (the limit is
+// reported in whole points, so a small task usually moves it by none).
+export const fiveHourShare = (pct: number): string => (pct < 1 ? 'under 1%' : `${Math.round(pct)}%`)
+
+// When a task ran: "Today 2:14 PM", "Yesterday 9:05 PM", "Mon 9:05 PM" within the week,
+// else "Dec 3 9:05 PM".
+export const whenText = (at: number, now: number): string => {
+  const d = new Date(at)
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const days = Math.round((day(new Date(now)) - day(d)) / 86_400_000)
+  if (days <= 0) return `Today ${time}`
+  if (days === 1) return `Yesterday ${time}`
+  if (days < 7) return `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`
+
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${time}`
+}
+
+// Helpers that took part, grouped by name in order of first appearance: "3 Explore, Reviewer".
+export const helpersText = (names: string[]): string => {
+  const counts = new Map<string, number>()
+  for (const n of names) counts.set(n, (counts.get(n) ?? 0) + 1)
+
+  return [...counts].map(([n, c]) => (c > 1 ? `${c} ${n}` : n)).join(', ')
+}
+
+// One line of an opened task's details: text parts, a failure in red.
+export type DetailPart = { text: string; isBad?: boolean }
+
+// The lines an opened Recent tasks row shows, each left out when it has nothing to say:
+// when and where (and the model), what it used, which files, its checks, its helpers,
+// skills and connectors. A task saved before these details existed shows what it has.
+// `overlapped`: another chat's task ran at the same time (its use is in the 5-hour share).
+export const taskDetail = (r: Summary, ctx: { now: number; chat?: string; overlapped: boolean }): DetailPart[][] => {
+  const lines: DetailPart[][] = []
+  const where = r.chat === undefined ? '' : r.chat === ctx.chat ? 'this chat' : 'another chat'
+  const model = modelName(r.model).split(' ')[0] ?? ''
+  lines.push([{ text: [whenText(r.startedAt, ctx.now), where, model, r.effort ? `${r.effort} effort` : ''].filter(Boolean).join(' · ') }])
+  const use = [
+    r.tokens ? `Used ${tokensPhrase(r.tokens)}` : '',
+    r.limitPct !== undefined && r.limitKind && !/spend/i.test(r.limitKind) ? `${ctx.overlapped ? '~' : ''}${fiveHourShare(r.limitPct)} of your 5-hour limit` : '',
+    r.isBilled && r.costUsd !== undefined ? `~${usd(r.costUsd)}` : '',
+    r.limitPct !== undefined && r.limitKind && /spend/i.test(r.limitKind) ? `${pctText(r.limitPct)}% of your spending limit` : '',
+  ].filter(Boolean)
+  if (use.length) lines.push([{ text: use.join(' · ') }])
+  if (r.files > 0) {
+    const names = r.fileNames ?? []
+    const more = r.files - names.length
+    lines.push([{ text: `${plural(r.files, 'file')} changed${names.length ? `: ${names.join(', ')}${more > 0 ? ` +${more} more` : ''}` : ''}` }])
+  }
+  const checks: DetailPart[] = []
+  for (const c of r.checks ?? []) {
+    if (checks.length) checks.push({ text: ' · ' })
+    checks.push({ text: `${c.kind} ${c.ok ? 'passed' : 'failed'}`, isBad: !c.ok })
+  }
+  if (r.unresolved > 0) {
+    if (checks.length) checks.push({ text: ' · ' })
+    const names = r.unresolvedNames ?? []
+    checks.push({ text: `${r.unresolved} unresolved${names.length ? `: ${names.join(', ')}` : ''}`, isBad: true })
+  }
+  if (checks.length) lines.push(checks)
+  const used = [
+    r.helpers ? `Helpers: ${r.helpers}` : '',
+    r.skills?.length ? `${r.skills.length > 1 ? 'Skills' : 'Skill'}: ${r.skills.join(', ')}` : '',
+    r.connectors?.length ? `${r.connectors.length > 1 ? 'Connectors' : 'Connector'}: ${r.connectors.join(', ')}` : '',
+  ].filter(Boolean)
+  if (used.length) lines.push([{ text: used.join(' · ') }])
+
+  return lines
 }

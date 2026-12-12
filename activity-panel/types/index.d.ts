@@ -36,7 +36,8 @@ export type FileTouch = {
   removed: number
 }
 
-export type InPlay = { kind: 'skill' | 'connector' | 'plugin'; name: string }
+/** A skill, connector or plugin the task used; `by`: who used it ('main' or a helper's id). */
+export type InPlay = { kind: 'skill' | 'connector' | 'plugin'; name: string; by?: string[] }
 
 export type Waiting = {
   agentId?: string
@@ -104,6 +105,21 @@ export type Summary = {
   limitKind?: string
   /** No 5-hour window was reported: a plan billed by spend, measured in dollars. */
   isBilled?: true
+  /** The details an opened Recent tasks row shows (absent on tasks saved before them). */
+  model?: string
+  effort?: string
+  /** The chat it ran in (its session id), to say "this chat" or "another chat". */
+  chat?: string
+  /** The first few changed files, folder and name ("auth/index.ts"). */
+  fileNames?: string[]
+  /** Each kind of check's last result in the task. */
+  checks?: { kind: string; ok: boolean }[]
+  /** What was left unresolved, by command or file (the first two). */
+  unresolvedNames?: string[]
+  /** Helpers that took part, grouped by name: "3 Explore, Reviewer". */
+  helpers?: string
+  skills?: string[]
+  connectors?: string[]
 }
 
 export type Snap = {
@@ -202,6 +218,8 @@ export type Prefs = {
   filterStep?: number
   /** Showing the /activity-sheet test sheet instead of the panel. */
   sheet?: boolean
+  /** Recent tasks rows opened in this chat (by start time); never saved. */
+  openTasks?: number[]
 }
 
 declare module 'claude-code' {

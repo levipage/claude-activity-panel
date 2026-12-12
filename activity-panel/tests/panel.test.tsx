@@ -1975,7 +1975,7 @@ const verifySummary = async (ui: any): Promise<string> => {
   return m?.[1]?.trim() ?? '(hidden)'
 }
 
-test('Recent tasks: a finished task with a failure left over shows ✓ and a gray count, not ✗', async ($, on) => {
+test('Recent tasks: a finished task with a failure left over shows ✓; the failure is in its opened details, in red', async ($, on) => {
   verifyEngine(on, { 'python x.py': { text: 'Python was not found', isError: true } })
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Look into it', turnId: 't1' })
@@ -1983,9 +1983,14 @@ test('Recent tasks: a finished task with a failure left over shows ✓ and a gra
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   await ui.press({ key: 'sec-recent' } as never)
-  const all = await textOf(ui)
-  expect(all).toMatch(/✓ \| Look into it \| 1 unresolved/)
+  let all = await textOf(ui)
+  expect(all).toMatch(/✓ \| Look into it \| \d+:\d\d/) // no count in the row
   expect(all).not.toMatch(/✗ \| Look into it/)
+  await openTask(ui)
+  all = await textOf(ui)
+  expect(all).toContain('1 unresolved: python x.py')
+  const parts = (await ui.findAll({ type: 'Text' })) as { text: string; props: { color?: string } }[]
+  expect(parts.some(p => p.text === '1 unresolved: python x.py' && p.props.color === '#FF8986')).toBe(true) // in red
   await ui.unmount()
 })
 
@@ -2651,7 +2656,7 @@ test("a helper's start and tokens heard before the agent list has it show once i
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
   expect(all).toMatch(/Explore · Look around[^]*\| 3\.2k/) // the tokens heard earlier are its own
-  expect(all).toContain('Used ~4k tokens')
+  expect(all).toContain('Used ~4.2k tokens')
   const helper = await bar(ui, 'ag1')
   expect(helper).toBeTruthy()
   expect(helper!.gap + helper!.width).toBe(100) // still at work: its run, heard before the listing, reaches now
@@ -2669,6 +2674,12 @@ const request = async ($: any, tokens: number, agentId?: string) => {
   for await (const _ of stream) void _
 }
 let nextUsage: unknown
+// Opens the newest Recent tasks row (its arrow's key is rt-<start time>).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const openTask = async (ui: any) => {
+  const row = ((await ui.findAll({ type: 'Button' })) as { key?: string; props: { key?: string } }[]).find(b => /^rt-/.test(b.props.key ?? b.key ?? ''))
+  await ui.press({ key: row?.props.key ?? row?.key } as never)
+}
 // The panel's text with Recent tasks open (it starts folded on a finished task).
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const withRecent = async (ui: any): Promise<string> => {
@@ -2697,6 +2708,7 @@ test("each agent shows its own new tokens; the task's line adds them up, the 5-h
   let now: Reading = { five: 28, usd: 1 }
   let agents: unknown[] = [EXPLORE]
   engine(on, () => agents, new Map(), () => reading(now)())
+  on('session.id', () => ({ value: 'chat-1' }))
   answersRequests(on)
   on('tool.call', () => ({ result: {} }) as never)
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
@@ -2714,9 +2726,13 @@ test("each agent shows its own new tokens; the task's line adds them up, the 5-h
   const all = await textOf(ui)
   expect(all).toMatch(/Main · Opus[^]*\| 5\.1k/)
   expect(all).toMatch(/Explore · Look around[^]*\| 842/)
-  expect(all).toContain('Used ~6k tokens · 12% of your 5-hour limit')
+  expect(all).toContain('Used ~5.9k tokens · 12% of your 5-hour limit')
   expect(all).not.toMatch(/Weekly \+|\+12%|\$3|\$2/) // no sign, no weekly, no dollars on this plan
-  expect(await withRecent(ui)).toMatch(/Fix the redirect \| 5h 12% \| \d+:\d\d/) // Recent tasks
+  expect(await withRecent(ui)).toMatch(/Fix the redirect \| 5\.9k \| \d+:\d\d/) // Recent tasks: tokens, then duration
+  await openTask(ui)
+  const opened = await textOf(ui)
+  expect(opened).toContain('Used ~5.9k tokens · 12% of your 5-hour limit') // the share, in the details
+  expect(opened).toMatch(/Today \d+:\d\d [AP]M · this chat · Opus/)
   await ui.unmount()
 })
 
@@ -2773,7 +2789,9 @@ test('a plan billed in dollars shows the cost, and its share of a spending limit
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   let all = await textOf(ui)
   expect(all).toContain('~$4.20 · 0.6% of your spending limit')
-  expect(await withRecent(ui)).toMatch(/Billed task \| \$4\.20 \|/)
+  await withRecent(ui)
+  await openTask(ui)
+  expect((await textOf(ui)).match(/~\$4\.20 · 0\.6% of your spending limit/g)?.length).toBe(2) // the task's line, and its details
   await ui.unmount()
   // No limit reported at all: the cost alone.
   now = { usd: 20 }
@@ -2782,8 +2800,7 @@ test('a plan billed in dollars shows the cost, and its share of a spending limit
   await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
-  expect(all).toContain('~$1.50')
-  expect(all).not.toContain('spending limit')
+  expect(all).toMatch(/0 unresolved \| ~\$1\.50 \|/) // the cost alone on the task's line
   await ui.unmount()
 })
 
@@ -2801,7 +2818,9 @@ test("another chat's overlapping task marks the share approximate", async ($, on
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
   expect(all).toContain('~5% of your 5-hour limit')
-  expect(await withRecent(ui)).toMatch(/At the same time \| 5h ~5%/)
+  await withRecent(ui)
+  await openTask(ui)
+  expect((await textOf(ui)).match(/~5% of your 5-hour limit/g)?.length).toBe(2)
   await ui.unmount()
 })
 
@@ -2848,5 +2867,67 @@ test("the plan's progress bar stays once the task is done: full when completed, 
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   await openPlan(ui)
   expect(await fill(ui)).toBe('50%')
+  await ui.unmount()
+})
+
+// ---------- Skills & connectors; opened Recent tasks ----------
+
+test('Skills & connectors: one row each, everyone who used it, folded by default; none when nothing was used', async ($, on) => {
+  let agents: unknown[] = [EXPLORE]
+  engine(on, () => agents)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Plain task', turnId: 't0' })
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).not.toContain('Skills & connectors') // nothing used
+  await ui.unmount()
+
+  await $.turn.start({ text: 'Use things', turnId: 't1' })
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  await $.tool.call({ tool: 'Skill', skill: 'skills:mod-lessons', tool_use_id: 's1' } as never)
+  await $.tool.call({ tool: 'Skill', skill: 'skills:mod-lessons', tool_use_id: 's2', agentId: 'ag1' } as never)
+  await $.tool.call({ tool: 'mcp__linear__create_issue', title: 'x', tool_use_id: 'm1' } as never)
+  await $.tool.call({ tool: 'mcp__linear__list_issues', tool_use_id: 'm2' } as never)
+  await settle()
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  let all = await textOf(ui)
+  expect(all).toMatch(/Skills & connectors \| 1 skill · 1 connector/)
+  expect(await arrow(ui, 'skills')).toBe('⯈') // folded by default
+  expect(all).not.toContain('mod-lessons · skill')
+  await ui.press({ key: 'sec-skills' } as never)
+  all = await textOf(ui)
+  expect(all).toContain('mod-lessons · skill · Main, Explore') // once, both users
+  // One row each (rows are keyed by kind and name): the skill once though two agents
+  // loaded it, the connector once though two of its tools were called.
+  expect(all.split('mod-lessons · skill · Main, Explore').length - 1).toBe(1)
+  expect(all.split('linear · connector · Main').length - 1).toBe(1)
+  expect(all).not.toContain('· plugin ·')
+  await ui.unmount()
+})
+
+test("opened Recent tasks rows aren't saved, and the token column goes when narrow", async ($, on) => {
+  const store = new Map<string, unknown>()
+  engine(on, [], store)
+  answersRequests(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Small job', turnId: 't1' })
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/src/auth/index.ts', old_string: 'a', new_string: 'b', tool_use_id: 'e1' } as never)
+  await request($, 12_300)
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const before = JSON.stringify(store.get('prefs') ?? null)
+  expect(await withRecent(ui)).toMatch(/Small job \| 12k \| \d+:\d\d/)
+  await openTask(ui)
+  const all = await textOf(ui)
+  expect(all).toContain('1 file changed: auth/index.ts') // folder and name
+  expect(await textOf(ui)).toContain('Used ~12k tokens')
+  await ui.unmount()
+  // Only the section's own open choice was saved, never the row's.
+  const saved = JSON.stringify(store.get('prefs') ?? null)
+  expect(saved).not.toContain('openTasks')
+  expect(saved === before || saved.includes('recent')).toBe(true)
+  ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 40 }, surface: 'desktop' })
+  expect(await textOf(ui)).not.toMatch(/Small job \| 12k/)
   await ui.unmount()
 })

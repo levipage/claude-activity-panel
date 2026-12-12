@@ -1,7 +1,13 @@
 import { expect, test } from 'claude-code/testing'
 
-import type { Action, AgentRow, Limit, Snap } from '../types'
+import type { Action, AgentRow, Limit, Snap, Summary } from '../types'
 import {
+  fileLabel,
+  fiveHourShare,
+  helpersText,
+  taskDetail,
+  tokensPhrase,
+  whenText,
   agentRuns,
   agentTokensText,
   checkPart,
@@ -227,4 +233,75 @@ test('timelineAxis: from the first start to now while live, else to the last end
   expect(timelineAxis(runs, true, 500)).toEqual({ from: 100, to: 500, span: 400 })
   expect(timelineAxis(runs, false, 500)).toEqual({ from: 100, to: 300, span: 200 })
   expect(timelineAxis([], false, 500)).toEqual({ from: 0, to: 0, span: 0 })
+})
+
+// ---------- task details ----------
+
+test('fileLabel: always folder and name; a top-level file alone', () => {
+  expect(fileLabel('src/auth/index.ts')).toBe('auth/index.ts')
+  expect(fileLabel('C:\\repo\\src\\settings\\Tab0.tsx')).toBe('settings/Tab0.tsx')
+  expect(fileLabel('SPEC.md')).toBe('SPEC.md')
+})
+
+test('tokensPhrase and fiveHourShare: exact small counts, "under 1%" below a point', () => {
+  expect(tokensPhrase(152)).toBe('152 tokens')
+  expect(tokensPhrase(6_100)).toBe('~6.1k tokens')
+  expect(tokensPhrase(131_000)).toBe('~131k tokens')
+  expect(fiveHourShare(0)).toBe('under 1%')
+  expect(fiveHourShare(0.4)).toBe('under 1%')
+  expect(fiveHourShare(12.4)).toBe('12%')
+})
+
+test('whenText: today, yesterday, this week, then a date', () => {
+  const now = new Date(2026, 11, 12, 15, 0).getTime()
+  expect(whenText(new Date(2026, 11, 12, 14, 14).getTime(), now)).toMatch(/^Today 2:14\sPM$/)
+  expect(whenText(new Date(2026, 11, 11, 21, 5).getTime(), now)).toMatch(/^Yesterday 9:05\sPM$/)
+  expect(whenText(new Date(2026, 11, 9, 9, 0).getTime(), now)).toMatch(/^Wed 9:00\sAM$/)
+  expect(whenText(new Date(2026, 10, 3, 9, 0).getTime(), now)).toMatch(/^Nov 3 9:00\sAM$/)
+})
+
+test('helpersText groups by name in order: "3 Explore, Reviewer"', () => {
+  expect(helpersText(['Explore', 'Reviewer', 'Explore', 'Explore'])).toBe('3 Explore, Reviewer')
+  expect(helpersText([])).toBe('')
+})
+
+const task = (over: Partial<Summary>): Summary => ({ title: 'T', startedAt: new Date(2026, 11, 12, 14, 14).getTime(), endedAt: 0, files: 0, agents: 0, tokens: 0, unresolved: 0, fixed: 0, used: [], ...over })
+
+test('taskDetail: every line for a full task, failures marked, empty lines left out', () => {
+  const lines = taskDetail(
+    task({
+      chat: 'c1',
+      model: 'claude-opus-5-5',
+      effort: 'max',
+      tokens: 388_000,
+      limitPct: 9,
+      limitKind: 'five_hour',
+      files: 6,
+      fileNames: ['hooks/register.tsx', 'tests/panel.test.tsx', 'SPEC.md'],
+      checks: [{ kind: 'Tests', ok: true }, { kind: 'Lint', ok: false }],
+      unresolved: 1,
+      unresolvedNames: ['npm run lint'],
+      helpers: '3 Explore, Reviewer',
+      skills: ['mod-lessons'],
+    }),
+    { now: new Date(2026, 11, 12, 15, 0).getTime(), chat: 'c1', overlapped: false },
+  )
+  const text = lines.map(l => l.map(p => p.text).join(''))
+  expect(text[0]).toMatch(/^Today 2:14\sPM · this chat · Opus · max effort$/)
+  expect(text[1]).toBe('Used ~388k tokens · 9% of your 5-hour limit')
+  expect(text[2]).toBe('6 files changed: hooks/register.tsx, tests/panel.test.tsx, SPEC.md +3 more')
+  expect(text[3]).toBe('Tests passed · Lint failed · 1 unresolved: npm run lint')
+  expect(lines[3]?.filter(p => p.isBad).map(p => p.text)).toEqual(['Lint failed', '1 unresolved: npm run lint'])
+  expect(text[4]).toBe('Helpers: 3 Explore, Reviewer · Skill: mod-lessons')
+  expect(lines.length).toBe(5)
+})
+
+test('taskDetail: an older task shows what it has; another chat; "~" only on the 5-hour share', () => {
+  const lines = taskDetail(task({ chat: 'c2', tokens: 1_240_000, files: 2, limitPct: 0.3, limitKind: 'five_hour' }), {
+    now: new Date(2026, 11, 13, 10, 0).getTime(),
+    chat: 'c1',
+    overlapped: true,
+  })
+  const text = lines.map(l => l.map(p => p.text).join(''))
+  expect(text).toEqual([expect.stringMatching(/^Yesterday 2:14\sPM · another chat$/), 'Used ~1.2M tokens · ~under 1% of your 5-hour limit', '2 files changed'])
 })

@@ -14,6 +14,11 @@ import type {
   Waiting,
 } from '../types'
 import {
+  fileLabel,
+  fiveHourShare,
+  helpersText,
+  taskDetail,
+  tokensPhrase,
   activeHelpersIn,
   agentRuns,
   agentTokensText,
@@ -300,7 +305,7 @@ function buildDemo(real: Snap, t: number): Snap {
       { path: 'src/middleware.ts', isChanged: false, added: 0, removed: 0 },
       { path: 'src/config.ts', isChanged: false, added: 0, removed: 0 },
     ],
-    inPlay: [{ kind: 'skill', name: 'code-review' }],
+    inPlay: [{ kind: 'skill', name: 'code-review', by: ['demo-reviewer'] }, { kind: 'skill', name: 'mod-lessons', by: ['main', 'demo-explore'] }],
     waiting: [{ agentId: 'demo-reviewer', who: 'Reviewer', what: 'approve git diff main', since: ago(38) }],
     // As a real session records it: the step Main was on when it started each helper.
     // Three Explore helpers in the first step: the plan shows "3 agents" there.
@@ -538,6 +543,43 @@ async function patchRecentUsage($: EngineInterface) {
   await saveRecent($, { ...old, ...fresh })
 }
 
+// The first three changed files, folder and name, for an opened Recent tasks row.
+const changedNames = (s: Snap): string[] =>
+  s.files
+    .filter(f => f.isChanged && !isTempPath(f.path))
+    .slice(0, 3)
+    .map(f => fileLabel(relPath(f.path, cwd)))
+
+// What an opened Recent tasks row shows beyond the counts: the model and effort, the chat,
+// which files, each check's last result, what was left unresolved, who helped, and the
+// skills and connectors used. Bounded: three files, two unresolved names.
+function taskDetails(s: Snap, chat: string | undefined): Partial<Summary> {
+  const VERIFY: Record<string, string> = { tests: 'Tests', types: 'Type check', build: 'Build', lint: 'Lint' }
+  const checks = (['tests', 'types', 'build', 'lint'] as const).flatMap(k => {
+    const run = s.actions.filter(a => a.verify?.kind === k && !a.verify.inBackground && a.status !== 'running').at(-1)
+
+    return run ? [{ kind: VERIFY[k] ?? k, ok: run.status !== 'error' }] : []
+  })
+  const open = [...unresolvedKeys(s.actions)]
+    .map(k => s.actions.filter(a => a.key === k && a.status !== 'running').at(-1)?.label)
+    .filter((x): x is string => !!x)
+    .slice(0, 2)
+    .map(l => redact(firstLine(l, 60)))
+  const helpers = helpersText(s.agents.map(a => a.name))
+
+  return {
+    model: s.mainModel,
+    effort: s.mainEffort,
+    chat,
+    fileNames: changedNames(s),
+    checks: checks.length ? checks : undefined,
+    unresolvedNames: open.length ? open : undefined,
+    helpers: helpers || undefined,
+    skills: s.inPlay.filter(p => p.kind === 'skill').map(p => p.name).slice(0, 5),
+    connectors: s.inPlay.filter(p => p.kind === 'connector').map(p => p.name).slice(0, 5),
+  }
+}
+
 // The finished task's Recent entry takes the changed-file count Git found after it.
 async function patchRecentFiles($: EngineInterface, startedAt: number | undefined) {
   const s = await read($, snap)
@@ -546,8 +588,9 @@ async function patchRecentFiles($: EngineInterface, startedAt: number | undefine
   const list = await read($, recent)
   const at = list.findIndex(r => r.startedAt === startedAt)
   if (at < 0 || list[at]?.files === files) return
-  const entry = { ...(list[at] as Summary), files }
-  await update($, snap, x => (x.startedAt === startedAt && x.summary ? { ...x, summary: { ...x.summary, files } } : x))
+  const fileNames = changedNames(s)
+  const entry = { ...(list[at] as Summary), files, fileNames }
+  await update($, snap, x => (x.startedAt === startedAt && x.summary ? { ...x, summary: { ...x.summary, files, fileNames } } : x))
   await saveRecent($, entry)
 }
 
@@ -583,6 +626,7 @@ async function saveDurations($: EngineInterface) {
 
 async function finishTask($: EngineInterface, reason?: EndReason) {
     const t = await $.clock.now()
+    const chat = await $.session.id().catch(() => undefined)
     let summary: Summary | undefined
     let hadWork = false
     await update($, snap, s => {
@@ -610,6 +654,7 @@ async function finishTask($: EngineInterface, reason?: EndReason) {
         fixed,
         used: s.inPlay.map(p => `${p.kind} ${p.name}`),
         failed: reason === 'error' || reason === 'refusal' || undefined,
+        ...taskDetails(s, chat),
       }
 
       // Only a reply that ended normally ticks its steps off. One that was stopped, or
@@ -1471,8 +1516,14 @@ export const register: Register = on => {
             failStreak: 0,
             ...(kind ? { verify: { kind } } : {}),
           }
-          const inPlay = s.inPlay.slice()
-          for (const p of play) if (!inPlay.some(x => x.kind === p.kind && x.name === p.name)) inPlay.push(p)
+          // Each skill or connector once, with everyone who used it.
+          const who = e.agentId ?? 'main'
+          const inPlay = s.inPlay.map(x => {
+            if (!play.some(p => p.kind === x.kind && p.name === x.name) || (x.by ?? []).includes(who)) return x
+
+            return { ...x, by: [...(x.by ?? []), who] }
+          })
+          for (const p of play) if (!inPlay.some(x => x.kind === p.kind && x.name === p.name)) inPlay.push({ ...p, by: [who] })
 
           return { ...s, actions: [...s.actions, action].slice(-400), inPlay }
         })
@@ -1914,8 +1965,10 @@ export const register: Register = on => {
     const approx = s.startedAt !== undefined && overlaps(s.startedAt, s.endedAt ?? t) ? '~' : ''
     const isSpend = use !== undefined && /spend/i.test(use.kind)
     const usageParts = [
-      s.usage.tokens ? `Used ~${kTokens(s.usage.tokens)} tokens` : '',
-      use && !isSpend ? `${approx}${pctText(use.pct)}% of your 5-hour limit` : '',
+      // "152 tokens" exact below 1,000 ("~0k" said nothing); "under 1%" below a point
+      // (the 5-hour limit is reported in whole points, so a small task moves it by none).
+      s.usage.tokens ? `Used ${tokensPhrase(s.usage.tokens)}` : '',
+      use && !isSpend ? `${approx}${fiveHourShare(use.pct)} of your 5-hour limit` : '',
       !hasFiveHour(s.usage.limits) && costNow !== undefined ? `~${usd(costNow)}` : '',
       use && isSpend ? `${approx}${pctText(use.pct)}% of your spending limit` : '',
     ].filter(Boolean)
@@ -2453,53 +2506,115 @@ export const register: Register = on => {
         </Box>
       )
     }
+    // ---- Skills & connectors: what the task loaded or called, and who did ----
+    // One row per skill or connector (a connector by its service, once however many of its
+    // tools were called): name · kind · who, each agent in its colour. Plugins aren't
+    // listed: a plugin's skill already is. Folded by default; hidden when there are none.
+    const used = s.inPlay.filter(x => x.kind !== 'plugin')
+    const usedCount = (k: string) => used.filter(x => x.kind === k).length
+    const usedSummary = [usedCount('skill') ? plural(usedCount('skill'), 'skill') : '', usedCount('connector') ? plural(usedCount('connector'), 'connector') : ''].filter(Boolean).join(' · ')
+    const whoRow = (id: string): AgentRow | undefined => (id === 'main' ? mainRow : s.agents.find(a => a.id === id))
+    const usedBody = () => (
+      <Box flexDirection="column" rowGap={0.2}>
+        {used.map(x => (
+          <Text key={`use-${x.kind}-${x.name}`} wrap="truncate-end">
+            <Text color={C.text}>{x.name}</Text>
+            <Text color={C.sub}> · {x.kind} · </Text>
+            {(x.by ?? []).map((id, i) => {
+              const a = whoRow(id)
+
+              return (
+                <Text key={`useby-${i}`} color={a ? identity(a) : C.sub}>
+                  {i ? ', ' : ''}
+                  {a?.name ?? 'a helper'}
+                </Text>
+              )
+            })}
+          </Text>
+        ))}
+      </Box>
+    )
+
     const recentList = await read($, recent)
-    // What each task used: "5h 12%" (its share of the 5-hour limit, the limit named, no
-    // sign), "~" when another chat's task overlapped it; on a dollar-billed plan, "$4.20".
-    const recentUse = (r: Summary): string => {
-      if (r.limitPct !== undefined && r.limitKind && !/spend/i.test(r.limitKind)) {
-        const approx = recentList.some(o => o.startedAt !== r.startedAt && o.startedAt < r.endedAt && o.endedAt > r.startedAt) ? '~' : ''
-
-        return `5h ${approx}${pctText(r.limitPct)}%`
-      }
-
-      return r.isBilled && r.costUsd !== undefined ? usd(r.costUsd) : ''
-    }
-    const recentUseW = Math.max(0, ...recentList.map(r => recentUse(r).length))
+    // Each row: a small arrow (▸ ▾: rows sit a level below the sections' ⯈ ⯆), ✓ or ✗,
+    // the title, its tokens and its duration, in fixed columns so every row lines up.
+    // Opened, the details below the title (taskDetail). Which rows are open is this chat's
+    // alone and never saved: opening a task is a quick look, not a preference. The token
+    // column goes below 44 columns, so titles stay readable; the details still have it.
+    const thisChat = await $.session.id().catch(() => undefined)
+    const overlapped = (r: Summary) => recentList.some(o => o.startedAt !== r.startedAt && o.startedAt < r.endedAt && o.endedAt > r.startedAt)
+    const showTaskTokens = cols >= 44
+    const taskTokW = Math.max(0, ...recentList.map(r => (r.tokens ? agentTokensText(r.tokens).length : 0)))
+    const taskTimeW = Math.max(4, ...recentList.map(r => fmt(r.endedAt - r.startedAt).length))
+    const openTasks = new Set(p.openTasks ?? [])
     const recentBody = () => (
       <Box flexDirection="column">
         {recentList.length === 0 && <Text color={C.sub}>No finished tasks yet.</Text>}
-        {recentList.map((r, i) => (
-          <Box key={`r-${i}`} gap={2}>
-            <Box width={2} flexShrink={0}>
-              {/* ✗ only for a reply that failed (an error or a refusal). Failures left
-                  unresolved in a finished task are a gray count, not a failed task. */}
-              <Text color={r.failed ? C.red : C.sage}>{r.failed ? '✗' : '✓'}</Text>
-            </Box>
-            <Box flexGrow={1} flexShrink={1} minWidth={0}>
-              <Text color={C.text} wrap="truncate-end">
-                {r.title}
-              </Text>
-            </Box>
-            {r.unresolved ? (
-              <Box flexShrink={0}>
-                <Text color={C.sub}>{r.unresolved} unresolved</Text>
+        {recentList.map((r, i) => {
+          const isOpen = openTasks.has(r.startedAt)
+
+          return (
+            // The arrow and mark stay level with the title when the details open below it.
+            <Box key={`r-${i}`} gap={1} alignItems="flex-start">
+              <Button
+                key={`rt-${r.startedAt}`}
+                plain
+                dimColor
+                label={isOpen ? '▾' : '▸'}
+                onPress={setPrefs(x => {
+                  const open = new Set(x.openTasks ?? [])
+                  if (open.has(r.startedAt)) open.delete(r.startedAt)
+                  else open.add(r.startedAt)
+
+                  return { ...x, openTasks: [...open] }
+                })}
+              />
+              <Box width={2} flexShrink={0}>
+                {/* ✗ only for a reply that failed (an error or a refusal). Failures left
+                    unresolved show in the opened details, not as a failed task. */}
+                <Text color={r.failed ? C.red : C.sage}>{r.failed ? '✗' : '✓'}</Text>
               </Box>
-            ) : null}
-            {recentUseW > 0 ? (
-              <Box width={recentUseW} flexShrink={0} justifyContent="flex-end">
-                <Text mono color={C.sub}>
-                  {recentUse(r)}
-                </Text>
+              <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+                <Box gap={2}>
+                  <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                    <Text color={C.text} wrap="truncate-end">
+                      {r.title}
+                    </Text>
+                  </Box>
+                  {showTaskTokens && taskTokW > 0 ? (
+                    <Box width={taskTokW + 1} flexShrink={0} justifyContent="flex-end">
+                      <Text mono color={C.sub} wrap="clip">
+                        {r.tokens ? agentTokensText(r.tokens) : ''}
+                      </Text>
+                    </Box>
+                  ) : null}
+                  <Box width={taskTimeW + 1} flexShrink={0} justifyContent="flex-end">
+                    <Text mono color={C.sub} wrap="clip">
+                      {fmt(r.endedAt - r.startedAt)}
+                    </Text>
+                  </Box>
+                </Box>
+                {isOpen ? (
+                  <Box key={`rd-${r.startedAt}`} flexDirection="column" paddingBottom={0.4}>
+                    {taskDetail(r, { now: t, chat: thisChat, overlapped: overlapped(r) }).map((line, j) => (
+                      <Text key={`rdl-${r.startedAt}-${j}`} color={C.sub} wrap="truncate-end">
+                        {line.map((part, k) =>
+                          part.isBad ? (
+                            <Text key={`rdp-${k}`} color={C.red}>
+                              {part.text}
+                            </Text>
+                          ) : (
+                            part.text
+                          ),
+                        )}
+                      </Text>
+                    ))}
+                  </Box>
+                ) : null}
               </Box>
-            ) : null}
-            <Box flexShrink={0}>
-              <Text mono color={C.sub}>
-                {fmt(r.endedAt - r.startedAt)}
-              </Text>
             </Box>
-          </Box>
-        ))}
+          )
+        })}
       </Box>
     )
 
@@ -2752,6 +2867,7 @@ export const register: Register = on => {
             // what changed is then the thing to check.
             openFailures.length ? fold('unresolved', 'Unresolved', String(openFailures.length), true, unresolvedBody, C.red) : '',
             changed.length + readOnly.length ? fold('files', 'Files', `${changed.length} changed · ${readOnly.length} read`, isDone, filesBody) : '',
+            used.length ? fold('skills', 'Skills & connectors', usedSummary, false, usedBody) : '',
             s.actions.length ? fold('actions', 'All actions', String(s.actions.length), false, actionsBody) : '',
             isDone ? fold('recent', 'Recent tasks', String(recentList.length), false, recentBody) : '',
           ]
