@@ -789,3 +789,66 @@ test('desktop bars are thin coloured Boxes (fill + track), so their colours show
   expect(strips.some(b => b.props.backgroundColor === '#FFBE58' && b.props.width === '96%')).toBe(true)
   await ui.unmount()
 })
+
+test('in a Git repository, files changed by any means count, but not ones already changed before the task', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  // A repository at /repo: notes.md was already edited before the task; during it a
+  // script changes build.ts and creates new.ts. Nothing goes through the edit tools.
+  let phase: 'before' | 'after' = 'before'
+  on('process.run', (_: unknown, e: { readonly argv: readonly string[]; readonly init?: { readonly stdin?: string } }) => {
+    const [, sub] = e.argv
+    if (sub === 'rev-parse') return { value: { exitCode: 0, stdout: '/repo\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    if (e.argv.includes('status')) {
+      const out = phase === 'before' ? ' M notes.md\0' : ' M notes.md\0 M build.ts\0?? new.ts\0'
+      return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    // hash-object: the same hash for notes.md both times (untouched during the task).
+    const paths = (e.init?.stdin ?? '').split('\n').filter(Boolean)
+    return { value: { exitCode: 0, stdout: paths.map(p => `hash-${p}`).join('\n') + '\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Run the codegen', turnId: 't1' })
+  phase = 'after'
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  expect(await textOf(band)).toContain('2 files changed')
+  await band.unmount()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await ui.press({ key: 'sec-files' } as never)
+  const all = await textOf(ui)
+  expect(all).toContain('build.ts')
+  expect(all).toContain('new.ts')
+  expect(all).not.toContain('notes.md')
+  expect(all).not.toContain('+0') // no line counts for files found by Git
+  await ui.unmount()
+})
+
+test('/activity-demo single and done show the one-agent and finished views', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  const single = await $.command.run({ command: 'activity-demo', args: 'single' } as never)
+  expect((single as { text?: string }).text).toContain('one agent')
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  let all = await textOf(ui)
+  expect(all.startsWith('Working')).toBe(true)
+  expect(all).not.toContain('Agent | Status') // no column headings with Main alone
+  expect(all).not.toContain('Reviewer')
+  await ui.unmount()
+
+  await $.command.run({ command: 'activity-demo', args: 'done' } as never) // switches view, doesn't clear
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all.startsWith('✓ Done')).toBe(true)
+  expect(all).toContain('5 of 5 complete')
+  await ui.unmount()
+
+  const bad = await $.command.run({ command: 'activity-demo', args: 'nope' } as never)
+  expect((bad as { text?: string }).text).toContain('Unknown option')
+  const cleared = await $.command.run({ command: 'activity-demo', args: '' } as never)
+  expect((cleared as { text?: string }).text).toContain('cleared')
+})

@@ -379,6 +379,35 @@ async function noteStep($: EngineInterface, model: string, effort?: string | num
   )
 }
 
+// The demo's three views: two helpers with one waiting on you (multi), Main alone
+// at work (single), and a finished task (done).
+type DemoKind = 'multi' | 'single' | 'done'
+
+function buildDemoKind(real: Snap, t: number, kind: DemoKind): Snap {
+  const base = buildDemo(real, t)
+  if (kind === 'multi') return base
+  if (kind === 'single') {
+    // Main alone: no helpers, nothing waiting on you; its current step is at work.
+    return { ...base, agents: [], agentSteps: {}, waiting: [] }
+  }
+  // Done: every step finished, helpers finished, nothing running or waiting.
+  const end = t - 20_000
+
+  return {
+    ...base,
+    endedAt: end,
+    waiting: [],
+    steps: base.steps.map((st, i, all) => ({
+      ...st,
+      status: 'completed' as const,
+      startedAt: st.startedAt ?? (all[i - 1]?.endedAt ?? end - 60_000),
+      endedAt: st.endedAt ?? (i === all.length - 1 ? end : end - (all.length - 1 - i) * 30_000),
+    })),
+    agents: base.agents.map(a => ({ ...a, status: 'done' as const, endedAt: a.endedAt ?? end - 40_000 })),
+    actions: base.actions.map(a => (a.status === 'running' ? { ...a, status: 'ok' as const, endedAt: end - 25_000 } : a)),
+  }
+}
+
 // Sample data for /activity-demo: a task mid-way with one agent waiting on you,
 // a failure, files and steps. Usage stays real (it is the session's own).
 function buildDemo(real: Snap, t: number): Snap {
@@ -403,8 +432,9 @@ function buildDemo(real: Snap, t: number): Snap {
     title: 'Fix login redirect',
     startedAt: ago(374),
     mainModel: real.mainModel ?? 'claude-opus-5-5',
-    mainEffort: real.mainEffort ?? 'high',
-    permissionMode: real.permissionMode ?? 'auto',
+    // The session's own settings, never made up: absent ones are left out.
+    mainEffort: real.mainEffort,
+    permissionMode: real.permissionMode,
     usage: { ...real.usage, tokens: 12_400, cachedTokens: 311_000, mainTokens: 9_800, requests: 7 },
     steps: [
       { title: 'Find where the redirect is set', status: 'completed', startedAt: ago(374), endedAt: ago(283) },
@@ -501,6 +531,74 @@ async function openPane($: EngineInterface) {
 }
 
 
+
+// ---------- Git: what actually changed ----------
+// The edit tools are not the only way files change (scripts, formatters, generators,
+// a branch switch), so in a Git repository the task's changed files come from Git:
+// each changed file's content hash at the task's start, compared with now. Outside a
+// repository (or without git) this gives null, and the count stays the edit tools'.
+
+type GitState = { root: string; files: Record<string, string> }
+let gitAtStart: GitState | null = null
+let lastGitCheck = 0
+
+async function gitState($: EngineInterface): Promise<GitState | null> {
+  try {
+    const top = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { timeoutMs: 10_000 })
+    if (top.exitCode !== 0) return null
+    const root = top.stdout.trim()
+    const st = await $.process.run(['git', '-c', 'core.quotepath=off', 'status', '--porcelain=v1', '-z', '--untracked-files=all'], {
+      cwd: root,
+      timeoutMs: 20_000,
+    })
+    if (st.exitCode !== 0) return null
+    // Entries: "XY path", NUL-separated; a rename or copy is followed by its old path.
+    const entries = st.stdout.split('\0').filter(Boolean)
+    const files: Record<string, string> = {}
+    const present: string[] = []
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i] as string
+      const code = entry.slice(0, 2)
+      const path = entry.slice(3)
+      if (code[0] === 'R' || code[0] === 'C') i++
+      if (code.includes('D')) files[path] = 'deleted'
+      else present.push(path)
+    }
+    if (present.length) {
+      const h = await $.process.run(['git', 'hash-object', '--stdin-paths'], { cwd: root, stdin: `${present.join('\n')}\n`, timeoutMs: 20_000 })
+      const hashes = h.stdout.split('\n')
+      present.forEach((p, k) => {
+        files[p] = hashes[k] ?? '?'
+      })
+    }
+
+    return { root, files }
+  } catch {
+    return null
+  }
+}
+
+// Marks every file Git shows changed since the task started (counts unknown: 0/0).
+async function noteGitChanges($: EngineInterface) {
+  const start = gitAtStart
+  if (!start) return
+  const now = await gitState($)
+  if (!now || now.root !== start.root) return
+  const paths = [...new Set([...Object.keys(start.files), ...Object.keys(now.files)])].filter(p => start.files[p] !== now.files[p])
+  if (!paths.length) return
+  await update($, snap, s => {
+    if (s.startedAt === undefined || s.isDemo) return s
+    let files = s.files
+    for (const p of paths) {
+      const path = relPath(`${now.root}/${p}`, cwd)
+      const at = files.findIndex(f => f.path === path)
+      if (at < 0) files = [...files, { path, isChanged: true, added: 0, removed: 0 }]
+      else if (!files[at]?.isChanged) files = files.map((f, i) => (i === at ? { ...f, isChanged: true } : f))
+    }
+
+    return files === s.files ? s : { ...s, files }
+  })
+}
 
 async function finishTask($: EngineInterface) {
     const t = await $.clock.now()
@@ -690,6 +788,11 @@ async function tick($: EngineInterface) {
       lastAgentPoll = t
       await pollAgents($)
     }
+    // While a task runs, ask Git every 15 s, so the count moves as work happens.
+    if (gitAtStart && t - lastGitCheck >= 15_000) {
+      lastGitCheck = t
+      await noteGitChanges($).catch(() => undefined)
+    }
     for (const a of s.actions) {
       if (a.status !== 'running' || a.isStalled || !a.key.startsWith('sh:')) continue
       const typical = durations[a.key]?.ms
@@ -718,7 +821,11 @@ export const register: Register = on => {
     cwd = e.cwd ?? ''
     try {
       await $.command.register({ name: 'activity', description: 'Open the activity panel' })
-      await $.command.register({ name: 'activity-demo', description: 'Show the activity panel with sample data (run again to clear)' })
+      await $.command.register({
+        name: 'activity-demo',
+        description: 'Show the activity panel with sample data: several agents, or single / done (run again to clear)',
+        argumentHint: '[single | done]',
+      })
       const stored = (await $.store.get('durations')) as Durations | undefined
       if (stored && typeof stored === 'object') durations = stored
       const storedPrefs = (await $.store.get('prefs')) as Prefs | undefined
@@ -746,21 +853,29 @@ export const register: Register = on => {
     return out
   })
 
-  on('command.run', { command: 'activity-demo' }, async $ => {
+  on('command.run', { command: 'activity-demo' }, async ($, e) => {
     const s = await read($, snap)
-    if (s.isDemo) {
-      await update($, snap, () => EMPTY)
+    const arg = (e.args ?? '').trim().toLowerCase()
+    // No option while the demo shows: clear it. An option always shows that view.
+    if (!arg && s.isDemo) {
+      // Clear the sample task, but keep the session's own facts (model, effort,
+      // mode, usage): they are real, and the next view shows them again.
+      await update($, snap, x => ({ ...EMPTY, mainModel: x.mainModel, mainEffort: x.mainEffort, permissionMode: x.permissionMode, usage: { ...EMPTY.usage, contextPct: x.usage.contextPct, contextTokens: x.usage.contextTokens, contextWindow: x.usage.contextWindow, limits: x.usage.limits, costUsd: x.usage.costUsd } }))
 
       return { text: 'Activity panel demo cleared.' }
     }
+    const kind: DemoKind | undefined = !arg || arg === 'multi' ? 'multi' : arg === 'single' ? 'single' : arg === 'done' ? 'done' : undefined
+    if (!kind) return { text: `Unknown option "${arg}". Use /activity-demo, /activity-demo single or /activity-demo done.` }
     const t = await $.clock.now()
-    await update($, snap, x => buildDemo(x, t))
+    await update($, snap, x => buildDemoKind(x, t, kind))
     await update($, nowAtom, () => t)
     // Like a new task, the demo starts from the default open and closed sections.
     await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [], chosen: {} }))
     await openPane($)
 
-    return { text: 'Activity panel is showing sample data. Run /activity-demo again, or start a task, to clear it.' }
+    const view = kind === 'single' ? 'one agent' : kind === 'done' ? 'a finished task' : 'several agents'
+
+    return { text: `Activity panel is showing sample data (${view}). Run /activity-demo again, or start a task, to clear it.` }
   })
 
   on('command.run', { command: 'activity' }, async $ => {
@@ -817,6 +932,9 @@ export const register: Register = on => {
           },
         }))
         await update($, nowAtom, () => t)
+        // What Git shows changed before the task: only changes after this count as its own.
+        gitAtStart = await gitState($)
+        lastGitCheck = t
         // Open/closed choices are per task: a new task starts from the defaults.
         await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [], chosen: {} }))
       }
@@ -907,6 +1025,7 @@ export const register: Register = on => {
       if (e.agentId === undefined) {
         await refreshUsage($)
         await pollAgents($).catch(() => undefined)
+        await noteGitChanges($).catch(() => undefined)
         await finishTask($)
       }
     } catch {
@@ -1494,9 +1613,9 @@ export const register: Register = on => {
           </Box>
         )}
         {s.planNote && <Text color={C.sub}>{s.planNote}</Text>}
-        {/* A small gap between rows: the desktop draws `xs` at its own scale, under a
-            row; the terminal draws it as none. */}
-        <Box flexDirection="column" rowGap="xs">
+        {/* A small gap between rows, a fraction of a row (about 4 px on the desktop).
+            The `xs` step came out about 10 px there: too loose. */}
+        <Box flexDirection="column" rowGap={0.2}>
         {showAgentCol && (
           <Box gap={2} justifyContent="space-between" paddingX={1} marginX={-1}>
             <Box width={descW} flexShrink={0}>
@@ -1698,14 +1817,16 @@ export const register: Register = on => {
                     {shortPath(f.path)}
                   </Text>
                 </Box>
+                {/* Line counts only where known: a file Git found changed by other
+                    means (a script, a formatter) has none. */}
                 <Box width={countW} flexShrink={0} justifyContent="flex-end">
                   <Text mono color={C.sage}>
-                    +{f.added}
+                    {f.added || f.removed ? `+${f.added}` : ''}
                   </Text>
                 </Box>
                 <Box width={countW} flexShrink={0} justifyContent="flex-end">
                   <Text mono color={C.red}>
-                    −{f.removed}
+                    {f.added || f.removed ? `−${f.removed}` : ''}
                   </Text>
                 </Box>
               </Box>

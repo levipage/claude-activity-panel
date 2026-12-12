@@ -120,3 +120,10 @@ Open and closed choices are stored as the person's own choice (open or closed), 
 
 - Box spacing also takes steps (xs, sm, md, lg, xl), which the desktop draws at its own finer scale; the terminal draws xs/sm down as 0. So sub-row spacing is possible on the desktop. Task plan rows use rowGap xs.
 - Status column width: "Working" + 2, or the longest "Done · N issue" + 2 while one shows.
+
+## Changed files
+
+- In a Git repository, a task's changed files come from Git: each changed file's content hash at the task's start vs. at its end (and every 15 s while it runs). Any file changed by any means counts; files already changed before the task count only if they change again. Files found only by Git show no line counts.
+- Outside a repository: files changed by the edit tools (Edit, Write, MultiEdit, NotebookEdit), with line counts.
+- Task plan rows: rowGap 0.2 of a row (xs came out about 10 px, too loose).
+- Options: /activity-demo (several agents, one waiting on you), /activity-demo single (Main alone, at work), /activity-demo done (a finished task). With no option while the demo shows, it clears; an option always shows that view.
