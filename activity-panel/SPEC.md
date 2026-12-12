@@ -25,7 +25,7 @@ Source of truth: the Working / Done / Idle reference renderings and implementati
 | Unresolved | Red; hidden when none. Failure, first error line, step, time ago, Show / Dismiss. |
 | Files | Changed files (middle-trimmed paths, +green −red), then the files only read. |
 | All actions | Subdued monospace; type mark, label, duration, result (✓ / ✗ / "fixed" in gray). |
-| Recent tasks | ✓ / ✗, title, duration. |
+| Recent tasks | ✓, or ✗ for a reply that failed (an error or a refusal); title; a gray "2 unresolved" when failures were left over; duration. The open/folded choice is remembered (shared by every chat). |
 | Footer | Divider (1 px, #404040); settings (model · effort · mode, #929292); three equal metric columns (Context, 5-hour, Weekly), 4 cells apart (3, then 2, when narrow). "Balanced Blue", two rows per metric: label (#D0D0D0, regular) left, and right the percentage (#CCCCCC, regular, body size, never wraps) with a miniature meter one cell after it; then details (footnote size, #979797): for a limit, "Resets in 2h 6m" (rounded up, never "0m"); once its reset time has passed, the window reads as reset, 0% with an empty meter and "Reset at 3:00 PM" ("Reset Mon 3:00 PM" on an earlier day), until the next response reports the new window (limits come only with responses). The panel redraws once a minute outside a task, and at once when a reset passes. Miniature meter: SVG, 32 × 12 px, rounded track (#424242, radius 4) with a 2 px inset fill up to 28 × 8 (radius 2, #6A94C1), at least 2 px above 0%; never stretched; left out when a column is under 16 cells. Terminal (no SVG): a 4-cell text meter. Under 90% neutral · 90–94% muted amber percentage · 95–99% amber percentage and fill · 100% red. Each metric on its own. |
 
 ## Status bar (above the message box)
@@ -166,7 +166,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - The baseline is tied to its task (its start time) and taken in the background, so the turn's first request doesn't wait on git; checks of that task wait for it. A compaction or a newer task never compares against an older task's baseline. At a reply's end, git is checked after the reply (it no longer holds it), and the finished task and its Recent entry take the count.
 - `git status` runs with `--no-optional-locks`, so it never takes the index lock beside Claude's own git commands.
 
-- In a Git repository, a task's changed files come from Git: each changed file's content hash at the task's start vs. at its end (and every 15 s while it runs). Any file changed by any means counts; files already changed before the task count only if they change again. Files found only by Git show no line counts.
+- In a Git repository, a task's changed files come from Git: each changed file's content hash at the task's start vs. at its end (and every 15 s while it runs). Any file changed by any means counts; files already changed before the task count only if they change again. Files found only by Git show no line counts. A file changed before the task and clean at its end was committed (or restored): it counts only if its content differs from the start's, so a commit alone changes nothing.
 - Outside a repository: files changed by the edit tools (Edit, Write, MultiEdit, NotebookEdit), with line counts.
 - Task plan rows: rowGap 0.2 of a row (xs came out about 10 px, too loose).
 - Options: /activity-demo (several agents, one waiting on you), /activity-demo single (Main alone, at work), /activity-demo done (a finished task). With no option while the demo shows, it clears; an option always shows that view.
@@ -206,6 +206,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 - What a command checks is read from the command whenever the panel draws, so every recorded run counts; counts still come only from its output.
 - A failed check outranks a running one in the summary ("Lint failed" while tests run).
+- "Changes after tests" (amber) waits until every helper has stopped too; while one is still at work it stays "Changed since tests" (gray).
 - A row names the part of a chained command that ran the check: "grep … ; npm test" shows "Tests · npm test", not the grep.
 
 ## Agents (approvals)

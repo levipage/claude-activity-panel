@@ -935,6 +935,37 @@ test('in a Git repository, files changed by any means count, but not ones alread
   await ui.unmount()
 })
 
+test('committing files that were already changed does not count them as changed', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  // a.ts and b.ts were changed before the task. During it b.ts is edited by a script,
+  // then both are committed: Git shows nothing at the end.
+  let phase: 'before' | 'after' = 'before'
+  const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+  on('process.run', (_: unknown, e: { readonly argv: readonly string[]; readonly init?: { readonly stdin?: string } }) => {
+    const [, sub] = e.argv
+    if (sub === 'rev-parse') return ok('/repo\n')
+    if (e.argv.includes('status')) return ok(phase === 'before' ? ' M a.ts\0 M b.ts\0' : '')
+    const one = e.argv.at(-1) as string
+    if (e.argv.includes('--')) return ok(one === 'b.ts' && phase === 'after' ? 'hash-b2\n' : `hash-${one}\n`)
+    const paths = (e.init?.stdin ?? '').split('\n').filter(Boolean)
+    return ok(paths.map(p => `hash-${p}`).join('\n') + '\n')
+  })
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Commit', turnId: 't1' })
+  await settle()
+  phase = 'after'
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await settle()
+
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('b.ts')
+  expect(all).not.toContain('a.ts')
+  await ui.unmount()
+})
+
 test('/activity-demo single and done show the one-agent and finished views', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
@@ -1895,6 +1926,50 @@ const verifySummary = async (ui: any): Promise<string> => {
 
   return m?.[1]?.trim() ?? '(hidden)'
 }
+
+test('Recent tasks: a finished task with a failure left over shows ✓ and a gray count, not ✗', async ($, on) => {
+  verifyEngine(on, { 'python x.py': { text: 'Python was not found', isError: true } })
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Look into it', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'python x.py', tool_use_id: 'b1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await ui.press({ key: 'sec-recent' } as never)
+  const all = await textOf(ui)
+  expect(all).toMatch(/✓ \| Look into it \| 1 unresolved/)
+  expect(all).not.toMatch(/✗ \| Look into it/)
+  await ui.unmount()
+})
+
+test('verification stays gray after the reply while a helper is still at work', async ($, on) => {
+  let agents: unknown[] = []
+  engine(on, () => agents)
+  on('tool.call', (_: unknown, x: unknown) =>
+    ((x as { command?: string }).command === 'npm test' ? { result: {}, text: 'Tests  3 passed (3)' } : { result: {} }) as never)
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'ag1' }))
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix', turnId: 't1' })
+  agents = [EXPLORE]
+  await $.tool.call({ tool: 'Agent', description: 'Look around', subagent_type: 'Explore', prompt: 'x', tool_use_id: 's1' } as never)
+  await $.agent.spawn({ tool_use_id: 's1', prompt: 'x', description: 'Look around', subagentType: 'Explore', provider: { kind: 'engine' }, parentModel: 'claude-opus-5-5', background: true, fork: false } as never)
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  await edit($, '/repo/src/a.ts', 'e1')
+  await $.tool.call({ tool: 'Bash', command: 'npm test', tool_use_id: 'v1' })
+  await edit($, '/repo/src/a.ts', 'e2')
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await settle()
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await verifySummary(ui)).toBe('Changed since tests')
+  await ui.unmount()
+
+  agents = [{ ...EXPLORE, status: 'completed', taskStatus: 'completed' }]
+  await $.turn.start({ text: 'x', turnId: 'a2', agentId: 'ag1' })
+  await settle()
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await verifySummary(ui)).toBe('Changes after tests')
+  await ui.unmount()
+})
 
 test('verification: counts only as the output states them; a failure opens the section', async ($, on) => {
   verifyEngine(on, {

@@ -933,7 +933,21 @@ async function noteGitChanges($: EngineInterface, startedAt: number | undefined)
   if (!start) return
   const now = await gitState($)
   if (!now || now.root !== start.root) return
-  const paths = [...new Set([...Object.keys(start.files), ...Object.keys(now.files)])].filter(p => start.files[p] !== now.files[p])
+  let paths = [...new Set([...Object.keys(start.files), ...Object.keys(now.files)])].filter(p => start.files[p] !== now.files[p])
+  // A file that was changed at the start and is clean now was committed (or restored),
+  // not necessarily edited: it changed only if its content differs from the start's.
+  const gone = paths.filter(p => now.files[p] === undefined && start.files[p] !== undefined)
+  if (gone.length) {
+    const same = new Set<string>()
+    for (const p of gone.slice(0, 300)) {
+      const was = start.files[p]
+      const h = await $.process.run(['git', 'hash-object', '--', p], { cwd: now.root, timeoutMs: 10_000 }).catch(() => undefined)
+      if (!h) continue
+      // A deletion committed: still gone. Otherwise, the same content as at the start.
+      if (was === 'deleted' ? h.exitCode !== 0 : h.exitCode === 0 && h.stdout.trim() === was) same.add(p)
+    }
+    paths = paths.filter(p => !same.has(p))
+  }
   if (!paths.length) return
   await update($, snap, s => {
     if (s.startedAt !== startedAt || s.isDemo) return s
@@ -2761,13 +2775,20 @@ export const register: Register = on => {
         {recentList.map((r, i) => (
           <Box key={`r-${i}`} gap={2}>
             <Box width={2} flexShrink={0}>
-              <Text color={r.unresolved || r.failed ? C.red : C.sage}>{r.unresolved || r.failed ? '✗' : '✓'}</Text>
+              {/* ✗ only for a reply that failed (an error or a refusal). Failures left
+                  unresolved in a finished task are a gray count, not a failed task. */}
+              <Text color={r.failed ? C.red : C.sage}>{r.failed ? '✗' : '✓'}</Text>
             </Box>
             <Box flexGrow={1} flexShrink={1} minWidth={0}>
               <Text color={C.text} wrap="truncate-end">
                 {r.title}
               </Text>
             </Box>
+            {r.unresolved ? (
+              <Box flexShrink={0}>
+                <Text color={C.sub}>{r.unresolved} unresolved</Text>
+              </Box>
+            ) : null}
             <Box flexShrink={0}>
               <Text mono color={C.sub}>
                 {fmt(r.endedAt - r.startedAt)}
@@ -2933,7 +2954,8 @@ export const register: Register = on => {
           : runningRun
             ? { text: `${VERIFY_LABEL[runningRun.verify?.kind ?? 'tests']} running`, color: C.sub, isAlert: false }
             : passRun && staleEdits.length
-              ? isDone
+              ? // Amber only once all work has stopped: a helper still at work may yet rerun them.
+                isDone && !s.agents.some(a => a.status === 'working')
                 ? { text: `Changes after ${VERIFY_NOUN[passRun.verify?.kind ?? 'tests']}`, color: C.amber, isAlert: true }
                 : { text: `Changed since ${VERIFY_NOUN[passRun.verify?.kind ?? 'tests']}`, color: C.sub, isAlert: false }
               : passRun
