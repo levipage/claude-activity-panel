@@ -2265,10 +2265,11 @@ export const register: Register = on => {
 
       return ids.map(id => all.find(r => r.id === id) ?? { id, name: 'an agent', status: 'done', startedAt: 0, tokens: 0, color: 0 })
     }
-    // A file's folder in pale blue and its name in the text colour, so the names stand out
-    // down the list. Not gray: the section's labels and "Show N more" are gray already, and
-    // gray folders made one gray block. (Chosen over slate, sand, teal and lavender.)
-    const FOLDER = '#B9C4CF'
+    // A file's folder in gray and its name in the text colour, so the names stand out down
+    // the list. The list headings (Changed, Read only) are lavender so they don't blend
+    // into the gray folders below them.
+    const FOLDER = C.sub
+    const LIST_HEAD = '#B8B2D0'
     const pathText = (path: string, key: string) => {
       const p = shortPath(path)
       const cut = p.lastIndexOf('/') + 1
@@ -2285,7 +2286,7 @@ export const register: Register = on => {
       <Box flexDirection="column" gap={1}>
         {changed.length > 0 && (
           <Box flexDirection="column">
-            <Text color={C.sub}>Changed</Text>
+            <Text color={LIST_HEAD}>Changed</Text>
             {firstOf('changed', changed, 10).map(f => {
               const editors = editorsOf(f.path)
 
@@ -2332,7 +2333,7 @@ export const register: Register = on => {
         )}
         {readOnly.length > 0 && (
           <Box flexDirection="column">
-            <Text color={C.sub}>Read only</Text>
+            <Text color={LIST_HEAD}>Read only</Text>
             {firstOf('read', readOnly, 5).map(f => pathText(f.path, `r-${f.path}`))}
             {moreButton('read', readOnly.length, 5)}
           </Box>
