@@ -820,7 +820,11 @@ export const register: Register = on => {
     const out = await next(e)
     cwd = e.cwd ?? ''
     try {
-      await $.command.register({ name: 'activity', description: 'Open the activity panel' })
+      await $.command.register({
+        name: 'activity',
+        description: 'Open the activity panel; "reset" puts every section back to its default open or folded state',
+        argumentHint: '[reset]',
+      })
       await $.command.register({
         name: 'activity-demo',
         description: 'Show the activity panel with sample data: several agents, or single / done (run again to clear)',
@@ -880,7 +884,17 @@ export const register: Register = on => {
     return { text: `Activity panel is showing sample data (${view}). Run /activity-demo again, or start a task, to clear it.` }
   })
 
-  on('command.run', { command: 'activity' }, async $ => {
+  on('command.run', { command: 'activity' }, async ($, e) => {
+    const arg = (e.args ?? '').trim().toLowerCase()
+    if (arg === 'reset') {
+      // Forget the person's open/folded choices: every section follows its default again.
+      await update($, prefs, (p): Prefs => ({ ...p, chosen: {} }))
+      await $.store.set('prefs', await read($, prefs)).catch(() => undefined)
+      await openPane($)
+
+      return { text: 'Activity panel sections are back to their defaults.' }
+    }
+    if (arg) return { text: `Unknown option "${arg}". Use /activity, or /activity reset.` }
     await openPane($)
 
     return { text: 'Activity panel opened.' }
@@ -2018,8 +2032,11 @@ export const register: Register = on => {
             // Main alone: folded (the plan already says what it's doing). A helper joins, or an
             // agent ran out of output room: open.
             all.length ? fold('agents', 'Agents', agentsSummary, isRunning && (s.agents.length > 0 || cut.size > 0), agentsBody) : '',
-            openFailures.length ? fold('unresolved', 'Unresolved', String(openFailures.length), false, unresolvedBody, C.red) : '',
-            s.files.length ? fold('files', 'Files', `${changed.length} changed · ${readOnly.length} read`, false, filesBody) : '',
+            // Unresolved opens by default: it shows only when something failed, and
+            // folded it would hide what failed. Files opens once the task is done:
+            // what changed is then the thing to check.
+            openFailures.length ? fold('unresolved', 'Unresolved', String(openFailures.length), true, unresolvedBody, C.red) : '',
+            s.files.length ? fold('files', 'Files', `${changed.length} changed · ${readOnly.length} read`, isDone, filesBody) : '',
             s.actions.length ? fold('actions', 'All actions', String(s.actions.length), false, actionsBody) : '',
             isDone ? fold('recent', 'Recent tasks', String(recentList.length), false, recentBody) : '',
           ]

@@ -285,9 +285,9 @@ test('done: sage Done with elapsed, title, outcome line, everything folded, Rece
   expect(await arrow(ui, 'plan')).toBe('▸')
   expect(all).toContain('Agents | 1 done')
   expect(await arrow(ui, 'agents')).toBe('▸')
-  expect(await arrow(ui, 'files')).toBe('▸')
+  expect(await arrow(ui, 'files')).toBe('▾') // done: what changed is open
+  expect(all).toContain('a.ts')
   expect(await arrow(ui, 'recent')).toBe('▸')
-  expect(all).not.toContain('a.ts') // folded
   expect(all).not.toContain('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ | Task') // no progress bar
   await ui.unmount()
 })
@@ -368,7 +368,7 @@ test('an unresolved failure is listed with its error, and can be dismissed', asy
   await $.tool.call({ tool: 'Bash', command: 'npm run build', tool_use_id: 'x1' })
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await ui.press({ key: 'sec-unresolved' } as never)
+  expect(await arrow(ui, 'unresolved')).toBe('▾') // open by default: it shows what failed
   expect(await textOf(ui)).toContain('Cannot find module')
   await ui.press({ key: 'dismiss-x1' } as never)
   expect(await textOf(ui)).not.toContain('Unresolved')
@@ -415,8 +415,7 @@ test('passwords, keys and tokens are masked', async ($, on) => {
     tool_use_id: 'k1',
   })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await ui.press({ key: 'sec-unresolved' } as never)
-  await ui.press({ key: 'sec-actions' } as never)
+  await ui.press({ key: 'sec-actions' } as never) // Unresolved is already open
   const all = await textOf(ui)
   for (const secret of ['hunter2', 'abcdefghijklmnop', 'pa55', 's3cret', 'ABCDEFGHIJKLMNOPQRST', 'abc123secret']) expect(all).not.toContain(secret)
   expect(all).toContain('•••')
@@ -817,8 +816,7 @@ test('in a Git repository, files changed by any means count, but not ones alread
   expect(await textOf(band)).toContain('2 files changed')
   await band.unmount()
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  await ui.press({ key: 'sec-files' } as never)
-  const all = await textOf(ui)
+  const all = await textOf(ui) // the task is done, so Files is open
   expect(all).toContain('build.ts')
   expect(all).toContain('new.ts')
   expect(all).not.toContain('notes.md')
@@ -885,4 +883,27 @@ test('open/folded choices last across tasks and demo runs; defaults only for unt
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await arrow(ui, 'files')).toBe('▾') // stays open in the next task
   await ui.unmount()
+})
+
+test('/activity reset puts every section back to its default', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'activity-demo', args: '' } as never) // Agents open by default here
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await ui.press({ key: 'sec-agents' } as never) // fold it
+  await ui.press({ key: 'sec-files' } as never) // open it
+  expect(await arrow(ui, 'agents')).toBe('▸')
+  await ui.unmount()
+
+  const out = await $.command.run({ command: 'activity', args: 'reset' } as never)
+  expect((out as { text?: string }).text).toContain('defaults')
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'agents')).toBe('▾')
+  expect(await arrow(ui, 'files')).toBe('▸')
+  await ui.unmount()
+
+  const bad = await $.command.run({ command: 'activity', args: 'nope' } as never)
+  expect((bad as { text?: string }).text).toContain('Unknown option')
 })

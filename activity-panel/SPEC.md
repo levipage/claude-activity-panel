@@ -47,15 +47,15 @@ Done steps and agents recede: text #969696, Done #95AA98, identity colours softe
 |--------------|-----------|-----------|----------|
 | Task plan    | open      | folded    | hidden   |
 | Agents       | open      | folded    | hidden   |
-| Unresolved   | if any    | if any    | hidden   |
-| Files        | folded    | folded    | hidden   |
+| Unresolved   | open, if any | open, if any | hidden |
+| Files        | folded    | open      | hidden   |
 | All actions  | folded    | folded    | hidden   |
 | Recent tasks | hidden    | folded    | open     |
 | Footer       | shown     | shown     | shown    |
 
 Agents while working: open only with helpers (or an agent cut off); folded when Main is alone.
 
-Open and closed choices are stored as the person's own choice (open or closed) and always win over defaults. They last across tasks, demo runs and sessions, until the person clicks again; defaults apply only to sections never opened or folded.
+Open and closed choices are stored as the person's own choice (open or closed) and always win over defaults. They last across tasks, demo runs and sessions, until the person clicks again; defaults apply only to sections never opened or folded. `/activity reset` forgets every choice, so all sections follow their defaults again.
 
 ## Agents and steps (no guessing)
 

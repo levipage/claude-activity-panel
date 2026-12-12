@@ -28,6 +28,7 @@ This repository is private: installing works only for people who can read it on 
 ## Use
 
 - `/activity` opens the panel; closing its tab hides it until you open it again.
+- Sections you open or fold stay that way across tasks and sessions; `/activity reset` puts them all back to their defaults.
 - `/activity-demo` shows sample data with several agents; `/activity-demo single` one agent; `/activity-demo done` a finished task. Run `/activity-demo` again to clear it.
 
 ## Develop
