@@ -306,6 +306,45 @@ const isHelperActive = (a: AgentRow): boolean => a.status === 'working' || a.sta
 const activeHelpersIn = (s: Snap, step: number): AgentRow[] =>
   s.agents.filter(a => (s.agentSteps ?? {})[a.id] === step && isHelperActive(a))
 
+// ---------- Verification: tests, builds, type checks and lint seen in commands ----------
+
+type VerifyKind = NonNullable<Action['verify']>['kind']
+
+// What a command verifies, from the command alone; undefined when it verifies nothing.
+// Tests first: `npm run test:build` is a test run.
+const verifyKind = (cmd: string): VerifyKind | undefined => {
+  const c = stripCd(cmd).toLowerCase()
+  if (/\b(pytest|jest|vitest|mocha|rspec|phpunit|unittest|ctest|playwright test|cypress run)\b|\b(go|cargo|dotnet|swift|mix|deno|bun|plugin) test\b|\b(npm|pnpm|yarn)( run)? test\b|\bnode --test\b|\bgradlew? test\b|\bmvn test\b/.test(c)) return 'tests'
+  if (/\b(tsc|mypy|pyright|cargo check)\b|\bplugin validate\b|\b(npm|pnpm|yarn)( run)? (typecheck|type-check|check-types)\b/.test(c)) return 'types'
+  if (/\b(eslint|ruff|flake8|pylint|clippy|stylelint|golangci-lint|rubocop)\b|\b(npm|pnpm|yarn)( run)? lint\b|\bprettier --check\b|\bdotnet format --verify/.test(c)) return 'lint'
+  if (/\b(npm|pnpm|yarn)( run)? build\b|\b(dotnet|cargo|go|swift|gradlew?|mvn|msbuild|xcodebuild|cmake --build)\b.*\bbuild\b|(^|&&|;|\|\|)\s*make\b|\bvite build\b|\bnext build\b/.test(c)) return 'build'
+
+  return undefined
+}
+
+// Passed and failed counts, only where the output states them in a form test runners
+// use ("63 passed", "Tests: 2 failed", " 63 pass / 0 fail", "Passed: 63", "# pass 63").
+// The last statement wins (a summary comes at the end). Nothing found: no counts.
+const testCounts = (out: string): { passed?: number; failed?: number } => {
+  const last = (re: RegExp): number | undefined => {
+    let n: number | undefined
+    for (const m of out.matchAll(re)) n = Number(m[1])
+
+    return n
+  }
+  const passed = last(/(\d+)\s+(?:tests?\s+)?(?:passed|passing|pass)\b/gi) ?? last(/\bPassed:\s*(\d+)/g) ?? last(/^# pass (\d+)/gm)
+  const failed = last(/(\d+)\s+(?:tests?\s+)?(?:failed|failing|fail)\b/gi) ?? last(/\bFailed:\s*(\d+)/g) ?? last(/^# fail (\d+)/gm)
+
+  return { ...(passed !== undefined ? { passed } : {}), ...(failed !== undefined ? { failed } : {}) }
+}
+
+// A file in the system's temp folder (a scratch script), not the task's work.
+const isTempPath = (path: string): boolean =>
+  /(^|\/)(AppData\/Local\/Temp|tmp)\//i.test(path.replace(/\\/g, '/')) || /^\/(private\/)?var\/folders\//.test(path.replace(/\\/g, '/'))
+
+// Files whose changes call for verification: code, not docs or pictures.
+const isCodePath = (path: string): boolean => !/\.(md|mdx|markdown|txt|rst|adoc|png|jpe?g|gif|svg|webp|ico|pdf)$/i.test(path)
+
 const describeCall = (
   tool: string,
   input: Record<string, unknown>,
@@ -360,6 +399,40 @@ const describeCall = (
   }
 
   return { icon: '•', label: tool, key: tool }
+}
+
+// An action still running, in the present: "Reading RemoteMessage.cs", "Running npm
+// test", 'Searching for "SendText"'. Built from its recorded (masked) label.
+const liveText = (a: Action): string => {
+  const rest = (word: string) => (a.label.startsWith(`${word} `) ? a.label.slice(word.length + 1) : a.label)
+  switch (a.tool) {
+    case 'Read':
+      return `Reading ${rest('Read')}`
+    case 'Edit':
+    case 'MultiEdit':
+    case 'NotebookEdit':
+      return `Editing ${rest('Edit')}`
+    case 'Write':
+      return `Writing ${rest('Write')}`
+    case 'Grep':
+      return `Searching for ${rest('Search')}`
+    case 'Glob':
+      return `Finding ${rest('Find')}`
+    case 'WebSearch':
+      return `Searching the web for ${rest('Web search')}`
+    case 'WebFetch':
+      return `Fetching ${rest('Fetch')}`
+    case 'Skill':
+      return `Loading skill ${rest('Loaded skill')}`
+    case 'Agent':
+    case 'Task':
+      return `Starting agent: ${a.label.replace(/^Started agent: /, '')}`
+    case 'Bash':
+    case 'PowerShell':
+      return `Running ${a.label}`
+  }
+
+  return a.tool.startsWith('mcp__') ? `Using ${a.label}` : a.label
 }
 
 // One-cell symbols only, so every row's label starts in the same column.
@@ -629,6 +702,9 @@ function buildDemo(real: Snap, t: number): Snap {
       act('6', 2, '✎', 'Edit src/routes/login.tsx', 'edit:login', 110, 1, 'ok'),
       act('7', 2, '›', 'npm run build', 'sh:npm run build', 100, 8, 'ok'),
       act('8', 2, '›', 'npm test -- auth', 'sh:npm test -- auth', 42, undefined, 'running'),
+      // The helpers' own actions, as a real session records them (their live line).
+      act('9', 0, '⌕', 'Search "redirectTo("', 'grep:redirectTo(', 290, 2, 'ok', { agentId: 'demo-explore' }),
+      act('10', 2, '›', 'git diff main', 'sh:git diff main', 38, undefined, 'running', { agentId: 'demo-reviewer' }),
     ],
     files: [
       { path: 'src/auth/session.ts', isChanged: true, added: 6, removed: 2 },
@@ -1730,8 +1806,14 @@ export const register: Register = on => {
           const c = connectorName(tool.split('__')[1] ?? '')
           if (c) play.push({ kind: 'connector', name: c })
         }
+        const kind = tool === 'Bash' || tool === 'PowerShell' ? verifyKind(str(input.command)) : undefined
         const started = update($, snap, s => {
-          if (s.startedAt === undefined || s.endedAt !== undefined || s.isDemo) return s
+          if (s.startedAt === undefined || s.isDemo) return s
+          // After Main's reply ends, helpers still at work keep being recorded (their live
+          // action, failures); Main's own later turns (automated messages) are not a task.
+          if (s.endedAt !== undefined && e.agentId === undefined) return s
+          // A helper works in the step Main started it in; Main in its current step.
+          const helperStep = e.agentId !== undefined ? (s.agentSteps ?? {})[e.agentId] : undefined
           const action: Action = {
             id,
             agentId: e.agentId,
@@ -1741,8 +1823,9 @@ export const register: Register = on => {
             key: redact(d.key),
             startedAt: t,
             status: 'running',
-            step: currentStep(s.steps, s.heldSteps),
+            step: helperStep ?? currentStep(s.steps, s.heldSteps),
             failStreak: 0,
+            ...(kind ? { verify: { kind } } : {}),
           }
           const inPlay = s.inPlay.slice()
           for (const p of play) if (!inPlay.some(x => x.kind === p.kind && x.name === p.name)) inPlay.push(p)
@@ -1782,14 +1865,22 @@ export const register: Register = on => {
           const last = prior.at(-1)
           streak = isError ? (last?.status === 'error' ? last.failStreak + 1 : 1) : 0
           const actions = s.actions.map(x => {
-            if (x.id === id) return { ...x, endedAt: t, status: isDenied ? 'denied' : isError ? 'error' : 'ok', failStreak: streak, errorText } as Action
+            if (x.id === id) {
+              // A verification run's counts, only where its output states them.
+              const verify = x.verify ? { ...x.verify, ...testCounts(said) } : undefined
+
+              return { ...x, endedAt: t, status: isDenied ? 'denied' : isError ? 'error' : 'ok', failStreak: streak, errorText, ...(verify ? { verify } : {}) } as Action
+            }
             if (!isError && x.key === a.key && x.status === 'error') return { ...x, status: 'fixed' } as Action
 
             return x
           })
           let files = s.files
-          const path = relPath(str(input.file_path) || str(input.notebook_path), cwd)
-          if (path && !isError) {
+          const rawPath = str(input.file_path) || str(input.notebook_path)
+          const path = relPath(rawPath, cwd)
+          // Temporary files (scratch scripts in the system's temp folder) aren't the
+          // task's work; other files outside the project are, and keep their full path.
+          if (path && !isError && !isTempPath(rawPath)) {
             const add = tool === 'Write' ? lines(input.content) : tool === 'Edit' ? lines(input.new_string) : 0
             const rem = tool === 'Edit' ? lines(input.old_string) : 0
             const isChange = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool)
@@ -1943,7 +2034,8 @@ export const register: Register = on => {
     }
     // `choice` names the saved choice when one section keeps separate ones per situation
     // (Agents); otherwise it is the section's id.
-    const fold = (id: string, label: string, summary: string, dflt: boolean, body: () => unknown, color?: string, isTight = false, choice = id) => {
+    // `summaryColor` colours only the summary on the right (the heading stays as it is).
+    const fold = (id: string, label: string, summary: string, dflt: boolean, body: () => unknown, color?: string, isTight = false, choice = id, summaryColor?: string) => {
       const open = isOpen(choice, dflt)
 
       return (
@@ -1956,7 +2048,7 @@ export const register: Register = on => {
               </Text>
             </Box>
             <Box flexShrink={1}>
-              <Text color={color ?? C.sub} bold={!!color} wrap="truncate-end">
+              <Text color={color ?? summaryColor ?? C.sub} bold={!!color} wrap="truncate-end">
                 {summary}
               </Text>
             </Box>
@@ -2293,13 +2385,24 @@ export const register: Register = on => {
             : a.status === 'failed'
               ? { text: 'Failed', color: C.red }
               : { text: 'Done', color: DONE.status }
+    // The second line: what the agent is doing now, as its recorded actions show it.
+    // An action still running reads in the present ("Reading RemoteMessage.cs"); with
+    // none running, the last one ("Last action · Read …"). Never a guess: with no
+    // action recorded, a helper reads "No actions yet" (or nothing once it ended), and
+    // Main its current step, as before. No step numbers: name and colour tie it to the plan.
     const workOf = (a: AgentRow): string => {
-      const step = stepOf(a)
-      const what = a.id === 'main' ? (step !== undefined ? s.steps[step]?.title : undefined) ?? s.title ?? '' : a.task ?? ''
+      const mine = s.actions.filter(x => (a.id === 'main' ? x.agentId === undefined : x.agentId === a.id))
+      const running = mine.filter(x => x.status === 'running').at(-1)
+      if (running) return liveText(running)
+      if (a.id === 'main') {
+        const step = stepOf(a)
 
-      // No step number: the plan no longer shows numbers; the agent's name and colour
-      // tie it to its row in the plan.
-      return what
+        return (step !== undefined ? s.steps[step]?.title : undefined) ?? s.title ?? ''
+      }
+      const last = mine.at(-1)
+      if (last) return `Last action · ${last.label}`
+
+      return a.status === 'working' || a.status === 'waiting' ? 'No actions yet' : ''
     }
     // Agents' timing columns: the plan's status width, and a duration area wide enough
     // for the longest one shown (an hour and more included), so all line up.
@@ -2321,6 +2424,9 @@ export const register: Register = on => {
                 <Text size="heading" weight="semibold" bold color={ended ? identityDone(a) : identity(a)}>
                   {a.name}
                 </Text>
+                {/* The project's own name stays; the job Claude gave this one follows it,
+                    so agents of one type can be told apart. Trimmed with "…" first. */}
+                {a.task ? <Text color={C.sub}> · {a.task}</Text> : ''}
                 {model ? <Text color={C.sub}> · {model}</Text> : ''}
               </Text>
             </Box>
@@ -2671,6 +2777,91 @@ export const register: Register = on => {
       </Box>
     )
 
+    // ---- Verification: has the work as it now stands been checked? ----
+    // From the commands seen (tests, builds, type checks, lint) and their results; never
+    // a pass without one. "Fresh" means no code was edited after the latest passing run.
+    const VERIFY_ORDER: VerifyKind[] = ['tests', 'types', 'build', 'lint']
+    const VERIFY_LABEL: Record<VerifyKind, string> = { tests: 'Tests', types: 'Type check', build: 'Build', lint: 'Lint' }
+    const VERIFY_NOUN: Record<VerifyKind, string> = { tests: 'tests', types: 'the type check', build: 'the build', lint: 'lint' }
+    const latestRun = (k: VerifyKind) => s.actions.filter(a => a.verify?.kind === k).at(-1)
+    const runs = VERIFY_ORDER.map(latestRun).filter((a): a is Action => a !== undefined)
+    const isRunFailed = (a: Action) => a.status === 'error' || a.status === 'dismissed'
+    const isRunPassed = (a: Action) => a.status === 'ok' || a.status === 'fixed'
+    // Code edits this task made (not docs or pictures, not temporary files).
+    const EDIT_PREFIX: Record<string, string> = { Edit: 'edit:', MultiEdit: 'edit:', NotebookEdit: 'edit:', Write: 'write:' }
+    const editPath = (a: Action) => a.key.slice((EDIT_PREFIX[a.tool] ?? '').length)
+    const codeEdits = s.actions.filter(a => EDIT_PREFIX[a.tool] && a.status === 'ok' && isCodePath(editPath(a)) && !isTempPath(editPath(a)))
+    const hasCodeChange = codeEdits.length > 0 || changed.some(f => isCodePath(f.path) && !isTempPath(f.path))
+    const runningRun = runs.find(a => a.status === 'running')
+    const failedRun = runs.find(isRunFailed)
+    // The run freshness is judged against: the most telling kind that passed.
+    const passRun = runs.find(isRunPassed)
+    const staleEdits = passRun ? codeEdits.filter(a => (a.endedAt ?? a.startedAt) > passRun.startedAt) : []
+    const staleNames = [...new Set(staleEdits.map(a => editPath(a).split('/').at(-1) ?? ''))]
+    const countText = (a: Action, word: 'passed' | 'failed') => {
+      const n = word === 'passed' ? a.verify?.passed : a.verify?.failed
+      if (n === undefined || a.verify?.kind !== 'tests') return `${VERIFY_LABEL[a.verify?.kind ?? 'tests']} ${word}`
+
+      return `${n} test${n === 1 ? '' : 's'} ${word}`
+    }
+    const verification: { text: string; color: string; isAlert: boolean } | undefined =
+      !runs.length && !hasCodeChange
+        ? undefined
+        : runningRun
+          ? { text: `${VERIFY_LABEL[runningRun.verify?.kind ?? 'tests']} running`, color: C.sub, isAlert: false }
+          : failedRun
+            ? { text: countText(failedRun, 'failed'), color: C.red, isAlert: true }
+            : passRun && staleEdits.length
+              ? isDone
+                ? { text: `Changes after ${VERIFY_NOUN[passRun.verify?.kind ?? 'tests']}`, color: C.amber, isAlert: true }
+                : { text: `Changed since ${VERIFY_NOUN[passRun.verify?.kind ?? 'tests']}`, color: C.sub, isAlert: false }
+              : passRun
+                ? { text: countText(passRun, 'passed'), color: C.sage, isAlert: false }
+                : { text: 'No verification observed', color: C.sub, isAlert: false }
+    const runResult = (a: Action): string => {
+      if (a.status === 'running') return 'running'
+      const v = a.verify
+      const parts = [v?.passed !== undefined ? `${v.passed} passed` : '', v?.failed ? `${v.failed} failed` : ''].filter(Boolean)
+      if (parts.length) return parts.join(' · ')
+
+      return isRunFailed(a) ? 'failed' : a.status === 'denied' ? 'not run' : 'passed'
+    }
+    const verifyBody = () => (
+      <Box flexDirection="column">
+        {runs.map(a => (
+          <Box key={`vr-${a.id}`} gap={2} justifyContent="space-between">
+            <Box flexShrink={1} minWidth={0}>
+              <Text color={C.text} wrap="truncate-end">
+                {VERIFY_LABEL[a.verify?.kind ?? 'tests']} <Text color={C.sub}>· {a.label}</Text>
+              </Text>
+            </Box>
+            <Box gap={2} flexShrink={0}>
+              <Text color={isRunFailed(a) ? C.red : a.status === 'running' ? C.blue : C.sub}>{runResult(a)}</Text>
+              {a.endedAt !== undefined ? (
+                <Text mono color={C.sub}>
+                  {fmt(a.endedAt - a.startedAt)}
+                </Text>
+              ) : (
+                clock(`vr-${a.id}`, a.startedAt, undefined, { color: C.sub })
+              )}
+            </Box>
+          </Box>
+        ))}
+        {!runs.length && <Text color={C.sub}>Code changed; no tests, build, type check or lint seen.</Text>}
+        {passRun && staleNames.length > 0 && !failedRun && !runningRun && (
+          <Box flexDirection="column">
+            <Text color={isDone ? C.amber : C.sub} wrap="wrap">
+              {staleNames.slice(0, 2).join(', ')}
+              {staleNames.length > 2 ? ` and ${staleNames.length - 2} more` : ''} changed after {VERIFY_NOUN[passRun.verify?.kind ?? 'tests']} ran.
+            </Text>
+            <Box>
+              <Button key="verify-show-changes" plain dimColor label="Show changes" onPress={choose('files', true)} />
+            </Box>
+          </Box>
+        )}
+      </Box>
+    )
+
     // ---- assemble per state (Working / Done / Idle) ----
     const sections =
       s.startedAt === undefined
@@ -2684,6 +2875,12 @@ export const register: Register = on => {
             // repeats the plan never hides a running helper or plan-less work.
             all.length
               ? fold('agents', 'Agents', agentsSummary, !agentsRepeatPlan, agentsBody, undefined, false, agentsRepeatPlan ? 'agents-solo' : 'agents-shown')
+              : '',
+            // Verification: folded unless it needs a look (a failure, or code changed after
+            // the last passing run once the task is done). The person's fold is kept per
+            // situation, so folding a passing summary never hides a failure.
+            verification
+              ? fold('verification', 'Verification', verification.text, verification.isAlert, verifyBody, undefined, false, verification.isAlert ? 'verification-alert' : 'verification', verification.color)
               : '',
             // Background commands, monitors and workflows still running: open while any.
             bg.length ? fold('background', 'Background', String(bg.length), true, bgBody) : '',

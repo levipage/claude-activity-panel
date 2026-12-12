@@ -130,15 +130,16 @@ test('waiting, multi-agent: headings Step/Agent/Status, agents in the plan, no s
   expect(await arrow(ui, 'agents')).toBe('▾') // helpers: open
   expect(all).toContain('Review the session fix') // agent line without "Step N ·"
   expect(all).not.toMatch(/Step \d+ ·/)
-  expect(all.indexOf('Reviewer · Sonnet')).toBeLessThan(all.indexOf('Main · Opus'))
-  expect(all.indexOf('Main · Opus')).toBeLessThan(all.indexOf('Explore · Haiku'))
+  expect(all.indexOf('Reviewer · Review the session fix · Sonnet')).toBeLessThan(all.indexOf('Main · Opus'))
+  expect(all.indexOf('Main · Opus')).toBeLessThan(all.indexOf('Explore · Find callers of redirectTo · Haiku'))
   // Two lines per agent: status and duration on the name's line, no "Finished in",
   // "elapsed" or waiting time (that stays in the request box).
-  expect(all).toMatch(/Explore · Haiku[^]*\| Done \| 1:02 \| Find callers of redirectTo/)
+  // The project's name, then the job Claude gave it, then the model; status and time.
+  expect(all).toMatch(/Explore · Find callers of redirectTo · Haiku[^]*\| Done \| 1:02/)
   expect(all).not.toContain('Finished in')
   expect(all).not.toContain('elapsed ·')
   // No estimates under Agents: the only one is the Task plan's.
-  expect(all).toMatch(/Main · Opus[^]*Working[^]*Run and fix tests/)
+  expect(all).toMatch(/Main · Opus[^]*Working[^]*Running npm test -- auth/) // its live action
   expect(all).not.toMatch(/\d+m left|running long/)
   await ui.unmount()
 })
@@ -721,7 +722,6 @@ test('finished work recedes: done steps and agents in softer colours, active one
   await $.command.run({ command: 'activity-demo', args: '' } as never)
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await colorOf(ui, /^Find where the redirect is set$/)).toBe('#969696')
-  expect(await colorOf(ui, /^Find callers of redirectTo$/)).toBe('#969696') // a finished agent's work
   expect(await colorOf(ui, /^Run and fix tests$/)).toBe('#ECEBE8') // the current step stays bright
   await ui.unmount()
 })
@@ -1051,7 +1051,7 @@ test('background agents still running from an earlier message are listed, and st
   await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
-  expect(all).toMatch(/qa-runner \| qa-runner \| Done \| \d+:\d\d/) // done, with its final duration
+  expect(all).toMatch(/QA pass for #109-#115 \| Done \| \d+:\d\d/) // done, with its final duration
   await ui.unmount()
 })
 
@@ -1383,7 +1383,7 @@ test('an agent whose task reads completed but which is still waiting on its own 
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
   expect(all.startsWith('Running in background | 1 agent')).toBe(true)
-  expect(all).toContain('qa-verifier | Working') // not "Finished in" (only Main has finished)
+  expect(all).toMatch(/qa-verifier · [^|]*\|[^]*?\| Working/) // not "Finished in" (only Main has finished)
   expect(all).toContain('1 running · 1 done')
   await ui.unmount()
 })
@@ -1847,5 +1847,144 @@ test('helpers take the twelve identity colours in turn by instance, then cycle; 
   // The plan's Agent column shows h1 in h1's colour.
   const inPlan = names.filter(x => x.props.size !== 'heading').map(x => x.props.color)
   expect(inPlan).toContain(PALETTE[0])
+  await ui.unmount()
+})
+
+// ---------- Live agent actions and verification ----------
+
+test("an agent's second line is its live action: present while it runs, then its last action", async ($, on) => {
+  engine(on, [{ ...EXPLORE, id: 'cr1', name: 'code-reviewer', description: 'Verify: Protocol candidates' }])
+  let release: (v: unknown) => void = () => undefined
+  on('tool.call', (_: unknown, x: unknown) =>
+    ((x as { tool_use_id?: string }).tool_use_id === 'r1' ? new Promise(r => (release = r)).then(() => ({ result: {} })) : { result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Review in the background', turnId: 't1' })
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'cr1' } as never)
+  await settle()
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  // After Main's reply, the helper's actions are still recorded.
+  const reading = $.tool.call({ tool: 'Read', file_path: '/repo/src/RemoteMessage.cs', tool_use_id: 'r1', agentId: 'cr1' } as never)
+  await settle()
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  let all = await textOf(ui)
+  // The project's own name stays; the job follows it on the first line.
+  expect(all).toContain('code-reviewer · Verify: Protocol candidates')
+  expect(all).toContain('Reading src/RemoteMessage.cs')
+  await ui.unmount()
+  release(undefined)
+  await reading
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).toContain('Last action · Read src/RemoteMessage.cs')
+  await ui.unmount()
+})
+
+const verifyEngine = (on: any, outputs: Record<string, { text: string; isError?: boolean }>) => {
+  engine(on)
+  on('tool.call', (_: unknown, x: unknown) => {
+    const o = outputs[(x as { command?: string }).command ?? '']
+
+    return (o ? { result: {}, text: o.text, ...(o.isError ? { isError: true } : {}) } : { result: {} }) as never
+  })
+}
+const edit = ($: any, path: string, id: string) => $.tool.call({ tool: 'Edit', file_path: path, old_string: 'a', new_string: 'b', tool_use_id: id } as never)
+const verifySummary = async (ui: any): Promise<string> => {
+  const all = await textOf(ui)
+  const m = /Verification \| ([^|]+)/.exec(all)
+
+  return m?.[1]?.trim() ?? '(hidden)'
+}
+
+test('verification: counts only as the output states them; a failure opens the section', async ($, on) => {
+  verifyEngine(on, {
+    'npm test': { text: 'Tests  63 passed (63)' },
+    'npx vitest run': { text: 'Tests  2 failed | 61 passed (63)', isError: true },
+    'make check-all': { text: 'ok' },
+  })
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix', turnId: 't1' })
+  await edit($, '/repo/src/a.ts', 'e1')
+  await $.tool.call({ tool: 'Bash', command: 'npm test', tool_use_id: 'v1' })
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await verifySummary(ui)).toBe('63 tests passed')
+  expect(await arrow(ui, 'verification')).toBe('▸') // folded while it passes
+  await ui.unmount()
+
+  await $.tool.call({ tool: 'Bash', command: 'npx vitest run', tool_use_id: 'v2' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await verifySummary(ui)).toBe('2 tests failed')
+  expect(await arrow(ui, 'verification')).toBe('▾') // open: it failed
+  expect(await textOf(ui)).toContain('61 passed · 2 failed')
+  await ui.unmount()
+})
+
+test('verification: no count when the output gives none', async ($, on) => {
+  verifyEngine(on, { 'go test ./...': { text: 'ok  example.com/x  0.2s' } })
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix', turnId: 't1' })
+  await edit($, '/repo/x.go', 'e1')
+  await $.tool.call({ tool: 'Bash', command: 'go test ./...', tool_use_id: 'v1' })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await verifySummary(ui)).toBe('Tests passed')
+  await ui.unmount()
+})
+
+test('verification: code changed after tests passed is gray while working, amber and open once done', async ($, on) => {
+  verifyEngine(on, { 'claude plugin test .': { text: ' 63 pass\n 0 fail' } })
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix', turnId: 't1' })
+  await edit($, '/repo/hooks/register.tsx', 'e1')
+  await $.tool.call({ tool: 'Bash', command: 'claude plugin test .', tool_use_id: 'v1' })
+  await edit($, '/repo/hooks/register.tsx', 'e2')
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await verifySummary(ui)).toBe('Changed since tests')
+  expect(await arrow(ui, 'verification')).toBe('▸')
+  await ui.unmount()
+
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await verifySummary(ui)).toBe('Changes after tests')
+  expect(await arrow(ui, 'verification')).toBe('▾')
+  const summary = (await ui.find({ type: 'Text', text: 'Changes after tests' })) as { props: { color?: string } }
+  expect(summary.props.color).toBe('#FFBE58')
+  expect(await textOf(ui)).toContain('register.tsx changed after tests ran.')
+  await ui.unmount()
+
+  // A later passing run covers the change: fresh again.
+  await $.turn.start({ text: 'Run them again', turnId: 't2' })
+  await edit($, '/repo/hooks/register.tsx', 'e3')
+  await $.tool.call({ tool: 'Bash', command: 'claude plugin test .', tool_use_id: 'v2' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await verifySummary(ui)).toBe('63 tests passed')
+  await ui.unmount()
+})
+
+test('verification: code without any check reads "No verification observed"; docs alone show nothing', async ($, on) => {
+  verifyEngine(on, {})
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Docs', turnId: 't1' })
+  await edit($, '/repo/README.md', 'e1')
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await verifySummary(ui)).toBe('(hidden)')
+  await ui.unmount()
+  await edit($, '/repo/src/app.ts', 'e2')
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await verifySummary(ui)).toBe('No verification observed')
+  await ui.unmount()
+})
+
+test('temporary files are left out of Files; other files outside the project stay', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: 'D:\\Claude\\Activity Panel', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Script it', turnId: 't1' })
+  await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\someone\\AppData\\Local\\Temp\\claude\\scratchpad\\oklch.js', content: 'x', tool_use_id: 'w1' } as never)
+  await $.tool.call({ tool: 'Write', file_path: 'D:\\Claude\\Skills\\skills\\handoff\\SKILL.md', content: 'x', tool_use_id: 'w2' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await ui.press({ key: 'sec-files' } as never)
+  const all = await textOf(ui)
+  expect(all).not.toContain('oklch.js')
+  expect(all).toContain('SKILL.md')
   await ui.unmount()
 })

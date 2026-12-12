@@ -15,6 +15,11 @@ export type Action = {
   isStalled?: boolean
   /** First line of what the tool or the refusal said, for a failed action. */
   errorText?: string
+  /**
+   * A command that verifies the work (tests, a build, a type check, lint), with the
+   * passed and failed counts its output stated, when it stated them.
+   */
+  verify?: { kind: 'tests' | 'build' | 'types' | 'lint'; passed?: number; failed?: number }
 }
 
 export type Step = {
