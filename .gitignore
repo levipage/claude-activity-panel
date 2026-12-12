@@ -7,3 +7,6 @@ activity-panel/debug/
 # The handoff note between chats: a snapshot replaced at each handoff, with private
 # working notes. It is read from the folder; it never needs to be in Git.
 docs/handoff.md
+
+# Pictures the panel preview makes (tools/preview).
+tools/preview/out/
