@@ -306,6 +306,37 @@ const isHelperActive = (a: AgentRow): boolean => a.status === 'working' || a.sta
 const activeHelpersIn = (s: Snap, step: number): AgentRow[] =>
   s.agents.filter(a => (s.agentSteps ?? {})[a.id] === step && isHelperActive(a))
 
+// ---------- Repeated failures ----------
+
+const REPEAT_WINDOW_MS = 5 * 60_000
+const EDIT_TOOLS = ['Edit', 'MultiEdit', 'NotebookEdit', 'Write']
+
+// "4 failed runs in 3m · 3 edits to LoginRedirect.cs": the same command failing at least
+// three times for the same agent within five minutes, and, when one file was edited at
+// least twice between the first and last of those failures, that file. Only what the
+// recorded history shows: no claim that the edits caused or fixed anything. '' when
+// there's no such pattern.
+const repeatPattern = (actions: Action[], a: Action): string => {
+  const end = a.endedAt ?? a.startedAt
+  const fails = actions.filter(
+    x => x.key === a.key && x.agentId === a.agentId && x.status === 'error' && end - (x.endedAt ?? x.startedAt) <= REPEAT_WINDOW_MS && x.startedAt <= a.startedAt,
+  )
+  const first = fails[0]
+  if (fails.length < 3 || !first) return ''
+  const span = end - first.startedAt
+  const spanText = span < 60_000 ? `${Math.max(1, Math.round(span / 1000))}s` : `${Math.round(span / 60_000)}m`
+  const edits = new Map<string, number>()
+  for (const x of actions) {
+    if (x.agentId !== a.agentId || !EDIT_TOOLS.includes(x.tool) || x.status !== 'ok' || x.startedAt < first.startedAt || x.startedAt > end) continue
+    const path = x.key.replace(/^(edit|write):/, '')
+    edits.set(path, (edits.get(path) ?? 0) + 1)
+  }
+  const [file, count] = [...edits].sort((p, q) => q[1] - p[1])[0] ?? ['', 0]
+  const editText = count >= 2 ? ` · ${count} edits to ${file.split('/').at(-1)}` : ''
+
+  return `${fails.length} failed runs in ${spanText}${editText}`
+}
+
 // ---------- Verification: tests, builds, type checks and lint seen in commands ----------
 
 type VerifyKind = NonNullable<Action['verify']>['kind']
@@ -696,8 +727,13 @@ function buildDemo(real: Snap, t: number): Snap {
     actions: [
       act('1', 0, '⌕', 'Search "redirectTo"', 'grep:redirectTo', 370, 1, 'ok'),
       act('2', 0, '◦', 'Read src/auth/session.ts', 'read:session', 360, 1, 'ok'),
-      act('3', 1, '✎', 'Edit src/auth/session.ts', 'edit:session', 250, 1, 'ok'),
-      act('4', 1, '›', 'npm run lint', 'sh:npm run lint', 200, 6, 'error', { errorText: "src/auth/session.ts:42 'token' is defined but never used" }),
+      // Lint fails three times within about a minute and a half, with two edits to the
+      // same file between: the repeated-failure line under Unresolved.
+      act('3a', 1, '›', 'npm run lint', 'sh:npm run lint', 270, 6, 'error', { errorText: "src/auth/session.ts:42 'token' is defined but never used", failStreak: 1 }),
+      act('3', 1, '✎', 'Edit src/auth/session.ts', 'edit:src/auth/session.ts', 250, 1, 'ok'),
+      act('3b', 1, '›', 'npm run lint', 'sh:npm run lint', 235, 6, 'error', { errorText: "src/auth/session.ts:42 'token' is defined but never used", failStreak: 2 }),
+      act('3c', 1, '✎', 'Edit src/auth/session.ts', 'edit:src/auth/session.ts', 220, 1, 'ok'),
+      act('4', 1, '›', 'npm run lint', 'sh:npm run lint', 200, 6, 'error', { errorText: "src/auth/session.ts:42 'token' is defined but never used", failStreak: 3 }),
       act('5', 2, '›', 'npm run build', 'sh:npm run build', 130, 8, 'fixed', { errorText: "Cannot find module './config'" }),
       act('6', 2, '✎', 'Edit src/routes/login.tsx', 'edit:login', 110, 1, 'ok'),
       act('7', 2, '›', 'npm run build', 'sh:npm run build', 100, 8, 'ok'),
@@ -715,10 +751,13 @@ function buildDemo(real: Snap, t: number): Snap {
     inPlay: [{ kind: 'skill', name: 'code-review' }],
     waiting: [{ agentId: 'demo-reviewer', who: 'Reviewer', what: 'approve git diff main', since: ago(38) }],
     // As a real session records it: the step Main was on when it started each helper.
-    agentSteps: { 'demo-reviewer': 2, 'demo-explore': 0 },
+    // Three Explore helpers in the first step: the plan shows "3 agents" there.
+    agentSteps: { 'demo-reviewer': 2, 'demo-explore': 0, 'demo-explore-2': 0, 'demo-explore-3': 0 },
     agents: [
       { id: 'demo-reviewer', name: 'Reviewer', model: 'claude-sonnet-5-5', status: 'waiting', startedAt: ago(130), tokens: 22_000, color: 1, task: 'Review the session fix' },
       { id: 'demo-explore', name: 'Explore', model: 'claude-haiku-5-5', status: 'done', startedAt: ago(300), endedAt: ago(238), tokens: 31_000, color: 2, task: 'Find callers of redirectTo' },
+      { id: 'demo-explore-2', name: 'Explore', model: 'claude-haiku-5-5', status: 'done', startedAt: ago(300), endedAt: ago(262), tokens: 18_000, color: 3, task: 'Find where sessions are stored' },
+      { id: 'demo-explore-3', name: 'Explore', model: 'claude-haiku-5-5', status: 'done', startedAt: ago(300), endedAt: ago(271), tokens: 12_000, color: 4, task: 'Find the login routes' },
     ],
   }
 }
@@ -2261,7 +2300,11 @@ export const register: Register = on => {
     const inner = Math.max(20, cols - 6) // the room inside a section (panel padding, section indent)
     // Agent column: one width for every row, from the longest name (and the heading),
     // with slack for the proportional font; capped so a long name can't take over.
-    const agentNames = s.steps.map((_, i) => helpersIn(i).map(a => a.name).join(', ') || 'Main')
+    const agentNames = s.steps.map((_, i) => {
+      const h = helpersIn(i)
+
+      return h.length > 1 ? plural(h.length, 'agent') : h[0]?.name ?? 'Main'
+    })
     const agentColW = Math.min(18, Math.max(8, Math.ceil(Math.max(longest(agentNames), 'Agent'.length) * 1.3) + 2))
     const showAgentCol = isMulti && inner >= 44
     // Status + time: a fixed label area ("Working" plus about two cells), then the time.
@@ -2348,10 +2391,13 @@ export const register: Register = on => {
               {showAgentCol && (
                 <Box width={agentColW} flexShrink={0}>
                   <Text wrap="truncate-end">
-                    {helpers.length ? (
-                      helpers.map((a, k) => (
+                    {/* Several helpers in one step: their count, in gray (a list of names
+                        would be cut to "code-reviewer, code…"). One keeps its name and colour. */}
+                    {helpers.length > 1 ? (
+                      <Text color={C.sub}>{plural(helpers.length, 'agent')}</Text>
+                    ) : helpers.length ? (
+                      helpers.map(a => (
                         <Text key={`sa-${a.id}`} color={st.status === 'completed' ? identityDone(a) : identity(a)}>
-                          {k ? ', ' : ''}
                           {a.name}
                         </Text>
                       ))
@@ -2393,6 +2439,10 @@ export const register: Register = on => {
     const workOf = (a: AgentRow): string => {
       const mine = s.actions.filter(x => (a.id === 'main' ? x.agentId === undefined : x.agentId === a.id))
       const running = mine.filter(x => x.status === 'running').at(-1)
+      // A command is recorded as soon as Claude asks to run it: while the person's
+      // approval for this agent is pending, it hasn't run yet.
+      const isAwaiting = waiting.some(w => (a.id === 'main' ? !w.agentId : w.agentId === a.id) && /^approve/i.test(w.what))
+      if (running && isAwaiting) return `Awaiting approval for ${running.label}`
       if (running) return liveText(running)
       if (a.id === 'main') {
         const step = stepOf(a)
@@ -2515,6 +2565,15 @@ export const register: Register = on => {
             {a.errorText ? (
               <Text color={C.sub} wrap="truncate-end">
                 {a.errorText}
+              </Text>
+            ) : (
+              ''
+            )}
+            {/* A repeated failure: what the recorded history shows, nothing inferred.
+                Only when the pattern exists, so a one-off failure keeps three lines. */}
+            {repeatPattern(s.actions, a) ? (
+              <Text color={C.sub} wrap="truncate-end">
+                {repeatPattern(s.actions, a)}
               </Text>
             ) : (
               ''
@@ -2783,7 +2842,15 @@ export const register: Register = on => {
     const VERIFY_ORDER: VerifyKind[] = ['tests', 'types', 'build', 'lint']
     const VERIFY_LABEL: Record<VerifyKind, string> = { tests: 'Tests', types: 'Type check', build: 'Build', lint: 'Lint' }
     const VERIFY_NOUN: Record<VerifyKind, string> = { tests: 'tests', types: 'the type check', build: 'the build', lint: 'lint' }
-    const latestRun = (k: VerifyKind) => s.actions.filter(a => a.verify?.kind === k).at(-1)
+    // What a command checks is read from the command itself whenever the panel draws, so
+    // every recorded run counts (the counts still come only from its output).
+    const checked = s.actions.map((a): Action => {
+      if (a.verify || !a.key.startsWith('sh:')) return a
+      const kind = verifyKind(a.key.slice(3))
+
+      return kind ? { ...a, verify: { kind } } : a
+    })
+    const latestRun = (k: VerifyKind) => checked.filter(a => a.verify?.kind === k).at(-1)
     const runs = VERIFY_ORDER.map(latestRun).filter((a): a is Action => a !== undefined)
     const isRunFailed = (a: Action) => a.status === 'error' || a.status === 'dismissed'
     const isRunPassed = (a: Action) => a.status === 'ok' || a.status === 'fixed'
@@ -2807,10 +2874,11 @@ export const register: Register = on => {
     const verification: { text: string; color: string; isAlert: boolean } | undefined =
       !runs.length && !hasCodeChange
         ? undefined
-        : runningRun
-          ? { text: `${VERIFY_LABEL[runningRun.verify?.kind ?? 'tests']} running`, color: C.sub, isAlert: false }
-          : failedRun
-            ? { text: countText(failedRun, 'failed'), color: C.red, isAlert: true }
+        : // A failure comes first: a check running elsewhere doesn't make it go away.
+          failedRun
+          ? { text: countText(failedRun, 'failed'), color: C.red, isAlert: true }
+          : runningRun
+            ? { text: `${VERIFY_LABEL[runningRun.verify?.kind ?? 'tests']} running`, color: C.sub, isAlert: false }
             : passRun && staleEdits.length
               ? isDone
                 ? { text: `Changes after ${VERIFY_NOUN[passRun.verify?.kind ?? 'tests']}`, color: C.amber, isAlert: true }

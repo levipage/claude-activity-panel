@@ -93,7 +93,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 - A helper's step is the plan step Main was on when it started the helper (the step its Agent call was recorded in).
 - Main's step is the current step.
-- The plan's Agent column lists the helpers started in that step; otherwise it shows "Main", since the plan is Main's own list.
+- The plan's Agent column shows the helper started in that step, by name and in its colour; two or more show "N agents" in gray (every helper started in it, finished ones too), not a list cut to "code-reviewer, code…"; otherwise "Main", since the plan is Main's own list.
 - When a request is waiting from Main or a helper of the current step, that step reads "Waiting".
 
 ## Colour
@@ -196,3 +196,17 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## Files (more)
 
 - Files leaves out temporary files (the system's temp folder, e.g. scratch scripts); other files outside the project are the task's work and stay, by full path.
+
+## Repeated failures (Unresolved)
+
+- One gray line under an unresolved failure, only when the same command has failed at least 3 times for the same agent within 5 minutes: "4 failed runs in 3m". When one file was edited at least twice between the first and last of those failures, " · 3 edits to LoginRedirect.cs" follows. Only recorded facts: no claim that the edits caused anything, no "stuck". It goes when the failure resolves. The existing "failed 3 times in a row" warning stays the only notification.
+- Not detected (not reliable with what is recorded): which test inside a run failed (the panel knows the command, not the test), and the same error across different commands (only an error's first line is kept, often just "Exit code 1").
+
+## Verification (more)
+
+- What a command checks is read from the command whenever the panel draws, so every recorded run counts; counts still come only from its output.
+- A failed check outranks a running one in the summary ("Lint failed" while tests run).
+
+## Agents (approvals)
+
+- A command is recorded as soon as Claude asks to run it. While the person's approval for that agent is pending, its line reads "Awaiting approval for git diff main", not "Running …".

@@ -122,7 +122,7 @@ test('waiting, multi-agent: headings Step/Agent/Status, agents in the plan, no s
   expect(all).toContain('Reviewer | Waiting | Approve git diff main') // request box: no "Step 3"
   expect(all).toContain('Step | Agent | Status')
   expect(all).not.toContain('| Time')
-  expect(all).toContain('Find where the redirect is set | Explore | Explore | Done | 1:31')
+  expect(all).toContain('Find where the redirect is set | 3 agents | 3 agents | Done | 1:31')
   expect(all).toMatch(/Fix session handling | Main | Main | Done · 1 issue | ( · 1 issue | )?2:20/) // issue on the status line, then the time
   expect(await colorOf(ui, /^ · 1 issue$/)).toBe('#FF8986') // only the issue is red
   expect(all).toContain('Run and fix tests | Reviewer | Reviewer | Waiting')
@@ -537,7 +537,7 @@ test('a long step title is trimmed inside its column; Agent, Status and Time kee
   const rows = (await ui.findAll({ type: 'Text', text: /^\u200B?Find where the redirect/ })) as { text: string }[]
   expect(rows.length).toBe(1)
   const all = await textOf(ui)
-  expect(all).toContain('| Explore | Explore | Done | 1:31') // time intact, not "1:3"
+  expect(all).toContain('| 3 agents | 3 agents | Done | 1:31') // time intact, not "1:3"
   await ui.unmount()
 })
 
@@ -1986,5 +1986,113 @@ test('temporary files are left out of Files; other files outside the project sta
   const all = await textOf(ui)
   expect(all).not.toContain('oklch.js')
   expect(all).toContain('SKILL.md')
+  await ui.unmount()
+})
+
+// ---------- Agent counts, repeated failures, approvals ----------
+
+test('a plan step with several helpers shows their count; one helper keeps its name and colour', async ($, on) => {
+  const helpers = ['r1', 'r2', 'r3'].map((id, i) => ({ ...EXPLORE, id, name: 'code-reviewer', startTime: 2_000_000 + i }))
+  engine(on, [...helpers, { ...EXPLORE, id: 'solo', name: 'qa-runner', startTime: 2_000_010 }])
+  on('tool.call', () => ({ result: {} }) as never)
+  let next = 0
+  const ids = ['r1', 'r2', 'r3', 'solo']
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: ids[next++] }))
+  const spawn = async (n: number) => {
+    await $.tool.call({ tool: 'Agent', description: 'x', subagent_type: 'x', prompt: 'x', tool_use_id: `s${n}` } as never)
+    await $.agent.spawn({ tool_use_id: `s${n}`, prompt: 'x', description: 'x', subagentType: 'x', provider: { kind: 'engine' }, parentModel: 'claude-opus-5-5', background: false, fork: false } as never)
+  }
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Review', turnId: 't1' })
+  await plan($, [{ content: 'Review in parallel', status: 'in_progress' }, { content: 'QA', status: 'pending' }], 'p1')
+  for (const n of [1, 2, 3]) await spawn(n)
+  await plan($, [{ content: 'Review in parallel', status: 'completed' }, { content: 'QA', status: 'in_progress' }], 'p2')
+  await spawn(4)
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'r1' } as never)
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toMatch(/Review in parallel \| 3 agents \| 3 agents \| Done/)
+  expect(all).toMatch(/QA \| qa-runner \| qa-runner \| Working/)
+  const counts = (await ui.findAll({ type: 'Text', text: '3 agents' })) as { props: { color?: string } }[]
+  expect(counts.map(c => c.props.color)).toContain('#A8A8A7') // neutral gray, not an identity colour
+  await ui.unmount()
+})
+
+test('repeated failures of one command show what happened between them; edits only from two', async ($, on) => {
+  engine(on)
+  on('tool.call', (_: unknown, x: unknown) => ((x as { command?: string }).command === 'dotnet test' ? { result: {}, isError: true, text: 'Failed RedirectTests.ReturnUrl' } : { result: {} }) as never)
+  const run = (id: string) => $.tool.call({ tool: 'Bash', command: 'dotnet test', tool_use_id: id })
+  const editFile = (file: string, id: string) => $.tool.call({ tool: 'Edit', file_path: `/repo/src/${file}`, old_string: 'a', new_string: 'b', tool_use_id: id } as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix the redirect', turnId: 't1' })
+  await run('f1')
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).not.toContain('failed runs') // a one-off failure: no extra line
+  await ui.unmount()
+  await editFile('LoginRedirect.cs', 'e1')
+  await run('f2')
+  await editFile('Other.cs', 'e2')
+  await run('f3')
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  let all = await textOf(ui)
+  expect(all).toMatch(/3 failed runs in \d+s/)
+  expect(all).not.toContain('edits to') // one edit per file is unremarkable
+  await ui.unmount()
+  await editFile('LoginRedirect.cs', 'e3')
+  await run('f4')
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).toMatch(/4 failed runs in \d+s · 2 edits to LoginRedirect\.cs/)
+  await ui.unmount()
+})
+
+test('failures more than five minutes apart are not a repeated pattern', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {}, isError: true, text: 'boom' }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Slow', turnId: 't1' })
+  for (const id of ['a', 'b', 'c']) {
+    await $.tool.call({ tool: 'Bash', command: 'npm run build', tool_use_id: id })
+    clock += 4 * 60_000
+  }
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).not.toContain('failed runs')
+  await ui.unmount()
+})
+
+test('a command waiting for approval reads "Awaiting approval for …", not "Running"', async ($, on) => {
+  engine(on)
+  let release: (v: unknown) => void = () => undefined
+  on('tool.call', () => new Promise(r => (release = r)).then(() => ({ result: {} })) as never)
+  on('session.state', (_: unknown, e: unknown) => e as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Push it', turnId: 't1' })
+  const pushing = $.tool.call({ tool: 'Bash', command: 'git push origin main', tool_use_id: 'g1' })
+  await settle()
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('Awaiting approval for git push origin main')
+  expect(all).not.toContain('Running git push origin main')
+  await ui.unmount()
+  release(undefined)
+  await pushing
+})
+
+test('verification reads checks from their commands, and a failure outranks a running check', async ($, on) => {
+  engine(on)
+  on('session.state', (_: unknown, e: unknown) => e as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'activity-demo', args: '' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  // The demo: lint failed, the build passed, tests are running.
+  expect(all).toContain('Verification | Lint failed')
+  expect(all).toContain('3 failed runs in 1m · 2 edits to session.ts')
+  expect(all).toContain('Awaiting approval for git diff main')
   await ui.unmount()
 })
