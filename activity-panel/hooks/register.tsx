@@ -625,8 +625,10 @@ const toasted = new Set<string>()
 const lastActionOf = new Map<string, string>()
 const startedById = new Map<string, Promise<unknown>>()
 
+// spend_limit: a spending cap (an organisation's, through a Claude gateway), reported
+// as a percentage only, from the gateway's own estimate; past 100 once exceeded.
 function limitName(kind: string): string {
-  return /five|5h|session/i.test(kind) ? '5-hour' : /seven|week|7d/i.test(kind) ? 'Weekly' : kind
+  return /five|5h|session/i.test(kind) ? '5-hour' : /seven|week|7d/i.test(kind) ? 'Weekly' : /spend/i.test(kind) ? 'Spend' : kind
 }
 
 function toastOnce($: EngineInterface, key: string, text: string) {
@@ -2095,8 +2097,9 @@ export const register: Register = on => {
     const isOpen = (id: string, dflt: boolean) => p.chosen?.[id] ?? dflt
     const choose = (id: string, open: boolean) => () => chooseNow($, id, open)
     // Fold arrows: the desktop draws a Button natively and ignores text size, so a bigger
-    // arrow takes a bigger glyph (⏵ ⏷, a size up from ▸ ▾). Terminal fonts may lack them.
-    const [shutArrow, openArrow] = e.surface === 'terminal' ? ['▸', '▾'] : ['⏵', '⏷']
+    // arrow takes a bigger glyph: ⯈ ⯆, solid even triangles like the mockup's (⏵ ⏷ were
+    // thin, ▶ ▼ as tall as the heading's capitals). Terminal fonts may lack them.
+    const [shutArrow, openArrow] = e.surface === 'terminal' ? ['▸', '▾'] : ['⯈', '⯆']
     // `choice` names the saved choice when one section keeps separate ones per situation
     // (Agents); otherwise it is the section's id.
     // `summaryColor` colours only the summary on the right (the heading stays as it is).
@@ -2855,18 +2858,26 @@ export const register: Register = on => {
           ]
         : []),
       // A window past its reset time has reset: 0% until a response reports the new one.
-      ...s.usage.limits.slice(0, 2).map(l => ({
-        key: l.kind,
-        label: limitName(l.kind),
-        pct: isPastReset(l, t) ? 0 : l.pct,
-        detail: limitDetail(l, t),
-      })),
+      // Room for two: a spending cap first, as it is what such an account is held to.
+      ...s.usage.limits
+        .slice()
+        .sort((a, b) => Number(/spend/i.test(b.kind)) - Number(/spend/i.test(a.kind)))
+        .slice(0, 2)
+        .map(l => ({
+          key: l.kind,
+          label: limitName(l.kind),
+          pct: isPastReset(l, t) ? 0 : l.pct,
+          detail: limitDetail(l, t),
+        })),
     ]
     // Three equal columns with a clear gap between them (4 cells, fewer when narrow).
     // Each column, two rows: label left with percentage + miniature meter right, then
     // the supporting text. Too narrow for the meter: label and percentage keep the room.
     const metricGap = cols >= 60 ? 4 : cols >= 44 ? 3 : 2
-    const groupW = Math.max(10, Math.floor((cols - 4 - metricGap * Math.max(0, metrics.length - 1)) / Math.max(1, metrics.length)))
+    // Always a third of the footer: with fewer metrics (no 5-hour or Weekly reported) the
+    // columns keep their width, so a percentage stays beside its label.
+    const groupW = Math.max(10, Math.floor((cols - 4 - metricGap * 2) / 3))
+    const isFull = metrics.length >= 3
     const showMeter = groupW >= 16
     const footer = (settings || metrics.length > 0) && (
       <Box flexDirection="column" paddingTop={1}>
@@ -2894,7 +2905,7 @@ export const register: Register = on => {
           <Box gap={metricGap} paddingTop={1}>
             {metrics.map(m => (
               // Equal widths that still grow to fill the footer.
-              <Box key={`mt-${m.key}`} flexDirection="column" width={groupW} flexGrow={1} flexShrink={1} minWidth={0}>
+              <Box key={`mt-${m.key}`} flexDirection="column" width={groupW} flexGrow={isFull ? 1 : 0} flexShrink={1} minWidth={0}>
                 <Box justifyContent="space-between" gap={1}>
                   <Box flexShrink={1} minWidth={0}>
                     <Text color={F.label} wrap="truncate-end">

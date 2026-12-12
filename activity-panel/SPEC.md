@@ -26,7 +26,7 @@ Source of truth: the Working / Done / Idle reference renderings and implementati
 | Files | Changed files (middle-trimmed paths, +green −red), then the files only read. |
 | All actions | Subdued monospace; type mark, label, duration, result (✓ / ✗ / "fixed" in gray). |
 | Recent tasks | ✓, or ✗ for a reply that failed (an error or a refusal); title; a gray "2 unresolved" when failures were left over; duration. The open/folded choice is remembered (each chat keeps its own; new chats start with the latest). |
-| Footer | Divider (1 px, #404040); settings (model · effort · mode, #929292); three equal metric columns (Context, 5-hour, Weekly), 4 cells apart (3, then 2, when narrow). "Balanced Blue", two rows per metric: label (#D0D0D0, regular) left, and right the percentage (#CCCCCC, regular, body size, never wraps) with a miniature meter one cell after it; then details (footnote size, #979797): for a limit, "Resets in 2h 6m" (rounded up, never "0m"); once its reset time has passed, the window reads as reset, 0% with an empty meter and "Reset at 3:00 PM" ("Reset Mon 3:00 PM" on an earlier day), until the next response reports the new window (limits come only with responses). The panel redraws once a minute outside a task, and at once when a reset passes. Miniature meter: SVG, 32 × 12 px, rounded track (#424242, radius 4) with a 2 px inset fill up to 28 × 8 (radius 2, #6A94C1), at least 2 px above 0%; never stretched; left out when a column is under 16 cells. Terminal (no SVG): a 4-cell text meter. Under 90% neutral · 90–94% muted amber percentage · 95–99% amber percentage and fill · 100% red. Each metric on its own. |
+| Footer | Divider (1 px, #404040); settings (model · effort · mode, #929292); three equal metric columns (Context, 5-hour, Weekly), 4 cells apart (3, then 2, when narrow). Each column is a third of the footer even when fewer are reported (Context alone, or Context and Spend), so a percentage stays beside its label. A spending cap (the engine's `spend_limit`, reported by a Claude gateway as a percentage only, past 100 once exceeded) shows as "Spend" with its reset, ahead of 5-hour and Weekly when all three are reported (room for two). With no limit at all, the finished task's outcome line shows its estimated cost ("~$0.13"). "Balanced Blue", two rows per metric: label (#D0D0D0, regular) left, and right the percentage (#CCCCCC, regular, body size, never wraps) with a miniature meter one cell after it; then details (footnote size, #979797): for a limit, "Resets in 2h 6m" (rounded up, never "0m"); once its reset time has passed, the window reads as reset, 0% with an empty meter and "Reset at 3:00 PM" ("Reset Mon 3:00 PM" on an earlier day), until the next response reports the new window (limits come only with responses). The panel redraws once a minute outside a task, and at once when a reset passes. Miniature meter: SVG, 32 × 12 px, rounded track (#424242, radius 4) with a 2 px inset fill up to 28 × 8 (radius 2, #6A94C1), at least 2 px above 0%; never stretched; left out when a column is under 16 cells. Terminal (no SVG): a 4-cell text meter. Under 90% neutral · 90–94% muted amber percentage · 95–99% amber percentage and fill · 100% red. Each metric on its own. |
 
 ## Status bar (above the message box)
 
@@ -105,7 +105,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## Rendering rules
 
 - Widths are character cells. The desktop font is proportional and bold is wider, so columns get slack.
-- No double-width emoji, no oversized dots. Arrows ⏵ ⏷ (▸ ▾ in the terminal) only on sections that expand: a size up from ▸ ▾, which looked too small. Commands in All actions start with a prompt sign `λ` (as in Cmder), not `>`, which read as one more fold arrow.
+- No double-width emoji, no oversized dots. Arrows ⯈ ⯆ (▸ ▾ in the terminal) only on sections that expand: solid, even triangles like the mockup's, a size up from ▸ ▾ (too small) and ⏵ ⏷ (thin); ▶ ▼ were as tall as the heading's capitals. Commands in All actions start with a prompt sign `λ` (as in Cmder), not `>`, which read as one more fold arrow.
 - Monospace only for clocks, numbers, commands and paths.
 - Live clocks are their own small components, so the panel doesn't redraw every second.
 - Narrow (< 60 cells): the plan drops its Agent column.
@@ -123,7 +123,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 ## Section headings
 
-- Heading-size, semibold labels. The small gray ⏵/⏷ before each is the button (the desktop draws a Button natively and ignores text size inside it, so the label sits beside it as plain heading-size text).
+- Heading-size, semibold labels. The small gray ⯈/⯆ before each is the button (the desktop draws a Button natively and ignores text size inside it, so the label sits beside it as plain heading-size text).
 - Every bar (plan progress, footer meters) is sized by percentage. Desktop/phones: two Boxes, fill and track, each 0.15 of a row tall (about 3 px; xs was about 6 px, too thick), with an xs gap above and below; a run of ━ there is redrawn in the app's own colour, so its colour never showed. Terminal: a run of ━ clipped to each share.
 - Footer percentages: heading size, regular weight.
 
