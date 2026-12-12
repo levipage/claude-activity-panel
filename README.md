@@ -31,6 +31,10 @@ This repository is private: installing works only for people who can read it on 
 - Sections you open or fold stay that way across tasks and sessions; `/activity reset` puts them all back to their defaults.
 - `/activity-demo` shows sample data with several agents; `/activity-demo single` one agent; `/activity-demo done` a finished task. Run `/activity-demo` again to clear it.
 
+## License
+
+[PolyForm Shield 1.0.0](LICENSE.md): anyone, companies included, may use and change it for any purpose, including paid work, but not to offer a product that competes with it (selling it or a modified copy, or giving one away as a substitute).
+
 ## Develop
 
 - `activity-panel/SPEC.md` is the design source of truth; `design-references/` holds the reference renderings.

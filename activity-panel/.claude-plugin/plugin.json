@@ -2,5 +2,6 @@
   "name": "activity-panel",
   "version": "0.2.0",
   "description": "A live side panel and band showing what Claude is doing: what needs you, timing, agents, usage, timeline and files.",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "license": "PolyForm-Shield-1.0.0"
 }
