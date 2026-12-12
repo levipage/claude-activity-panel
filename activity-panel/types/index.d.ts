@@ -19,7 +19,7 @@ export type Action = {
    * A command that verifies the work (tests, a build, a type check, lint), with the
    * passed and failed counts its output stated, when it stated them.
    */
-  verify?: { kind: 'tests' | 'build' | 'types' | 'lint'; passed?: number; failed?: number }
+  verify?: { kind: 'tests' | 'build' | 'types' | 'lint'; passed?: number; failed?: number; inBackground?: true }
 }
 
 export type Step = {
@@ -163,6 +163,8 @@ export type BgTask = {
 export type Prefs = {
   showEarlier: boolean
   showDone: boolean
+  /** Long lists shown whole this task: "changed", "read", "unresolved". */
+  showAll?: string[]
   toggled: number[]
   /** Sections whose default open or closed state the person flipped (older versions). */
   flipped: string[]

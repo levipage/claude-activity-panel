@@ -563,7 +563,9 @@ let lastAgentPoll = 0
 let lastRefresh = 0
 let lastTick = 0
 let lastChoiceSync = 0
-// Open/folded choices this chat made whose save to the shared store failed (retried).
+// Open/folded choices this chat made that are not in the shared store yet: saving, or
+// a save that failed (retried). They win over the stored copy until saved, so a read-back
+// that started before a click can never undo it.
 const unsaved: Record<string, boolean> = {}
 // How many images the last message carried when it had no text (0 otherwise), and
 // when it was sent: the turn it starts follows at once, so an older one is stale (a
@@ -582,10 +584,14 @@ async function syncChoices($: EngineInterface) {
   for (const [id, open] of Object.entries(unsaved)) await saveChoice($, id, open)
   const stored = (await $.store.get('prefs')) as Prefs | undefined
   if (!stored || typeof stored !== 'object') return
-  const chosen = { ...(stored.chosen && typeof stored.chosen === 'object' ? stored.chosen : {}), ...unsaved }
-  const mine = (await read($, prefs)).chosen ?? {}
-  if (JSON.stringify(mine) === JSON.stringify(chosen)) return
-  await update($, prefs, (p): Prefs => ({ ...p, chosen }))
+  const base = stored.chosen && typeof stored.chosen === 'object' ? stored.chosen : {}
+  // The unsaved choices are read at the moment of writing, not before the store read:
+  // a click made meanwhile stays.
+  await update($, prefs, (p): Prefs => {
+    const chosen = { ...base, ...unsaved }
+
+    return JSON.stringify(p.chosen ?? {}) === JSON.stringify(chosen) ? p : { ...p, chosen }
+  })
 }
 
 // ---------- Debug file (only where a `debug` folder sits in the mod's folder) ----------
@@ -832,10 +838,19 @@ async function saveChoice($: EngineInterface, id: string, open: boolean) {
     const stored = (await $.store.get('prefs')) as Prefs | undefined
     const chosen = stored && typeof stored === 'object' && stored.chosen && typeof stored.chosen === 'object' ? stored.chosen : {}
     await $.store.set('prefs', { chosen: { ...chosen, [id]: open } })
-    delete unsaved[id]
+    // Saved, unless the person clicked it again meanwhile (that click saves itself).
+    if (unsaved[id] === open) delete unsaved[id]
   } catch {
-    unsaved[id] = open
+    if (unsaved[id] === undefined) unsaved[id] = open
   }
+}
+
+// A click on a section's arrow: shown at once, saved to the shared store afterwards.
+// Waiting for the store first made clicks feel ignored while it was slow.
+async function chooseNow($: EngineInterface, id: string, open: boolean) {
+  unsaved[id] = open
+  await update($, prefs, x => ({ ...x, chosen: { ...(x.chosen ?? {}), [id]: open } }))
+  void saveChoice($, id, open).catch(() => undefined)
 }
 
 async function openPane($: EngineInterface) {
@@ -1407,7 +1422,7 @@ export const register: Register = on => {
     await update($, snap, x => buildDemoKind(x, t, kind))
     await update($, nowAtom, () => t)
     // Like a new task: fresh view state, but the person's open/folded choices stay.
-    await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [] }))
+    await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, showAll: [], toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [] }))
     await openPane($)
 
     const view = kind === 'single' ? 'one agent' : kind === 'done' ? 'a finished task' : 'several agents'
@@ -1552,7 +1567,7 @@ export const register: Register = on => {
         // A new task starts with fresh view state (filters, "show earlier"); the person's
         // open/folded choices stay until they click again. Defaults apply only to
         // sections they have never opened or folded.
-        await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [] }))
+        await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, showAll: [], toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [] }))
       }
     } catch {
       // ignore
@@ -1934,7 +1949,10 @@ export const register: Register = on => {
           const actions = s.actions.map(x => {
             if (x.id === id) {
               // A verification run's counts, only where its output states them.
-              const verify = x.verify ? { ...x.verify, ...testCounts(said) } : undefined
+              // A run sent to the background answers at once ("Command running in
+              // background with ID …"): no result yet, so neither a pass nor a failure.
+              const isSentAway = /^Command running in background\b/.test(said.trim())
+              const verify = x.verify ? (isSentAway ? { ...x.verify, inBackground: true as const } : { ...x.verify, ...testCounts(said) }) : undefined
 
               return { ...x, endedAt: t, status: isDenied ? 'denied' : isError ? 'error' : 'ok', failStreak: streak, errorText, ...(verify ? { verify } : {}) } as Action
             }
@@ -2009,6 +2027,22 @@ export const register: Register = on => {
     const setPrefs = (fn: (x: Prefs) => Prefs) => async () => {
       await update($, prefs, fn)
     }
+    // Long lists show their first rows, then "Show N more"; open, "Show fewer". Never
+    // "Show 1 more": one row more is shown instead. Kept per task, like "Show earlier".
+    const isAll = (k: string) => (p.showAll ?? []).includes(k)
+    const firstOf = <T,>(k: string, list: T[], n: number): T[] => (isAll(k) || list.length <= n + 1 ? list : list.slice(0, n))
+    const moreButton = (k: string, total: number, n: number) =>
+      total <= n + 1 ? null : (
+        <Box key={`more-${k}`}>
+          <Button
+            key={`more-${k}`}
+            plain
+            dimColor
+            label={isAll(k) ? 'Show fewer' : `Show ${total - n} more`}
+            onPress={setPrefs(x => ({ ...x, showAll: isAll(k) ? (x.showAll ?? []).filter(y => y !== k) : [...(x.showAll ?? []), k] }))}
+          />
+        </Box>
+      )
 
     // ---- palette (dark-theme reference colours from the design) ----
     const C = {
@@ -2095,10 +2129,7 @@ export const register: Register = on => {
     // when a helper joins, never undoes it). Choices last across tasks and sessions.
     const isOpen = (id: string, dflt: boolean) => p.chosen?.[id] ?? dflt
     // Saved to the shared copy first, so the sync from it can't undo the click.
-    const choose = (id: string, open: boolean) => async () => {
-      await saveChoice($, id, open)
-      await update($, prefs, x => ({ ...x, chosen: { ...(x.chosen ?? {}), [id]: open } }))
-    }
+    const choose = (id: string, open: boolean) => () => chooseNow($, id, open)
     // `choice` names the saved choice when one section keeps separate ones per situation
     // (Agents); otherwise it is the section's id.
     // `summaryColor` colours only the summary on the right (the heading stays as it is).
@@ -2214,12 +2245,15 @@ export const register: Register = on => {
             start a task, to clear it. */}
         {/* Centred: the large status and the small right-hand texts share a middle line. */}
         <Box justifyContent="space-between" alignItems="center" gap={2}>
-          <Text size="title" weight="semibold" bold color={headColor}>
-            {headline}
-          </Text>
-          <Box gap={2} flexShrink={0} alignItems="center">
+          {/* The headline stays whole on one line; the small texts beside it give way. */}
+          <Box flexShrink={0}>
+            <Text size="title" weight="semibold" bold color={headColor} wrap="truncate-end">
+              {headline}
+            </Text>
+          </Box>
+          <Box gap={2} flexShrink={1} minWidth={0} alignItems="center">
             {openFailures.length ? (
-              <Text bold color={C.red}>
+              <Text bold color={C.red} wrap="truncate-end">
                 {openFailures.length} unresolved
               </Text>
             ) : (
@@ -2227,7 +2261,11 @@ export const register: Register = on => {
             )}
             {/* In the background, what is still going matters more than Main's time. */}
             {isBackground ? (
-              <Text color={C.sub}>{inFlight}</Text>
+              <Box flexShrink={1} minWidth={0}>
+                <Text color={C.sub} wrap="truncate-end">
+                  {inFlight}
+                </Text>
+              </Box>
             ) : s.startedAt !== undefined ? (
               clock(isDone ? 'task-done' : 'task', s.startedAt, s.endedAt, { color: C.sub, suffix: ' elapsed' })
             ) : (
@@ -2580,15 +2618,15 @@ export const register: Register = on => {
 
     // ---- 6. Unresolved, Files, All actions, Recent tasks ----
     const reveal = (a: Action) => async () => {
-      await update($, prefs, x => ({ ...x, filterAgent: undefined, filterStep: a.step, showEarlier: true, chosen: { ...(x.chosen ?? {}), actions: true } }))
-      await saveChoice($, 'actions', true)
+      await update($, prefs, x => ({ ...x, filterAgent: undefined, filterStep: a.step, showEarlier: true }))
+      await chooseNow($, 'actions', true)
     }
     const dismiss = (a: Action) => async () => {
       await update($, snap, x => ({ ...x, actions: x.actions.map(y => (y.id === a.id ? { ...y, status: 'dismissed' as const } : y)) }))
     }
     const unresolvedBody = () => (
       <Box flexDirection="column" gap={1}>
-        {openFailures.map(a => (
+        {firstOf('unresolved', openFailures, 3).map(a => (
           <Box key={`un-${a.id}`} flexDirection="column">
             <Text mono color={C.red} wrap="truncate-end">
               ✗ {a.label}
@@ -2619,6 +2657,7 @@ export const register: Register = on => {
             </Box>
           </Box>
         ))}
+        {moreButton('unresolved', openFailures.length, 3)}
       </Box>
     )
     // Each agent (by instance) whose edit of this file succeeded, in the order they first
@@ -2640,7 +2679,7 @@ export const register: Register = on => {
         {changed.length > 0 && (
           <Box flexDirection="column">
             <Text color={C.sub}>Changed</Text>
-            {changed.map(f => {
+            {firstOf('changed', changed, 10).map(f => {
               const editors = editorsOf(f.path)
 
               return (
@@ -2683,16 +2722,18 @@ export const register: Register = on => {
               </Box>
               )
             })}
+            {moreButton('changed', changed.length, 10)}
           </Box>
         )}
         {readOnly.length > 0 && (
           <Box flexDirection="column">
             <Text color={C.sub}>Read only</Text>
-            {readOnly.map(f => (
+            {firstOf('read', readOnly, 5).map(f => (
               <Text key={`r-${f.path}`} mono color={C.text} wrap="truncate-middle">
                 {shortPath(f.path)}
               </Text>
             ))}
+            {moreButton('read', readOnly.length, 5)}
           </Box>
         )}
       </Box>
@@ -2924,8 +2965,12 @@ export const register: Register = on => {
 
       return kind ? { ...a, verify: { kind } } : a
     })
-    const latestRun = (k: VerifyKind) => checked.filter(a => a.verify?.kind === k).at(-1)
-    const runs = VERIFY_ORDER.map(latestRun).filter((a): a is Action => a !== undefined)
+    // A run sent to the background has no result here: it is shown, but never judged.
+    const latestRun = (k: VerifyKind, withBackground = false) =>
+      checked.filter(a => a.verify?.kind === k && (withBackground || !a.verify.inBackground)).at(-1)
+    const runs = VERIFY_ORDER.map(k => latestRun(k)).filter((a): a is Action => a !== undefined)
+    const shownRuns = VERIFY_ORDER.map(k => latestRun(k, true)).filter((a): a is Action => a !== undefined)
+    const awayRun = shownRuns.find(a => a.verify?.inBackground)
     const isRunFailed = (a: Action) => a.status === 'error' || a.status === 'dismissed'
     const isRunPassed = (a: Action) => a.status === 'ok' || a.status === 'fixed'
     // Code edits this task made (not docs or pictures, not temporary files).
@@ -2945,8 +2990,9 @@ export const register: Register = on => {
 
       return `${n} test${n === 1 ? '' : 's'} ${word}`
     }
+    const isAllStopped = isDone && !s.agents.some(a => a.status === 'working')
     const verification: { text: string; color: string; isAlert: boolean } | undefined =
-      !runs.length && !hasCodeChange
+      !shownRuns.length && !hasCodeChange
         ? undefined
         : // A failure comes first: a check running elsewhere doesn't make it go away.
           failedRun
@@ -2955,15 +3001,18 @@ export const register: Register = on => {
             ? { text: `${VERIFY_LABEL[runningRun.verify?.kind ?? 'tests']} running`, color: C.sub, isAlert: false }
             : passRun && staleEdits.length
               ? // Amber only once all work has stopped: a helper still at work may yet rerun them.
-                isDone && !s.agents.some(a => a.status === 'working')
+                isAllStopped
                 ? { text: `Changes after ${VERIFY_NOUN[passRun.verify?.kind ?? 'tests']}`, color: C.amber, isAlert: true }
                 : { text: `Changed since ${VERIFY_NOUN[passRun.verify?.kind ?? 'tests']}`, color: C.sub, isAlert: false }
               : passRun
                 ? { text: countText(passRun, 'passed'), color: C.sage, isAlert: false }
-                : { text: 'No verification observed', color: C.sub, isAlert: false }
+                : awayRun
+                  ? { text: `${VERIFY_LABEL[awayRun.verify?.kind ?? 'tests']} in background`, color: C.sub, isAlert: false }
+                  : { text: 'No verification observed', color: C.sub, isAlert: false }
     const runResult = (a: Action): string => {
       if (a.status === 'running') return 'running'
       const v = a.verify
+      if (v?.inBackground) return 'in background'
       const parts = [v?.passed !== undefined ? `${v.passed} passed` : '', v?.failed ? `${v.failed} failed` : ''].filter(Boolean)
       if (parts.length) return parts.join(' · ')
 
@@ -2971,7 +3020,7 @@ export const register: Register = on => {
     }
     const verifyBody = () => (
       <Box flexDirection="column">
-        {runs.map(a => (
+        {shownRuns.map(a => (
           <Box key={`vr-${a.id}`} gap={2} justifyContent="space-between">
             <Box flexShrink={1} minWidth={0}>
               <Text color={C.text} wrap="truncate-end">
@@ -2980,7 +3029,7 @@ export const register: Register = on => {
             </Box>
             <Box gap={2} flexShrink={0}>
               <Text color={isRunFailed(a) ? C.red : a.status === 'running' ? C.blue : C.sub}>{runResult(a)}</Text>
-              {a.endedAt !== undefined ? (
+              {a.verify?.inBackground ? null : a.endedAt !== undefined ? (
                 <Text mono color={C.sub}>
                   {fmt(a.endedAt - a.startedAt)}
                 </Text>
@@ -2990,10 +3039,10 @@ export const register: Register = on => {
             </Box>
           </Box>
         ))}
-        {!runs.length && <Text color={C.sub}>Code changed; no tests, build, type check or lint seen.</Text>}
+        {!shownRuns.length && <Text color={C.sub}>Code changed; no tests, build, type check or lint seen.</Text>}
         {passRun && staleNames.length > 0 && !failedRun && !runningRun && (
           <Box flexDirection="column">
-            <Text color={isDone ? C.amber : C.sub} wrap="wrap">
+            <Text color={isAllStopped ? C.amber : C.sub} wrap="wrap">
               {staleNames.slice(0, 2).join(', ')}
               {staleNames.length > 2 ? ` and ${staleNames.length - 2} more` : ''} changed after {VERIFY_NOUN[passRun.verify?.kind ?? 'tests']} ran.
             </Text>

@@ -1941,6 +1941,51 @@ test('Recent tasks: a finished task with a failure left over shows ✓ and a gra
   await ui.unmount()
 })
 
+test('long lists show their first rows and "Show N more"; never "Show 1 more"', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Big change', turnId: 't1' })
+  for (let i = 0; i < 14; i++) await $.tool.call({ tool: 'Edit', file_path: `/repo/src/f${i}.ts`, old_string: 'a', new_string: 'b', tool_use_id: `e${i}` } as never)
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  let all = await textOf(ui)
+  expect(all).toContain('src/f9.ts')
+  expect(all).not.toContain('src/f10.ts')
+  const more = async () => ((await ui.find({ type: 'Button', key: 'more-changed' } as never)) as { props: { label?: string } } | undefined)?.props.label
+  expect(await more()).toBe('Show 4 more')
+  await ui.press({ key: 'more-changed' } as never)
+  all = await textOf(ui)
+  expect(all).toContain('src/f13.ts')
+  expect(await more()).toBe('Show fewer')
+  await ui.unmount()
+
+  // A new task starts short again; eleven files show whole.
+  await $.turn.start({ text: 'Smaller', turnId: 't2' })
+  for (let i = 0; i < 11; i++) await $.tool.call({ tool: 'Edit', file_path: `/repo/src/g${i}.ts`, old_string: 'a', new_string: 'b', tool_use_id: `g${i}` } as never)
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).toContain('src/g10.ts')
+  expect(await ui.find({ type: 'Button', key: 'more-changed' } as never)).toBeUndefined()
+  await ui.unmount()
+})
+
+test('verification: a check sent to the background is shown, never counted as passed', async ($, on) => {
+  verifyEngine(on, { 'dotnet test tests/App.Tests': { text: 'Command running in background with ID: b1. Output is being written to: x' } })
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix', turnId: 't1' })
+  await edit($, '/repo/src/a.cs', 'e1')
+  await $.tool.call({ tool: 'Bash', command: 'dotnet test tests/App.Tests', run_in_background: true, tool_use_id: 'v1' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await verifySummary(ui)).toBe('Tests in background')
+  await ui.press({ key: 'sec-verification' } as never)
+  const all = await textOf(ui)
+  expect(all).toContain('in background')
+  expect(all).not.toContain('passed')
+  await ui.unmount()
+})
+
 test('verification stays gray after the reply while a helper is still at work', async ($, on) => {
   let agents: unknown[] = []
   engine(on, () => agents)

@@ -207,6 +207,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - What a command checks is read from the command whenever the panel draws, so every recorded run counts; counts still come only from its output.
 - A failed check outranks a running one in the summary ("Lint failed" while tests run).
 - "Changes after tests" (amber) waits until every helper has stopped too; while one is still at work it stays "Changed since tests" (gray).
+- A check sent to the background (its result reads "Command running in background with ID …") has no result yet: its row says "in background" with no time, it never counts as a pass or failure, and with nothing else seen the summary reads "Tests in background".
 - A row names the part of a chained command that ran the check: "grep … ; npm test" shows "Tests · npm test", not the grep.
 
 ## Agents (approvals)
@@ -221,3 +222,9 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - A helper's last action is remembered across tasks (a task's own action list starts empty), so one still at work from an earlier message shows "Last action · …".
 - An agent with no name of its own and no telling type takes its whole assignment as its name (the width trims it), and line 1 doesn't repeat it.
 - Background rows show a command without its leading `cd …&&`, as All actions does.
+
+## Long lists and fold clicks
+
+- Long lists start short: Changed shows 10 files, Read only 5, Unresolved 3, then a plain "Show N more" button (the style of "Show earlier"); open, it reads "Show fewer". Never "Show 1 more": one extra row is just shown. Kept per task, like "Show earlier" (a new task starts short). All actions already shows its last 8 with "Show N earlier", and Agents folds finished helpers past 3.
+- A click on a section's arrow redraws at once and is saved to the shared store afterwards. Waiting for the store first made clicks feel ignored while it was slow. Until saved, the click wins over the store's copy, and the read-back from other chats takes not-yet-saved clicks at the moment it writes, so a read-back that began before a click can't undo it.
+- Checked in the panel preview (`tools/preview`, view `long`).
