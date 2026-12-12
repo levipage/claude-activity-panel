@@ -1084,6 +1084,65 @@ test('a new plan replaces a carried one', async ($, on) => {
   await ui.unmount()
 })
 
+test('a pasted message starts a new task, titled by the paste, not taken for an automated one', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Yes, push it', turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+
+  await $.turn.start({ text: '\n\n<pasted_content id="77e7">\n# Footer Redesign (Hybrid C)\n\nI\'d like to try…\n</pasted_content id="77e7">', turnId: 't2' })
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  let all = await textOf(ui)
+  expect(all).toContain('Footer Redesign (Hybrid C)')
+  expect(all).not.toContain('Yes, push it')
+  expect(all).not.toContain('pasted_content')
+  await ui.unmount()
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+
+  // A real automated message still doesn't start one.
+  await $.turn.start({ text: '<task-notification>\n<task-id>x</task-id>\n</task-notification>', turnId: 't3' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).toContain('Footer Redesign (Hybrid C)')
+  await ui.unmount()
+})
+
+test('a message with only a screenshot starts a new task, and its plan is checked off', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('prompt.submit', (_: unknown, e: unknown) => e as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: "Your version doesn't match the mockup.", turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+
+  // The screenshot, no words.
+  await $.prompt.submit({ text: '', wait: false, attachments: [{ kind: 'image' }] } as never)
+  await $.turn.start({ text: '', turnId: 't2' })
+  await plan($, [
+    { content: 'Switch the percentage to title size', status: 'in_progress' },
+    { content: 'Update the test', status: 'pending' },
+  ], 'p1')
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'plan')) === '▸') await ui.press({ key: 'sec-plan' } as never)
+  const all = await textOf(ui)
+  expect(all).toContain('Sent an image') // its own task, not the last message's
+  expect(all).not.toContain("Your version doesn't match the mockup.")
+  expect(all).toContain('1 of 2 complete') // the step in progress was checked off
+  expect(all).not.toMatch(/title size \| Working/)
+  await ui.unmount()
+
+  // A continuation (no message at all) still doesn't start a task.
+  await $.turn.start({ text: '', turnId: 't3' })
+  const again = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(again)).toContain('Sent an image')
+  await again.unmount()
+})
+
 test('a step left in progress is checked off when the reply ends, but not when it was stopped', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)

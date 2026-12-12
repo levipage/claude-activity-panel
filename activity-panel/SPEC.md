@@ -101,6 +101,11 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - Live clocks are their own small components, so the panel doesn't redraw every second.
 - Narrow (< 60 cells): the plan drops its Agent column.
 
+## Which messages start a task
+
+- Every message the person sends starts a new task, typed or not: a message with only an image (a screenshot) reaches `turn.start` with no text, as a continuation does, so `prompt.submit` (attachments, no text, no command, not mid-turn) marks it. Its title is "Sent an image" ("Sent N images"). A continuation with no message still doesn't start one.
+- Messages the app or a background job sends start with a tag (`<task-notification>`, `<system-reminder>`…) and are not tasks. Pasted text arrives wrapped in `<pasted_content>`, but it is the person's own message: it starts a task, titled by the paste's first line (without the wrapper or a leading "#").
+
 ## Compaction
 
 - `session.compact` (main conversation; not `precompute`) is timed by the mod itself: from when it starts to when it ends, however long the summary takes. A turn ending meanwhile does not finish it; the /compact prompt arriving just after it does not start a new task.
@@ -138,6 +143,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - Opened at session start only when a surface is attached ($.session.surfaces()); otherwise when one attaches (session.attach). Avoids the ui.open no-surface notice after a reload.
 
 ## Demo
+
 
 - /activity-demo shows sample data exactly as a real task looks: no banner, no Exit control, no "(demo)" in the title. Running /activity-demo again, or starting a task, clears it.
 

@@ -191,8 +191,19 @@ const stripCd = (cmd: string): string => {
   return c
 }
 
-// Messages the app or a background job sends start with a tag.
-const isMachine = (text: string): boolean => /^\s*<[a-z][\w-]*[\s>]/i.test(text)
+// Messages the app or a background job sends start with a tag. Text the person pasted
+// is wrapped in one too (<pasted_content>), but it is their own message.
+const PASTED = /<\/?pasted_content\b[^>]*>/gi
+const isMachine = (text: string): boolean => /^\s*<[a-z][\w-]*[\s>]/i.test(text.replace(PASTED, ''))
+
+// A message's title: its first line of text, the paste's own words when it is a paste
+// (without the wrapper or a leading Markdown heading mark).
+const messageTitle = (text: string): string => {
+  const plain = text.replace(PASTED, '')
+  const line = plain.split('\n').map(l => l.trim()).find(l => l !== '') ?? ''
+
+  return line.replace(/^#+\s*/, '')
+}
 
 const connectorName = (server: string): string | undefined => {
   if (server.startsWith('ccd_') || server === 'plugin-authoring') return undefined
@@ -375,6 +386,8 @@ let durations: Durations = {}
 let lastAgentPoll = 0
 let lastRefresh = 0
 let lastChoiceSync = 0
+// How many images the last message carried when it had no text (0 otherwise).
+let imagesOnly = 0
 
 // Picks up open/folded choices made in other chats since this one started: every chat
 // keeps its own copy of them, so without this a section the person opened elsewhere
@@ -1064,6 +1077,18 @@ export const register: Register = on => {
     return { text: 'Activity panel opened.' }
   })
 
+  // A message the person sends with images and no text: noted for the turn it starts.
+  // Observe only. (Not a slash command, not one the person doesn't see as typed, and
+  // not one delivered into a turn already running.)
+  on('prompt.submit', async ($, e, next) => {
+    const out = await next(e)
+    if (e.text.trim() === '' && !e.command && !e.isMeta && !e.turnId && (e.attachments?.length ?? 0) > 0) {
+      imagesOnly = e.attachments?.length ?? 0
+    }
+
+    return out
+  }).catch(($, e, next) => next(e))
+
   on('turn.start', async ($, e, next) => {
     const out = await next(e)
     if (e.agentId !== undefined) {
@@ -1072,6 +1097,10 @@ export const register: Register = on => {
 
       return out
     }
+    // A message with only an image (a screenshot) reaches turn.start with no text, as a
+    // continuation does; prompt.submit noted whether the person sent one. Taken once.
+    const images = imagesOnly
+    imagesOnly = 0
     try {
       await syncChoices($).catch(() => undefined)
       const t = await $.clock.now()
@@ -1084,7 +1113,8 @@ export const register: Register = on => {
       if (s.compactingSince !== undefined) return out
       if (s.isCompaction && s.endedAt !== undefined && t - s.endedAt < 15_000 && COMPACT_TITLE.test(e.text)) return out
       // A new task replaces the last one, and always replaces demo data.
-      if (s.startedAt === undefined || s.isDemo || (s.endedAt !== undefined && e.text !== '')) {
+      const isMessage = e.text !== '' || images > 0
+      if (s.startedAt === undefined || s.isDemo || (s.endedAt !== undefined && isMessage)) {
         let model: string | undefined
         try {
           model = await $.session.model()
@@ -1116,7 +1146,7 @@ export const register: Register = on => {
           // Where the title is cut is the panel's job: it wraps to two lines at the
           // pane's current width and ends in "…" only past that. 300 characters is
           // only a safety net for a very long first message, never the visible limit.
-          title: redact(firstLine(e.text || 'Continuing', 300)),
+          title: redact(firstLine(messageTitle(e.text) || (images ? `Sent ${images === 1 ? 'an image' : `${images} images`}` : 'Continuing'), 300)),
           // Background work outlives the message that started it: carry it over.
           background: s.isDemo ? undefined : s.background,
           startedAt: t,
