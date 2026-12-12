@@ -190,6 +190,10 @@ const gauge = (pct: number, width: number): string => {
 const EFFORT_CELLS: Record<string, number> = { low: 1, medium: 2, high: 3, xhigh: 4, max: 4 }
 
 const usd = (n: number): string => (n >= 100 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`)
+// A share of a limit: whole points from 1 up, one decimal below ("0.6"), "0" for none.
+const pctText = (p: number): string => (p >= 1 ? `${Math.round(p)}` : p > 0 ? p.toFixed(1) : '0')
+// A token count for one agent: exact below 1,000 ("842"), one decimal below 10k ("6.1k").
+const agentTokensText = (n: number): string => (n < 1000 ? `${n}` : n < 10_000 ? `${(n / 1000).toFixed(1)}k` : kTokens(n))
 
 const limitShort = (kind: string): string =>
   /five|5h|session/i.test(kind) ? '5h' : /seven|week|7d/i.test(kind) ? '7d' : kind.slice(0, 6)
@@ -743,7 +747,17 @@ function buildDemo(real: Snap, t: number): Snap {
     // The session's own settings, never made up: absent ones are left out.
     mainEffort: real.mainEffort,
     permissionMode: real.permissionMode,
-    usage: { ...real.usage, tokens: 12_400, cachedTokens: 311_000, mainTokens: 9_800, requests: 7 },
+    // Sample tokens per agent (they add up to the task's); the limits stay the real ones,
+    // and the task "started" 12 points lower on the 5-hour window, for its share.
+    usage: {
+      ...real.usage,
+      tokens: 131_000,
+      cachedTokens: 311_000,
+      mainTokens: 48_000,
+      requests: 7,
+      agentTokens: { main: 48_000, 'demo-reviewer': 22_000, 'demo-explore': 31_000, 'demo-explore-2': 18_000, 'demo-explore-3': 12_000 },
+    },
+    limitsAtStart: real.usage.limits.map(l => (/five|5h|session/i.test(l.kind) ? { ...l, pct: Math.max(0, l.pct - 12) } : l)),
     steps: [
       { title: 'Find where the redirect is set', status: 'completed', startedAt: ago(374), endedAt: ago(283) },
       { title: 'Fix session handling', status: 'completed', startedAt: ago(283), endedAt: ago(143) },
@@ -814,8 +828,11 @@ async function noteUsage($: EngineInterface, u: UsageCounts, agentId?: string) {
   const input = u.input_tokens ?? 0
   const uncached = input >= read_ + made ? input - read_ - made : input
   const fresh = uncached + (u.output_tokens ?? 0) + made
+  const who = agentId ?? 'main'
+  // Counted after Main's reply too: helpers left running in the background (and Main's
+  // turns on their results) are still this task's work, until the next task starts.
   await update($, snap, s =>
-    s.startedAt === undefined || s.endedAt !== undefined || s.isDemo
+    s.startedAt === undefined || s.isDemo
       ? s
       : {
           ...s,
@@ -824,6 +841,7 @@ async function noteUsage($: EngineInterface, u: UsageCounts, agentId?: string) {
             tokens: s.usage.tokens + fresh,
             cachedTokens: s.usage.cachedTokens + read_,
             mainTokens: s.usage.mainTokens + (agentId === undefined ? fresh : 0),
+            agentTokens: { ...s.usage.agentTokens, [who]: (s.usage.agentTokens?.[who] ?? 0) + fresh },
           },
         },
   )
@@ -995,6 +1013,47 @@ async function noteGitChanges($: EngineInterface, startedAt: number | undefined)
   })
 }
 
+// How much of a limit the task used, in percentage points: the 5-hour window, else a
+// spending cap, as reported now against when the task started. Undefined when either
+// reading is missing, or when the window reset meanwhile (the two can't be compared).
+const limitUse = (s: Snap): { kind: string; pct: number } | undefined => {
+  const pick = (ls: Limit[]) => ls.find(l => /five|5h|session/i.test(l.kind)) ?? ls.find(l => /spend/i.test(l.kind))
+  const now = pick(s.usage.limits)
+  const was = now && (s.limitsAtStart ?? []).find(l => l.kind === now.kind)
+  if (!now || !was) return undefined
+  const a = was.resetsAt ? Date.parse(was.resetsAt) : NaN
+  const b = now.resetsAt ? Date.parse(now.resetsAt) : NaN
+  if (Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) > 60_000) return undefined
+  const d = now.pct - was.pct
+  if (d < 0) return undefined
+
+  return { kind: now.kind, pct: Math.round(d * 10) / 10 }
+}
+
+// A plan with a 5-hour window measures a task in it; dollars are for plans billed by
+// spend (no 5-hour window reported), never mixed in where one is.
+const hasFiveHour = (ls: Limit[]): boolean => ls.some(l => /five|5h|session/i.test(l.kind))
+
+// The task's cost so far, as /cost estimates it; undefined where the host keeps none.
+const taskCost = (s: Snap): number | undefined =>
+  s.usage.costUsd !== undefined && s.costAtStart !== undefined ? Math.max(0, s.usage.costUsd - s.costAtStart) : undefined
+
+// Work after Main's reply (background helpers, Main's turns on their results) adds to
+// the finished task's figures: its Recent entry takes them too.
+async function patchRecentUsage($: EngineInterface) {
+  const s = await read($, snap)
+  if (s.startedAt === undefined || s.endedAt === undefined || !s.summary || s.isDemo) return
+  const use = limitUse(s)
+  const fresh = { tokens: s.usage.tokens, costUsd: taskCost(s), limitPct: use?.pct, limitKind: use?.kind }
+  const list = await read($, recent)
+  const at = list.findIndex(r => r.startedAt === s.startedAt)
+  const old = at >= 0 ? list[at] : undefined
+  if (!old || (old.tokens === fresh.tokens && old.limitPct === fresh.limitPct && old.costUsd === fresh.costUsd)) return
+  const startedAt = s.startedAt
+  await update($, snap, x => (x.startedAt === startedAt && x.summary ? { ...x, summary: { ...x.summary, ...fresh } } : x))
+  await saveRecent($, { ...old, ...fresh })
+}
+
 // The finished task's Recent entry takes the changed-file count Git found after it.
 async function patchRecentFiles($: EngineInterface, startedAt: number | undefined) {
   const s = await read($, snap)
@@ -1079,10 +1138,10 @@ async function finishTask($: EngineInterface, reason?: EndReason) {
         files: s.files.filter(f => f.isChanged && !isTempPath(f.path)).length,
         agents: s.agents.length,
         tokens: s.usage.tokens,
-        costUsd:
-          s.usage.costUsd !== undefined && s.costAtStart !== undefined
-            ? Math.max(0, s.usage.costUsd - s.costAtStart)
-            : undefined,
+        costUsd: taskCost(s),
+        isBilled: hasFiveHour(s.usage.limits) ? undefined : true,
+        limitPct: limitUse(s)?.pct,
+        limitKind: limitUse(s)?.kind,
         unresolved,
         fixed,
         used: s.inPlay.map(p => `${p.kind} ${p.name}`),
@@ -1568,6 +1627,7 @@ export const register: Register = on => {
           mainEffort: s.isDemo ? undefined : s.mainEffort,
           permissionMode: s.isDemo ? undefined : s.permissionMode,
           costAtStart: u?.cost?.usd,
+          limitsAtStart: (u?.rateLimits ?? []).map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt })),
           ctxStaleAbove: s.ctxStaleAbove,
           usage: {
             ...EMPTY.usage,
@@ -1712,6 +1772,8 @@ export const register: Register = on => {
         }
         // Show it Done soon rather than at the next poll.
         void pollAgents($).catch(() => undefined)
+        // A background helper ending after Main's reply: the finished task's figures grow.
+        if (before.endedAt !== undefined) void refreshUsage($).then(() => patchRecentUsage($)).catch(() => undefined)
       }
       if (!isOpen) {
         // A turn outside any task (an automated message): refresh the meters, and tick
@@ -1721,6 +1783,7 @@ export const register: Register = on => {
           // Helpers' latest status first, so a step whose helper has finished isn't held.
           await pollAgents($).catch(() => undefined)
           await finishAutomatedTurn($, reason).catch(() => undefined)
+          await patchRecentUsage($).catch(() => undefined)
         }
 
         return out
@@ -2247,8 +2310,6 @@ export const register: Register = on => {
       .map(k => s.actions.filter(x => x.key === k && x.status !== 'running').at(-1))
       .filter((a): a is Action => a !== undefined)
     const openIds = new Set(openFailures.map(a => a.id))
-    const showCost = s.usage.limits.length === 0
-    const cost = showCost && s.usage.costUsd !== undefined && s.costAtStart !== undefined ? Math.max(0, s.usage.costUsd - s.costAtStart) : undefined
     // Temporary files are never the task's work, even ones recorded by an older version.
     const changed = s.files.filter(f => f.isChanged && !isTempPath(f.path))
     const readOnly = s.files.filter(f => !f.isChanged && !isTempPath(f.path))
@@ -2385,8 +2446,28 @@ export const register: Register = on => {
     const outcome = isDone && !s.isCompaction && (
       <Text color={C.sub} wrap="truncate-end">
         {plural(changed.length, 'file')} changed · <Text color={openFailures.length ? C.red : C.sub}>{openFailures.length} unresolved</Text>
-        {s.usage.tokens ? ` · ~${kTokens(s.usage.tokens)} new tokens` : ''}
-        {cost !== undefined ? ` · ~${usd(cost)}` : ''}
+      </Text>
+    )
+    // What the task used, on a line of its own: its new tokens (all agents', background
+    // ones after the reply too), then how much of the 5-hour limit that was; on a plan
+    // billed in dollars, the estimated cost and its share of a spending cap. No + or -:
+    // the share is written out. "~" when another chat's task overlapped this one (the
+    // limits are the account's, so that task's use is in the figure too).
+    const recentNow = await read($, recent)
+    const overlaps = (from: number, to: number) => recentNow.some(r => r.startedAt !== from && r.startedAt < to && r.endedAt > from)
+    const use = isDone && !s.isCompaction ? limitUse(s) : undefined
+    const costNow = isDone && !s.isCompaction ? taskCost(s) : undefined
+    const approx = s.startedAt !== undefined && overlaps(s.startedAt, s.endedAt ?? t) ? '~' : ''
+    const isSpend = use !== undefined && /spend/i.test(use.kind)
+    const usageParts = [
+      s.usage.tokens ? `Used ~${kTokens(s.usage.tokens)} tokens` : '',
+      use && !isSpend ? `${approx}${pctText(use.pct)}% of your 5-hour limit` : '',
+      !hasFiveHour(s.usage.limits) && costNow !== undefined ? `~${usd(costNow)}` : '',
+      use && isSpend ? `${approx}${pctText(use.pct)}% of your spending limit` : '',
+    ].filter(Boolean)
+    const usageLine = isDone && !s.isCompaction && usageParts.length > 0 && (
+      <Text color={C.sub} wrap="truncate-end">
+        {usageParts.join(' · ')}
       </Text>
     )
 
@@ -2633,6 +2714,9 @@ export const register: Register = on => {
         </Box>
       )
     }
+    // Each agent's new tokens in this task (Main's included), as counted per request.
+    const tokensOf = (a: AgentRow): number | undefined => s.usage.agentTokens?.[a.id] ?? (a.id === 'main' && s.usage.mainTokens ? s.usage.mainTokens : undefined)
+    const agentTokW = Math.max(4, ...all.map(a => (tokensOf(a) !== undefined ? agentTokensText(tokensOf(a) ?? 0).length : 0)))
     const agentEntry = (a: AgentRow) => {
       const st = statusOfAgent(a)
       const ended = a.status === 'done' || a.status === 'failed'
@@ -2677,8 +2761,22 @@ export const register: Register = on => {
                 {work.text}
               </Text>
             </Box>
-            <Box width={statusW + agentTimeW} flexShrink={0} flexDirection="column" justifyContent="center">
-              {showTimeline ? timeline(a) : ''}
+            {/* The timeline, then the agent's new tokens, right-aligned under its time:
+                a bare count ("22k") reads as tokens, as everywhere in Claude. None shown
+                for an agent with no reading (heard only before a reload). */}
+            <Box width={statusW + agentTimeW} flexShrink={0} gap={1} alignItems="center">
+              <Box flexGrow={1} flexShrink={1} minWidth={0} flexDirection="column" justifyContent="center">
+                {showTimeline ? timeline(a) : ''}
+              </Box>
+              <Box width={agentTokW} flexShrink={0} justifyContent="flex-end">
+                {tokensOf(a) !== undefined ? (
+                  <Text mono color={C.sub}>
+                    {agentTokensText(tokensOf(a) ?? 0)}
+                  </Text>
+                ) : (
+                  ''
+                )}
+              </Box>
             </Box>
           </Box>
         </Box>
@@ -2916,6 +3014,18 @@ export const register: Register = on => {
       )
     }
     const recentList = await read($, recent)
+    // What each task used: "5h 12%" (its share of the 5-hour limit, the limit named, no
+    // sign), "~" when another chat's task overlapped it; on a dollar-billed plan, "$4.20".
+    const recentUse = (r: Summary): string => {
+      if (r.limitPct !== undefined && r.limitKind && !/spend/i.test(r.limitKind)) {
+        const approx = recentList.some(o => o.startedAt !== r.startedAt && o.startedAt < r.endedAt && o.endedAt > r.startedAt) ? '~' : ''
+
+        return `5h ${approx}${pctText(r.limitPct)}%`
+      }
+
+      return r.isBilled && r.costUsd !== undefined ? usd(r.costUsd) : ''
+    }
+    const recentUseW = Math.max(0, ...recentList.map(r => recentUse(r).length))
     const recentBody = () => (
       <Box flexDirection="column">
         {recentList.length === 0 && <Text color={C.sub}>No finished tasks yet.</Text>}
@@ -2934,6 +3044,13 @@ export const register: Register = on => {
             {r.unresolved ? (
               <Box flexShrink={0}>
                 <Text color={C.sub}>{r.unresolved} unresolved</Text>
+              </Box>
+            ) : null}
+            {recentUseW > 0 ? (
+              <Box width={recentUseW} flexShrink={0} justifyContent="flex-end">
+                <Text mono color={C.sub}>
+                  {recentUse(r)}
+                </Text>
               </Box>
             ) : null}
             <Box flexShrink={0}>
@@ -3206,6 +3323,7 @@ export const register: Register = on => {
         {stall}
         {title}
         {outcome}
+        {usageLine}
         <Box flexDirection="column">{sections}</Box>
         {footer}
       </Box>

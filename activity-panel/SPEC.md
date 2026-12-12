@@ -248,3 +248,13 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## Past actions
 
 - An agent's last action shows as All actions words it ("npm test", "Read session.ts"), in gray (#969696), with no "Last action ·" prefix: a live action always reads in the present ("Running npm test", "Reading session.ts", from the panel's own fixed list) and in white, so anything else is past. Past-tense verbs were considered and dropped: MCP and app tools only have a raw tool name, so they couldn't all be conjugated.
+
+## What a task used
+
+- **Each agent's tokens:** on its second row, right-aligned under its time, after its timeline: the new tokens it used in this task (as the summary counts them: fresh input, cache writes and output, not re-reads of cached context), counted per model request by agent id. A bare count ("842", "6.1k", "22k"): read as tokens, as everywhere in Claude. They add up to the task's total. Shown in the terminal and narrow panels too, where timelines are hidden; none for an agent with no reading.
+- **The task's line:** under "N files changed · N unresolved", its own line: "Used ~131k tokens · 12% of your 5-hour limit". The share is the 5-hour window's percentage now against when the task started, written out (no + or −: "+12%" and "−12%" both made people stop to work out the sign). Weekly left out: one task rarely moves it a point; the footer has it. On a plan billed in dollars (no 5-hour window reported): "~$4.20", and "· 0.6% of your spending limit" when a spending cap is reported. Dollars never show on a plan with a 5-hour window.
+- **Recent tasks:** each row "5h 12%" (the limit named, no sign), or "$4.20" on a dollar plan, before the duration.
+- **"~":** another chat's task overlapped this one (the limits are the account's, so its use is in the figure).
+- **No figure** when the window reset during the task (its reset time moved), or a reading is missing: never a guess.
+- **After Main's reply:** tokens keep counting until the next task (background helpers, Main's turns on their results); the finished task's line and its Recent entry take the new figures when a background helper ends or an automated turn finishes.
+- Output tokens alone were considered and dropped: most of a task's work is input, so they understate it and don't track limits. A per-agent share of the limit ("~9%") was dropped too: "9% of what?", and it could only be estimated.

@@ -34,7 +34,8 @@ let opens = 0
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 // `store`, when given, is the store every chat shares (a plain map), so a test can
 // play another chat's writes into it.
-const engine = (on: any, agents: unknown[] | (() => unknown[]) = [], store?: Map<string, unknown>) => {
+// `usage`, when given, answers session.usage (so a test can move the limits or cost).
+const engine = (on: any, agents: unknown[] | (() => unknown[]) = [], store?: Map<string, unknown>, usage?: () => unknown) => {
   on('clock.now', () => ({ value: (clock += 1000) }))
   on('command.register', () => ({ value: { command: 'activity' } }))
   on('ui.open', () => ((opens += 1), { value: { isPlaced: true } }))
@@ -42,7 +43,7 @@ const engine = (on: any, agents: unknown[] | (() => unknown[]) = [], store?: Map
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('session.surfaces', () => ({ value: ['desktop'] }))
   on('session.usage', () => ({
-    value: { startedAt: 0, context: { window: 200000, percent: 41, tokens: 82000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 28 }], cost: { usd: 1 } },
+    value: usage ? usage() : { startedAt: 0, context: { window: 200000, percent: 41, tokens: 82000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 28 }], cost: { usd: 1 } },
   }))
   on('agent.list', () => ({ value: typeof agents === 'function' ? agents() : agents }))
   on('store.set', (_: unknown, e: { key: string; value: unknown }) => (store?.set(e.key, e.value), { value: undefined }))
@@ -2623,5 +2624,169 @@ test('timelines: none for Main alone, in the terminal, or in a narrow panel', as
   await ui.unmount()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await bar(ui, 'ag1')).toBeTruthy()
+  await ui.unmount()
+})
+
+// ---------- What a task used ----------
+
+// One model request answered, by Main or a helper, with these new tokens (all fresh input).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const request = async ($: any, tokens: number, agentId?: string) => {
+  nextUsage = { input_tokens: tokens, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  nextTurn = agentId ? 'a1' : 't1'
+  const stream = $.turn.step({ turnId: nextTurn, index: 0, model: 'claude-opus-5-5', messageCount: 1, ...(agentId ? { agentId } : {}) })
+  for await (const _ of stream) void _
+}
+let nextUsage: unknown
+// The panel's text with Recent tasks open (it starts folded on a finished task).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const withRecent = async (ui: any): Promise<string> => {
+  if ((await arrow(ui, 'recent')) === '⯈') await ui.press({ key: 'sec-recent' } as never)
+
+  return textOf(ui)
+}
+let nextTurn = 't1'
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const answersRequests = (on: any) =>
+  on('turn.step', async function* () {
+    return { turnId: nextTurn, index: 0, answer: '', toolUses: [], stopReason: 'end_turn', usage: nextUsage }
+  } as never)
+type Reading = { five?: number; resetsAt?: string; spend?: number; usd?: number }
+const reading = (r: Reading) => () => ({
+  startedAt: 0,
+  context: { window: 200000, percent: 41, tokens: 82000 },
+  rateLimits: [
+    ...(r.five !== undefined ? [{ kind: 'five_hour', percentUsed: r.five, resetsAt: r.resetsAt }] : []),
+    ...(r.spend !== undefined ? [{ kind: 'spend_limit', percentUsed: r.spend }] : []),
+  ],
+  ...(r.usd !== undefined ? { cost: { usd: r.usd } } : {}),
+})
+
+test("each agent shows its own new tokens; the task's line adds them up, the 5-hour share written out", async ($, on) => {
+  let now: Reading = { five: 28, usd: 1 }
+  let agents: unknown[] = [EXPLORE]
+  engine(on, () => agents, new Map(), () => reading(now)())
+  answersRequests(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix the redirect', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'c1' })
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  await request($, 5_100)
+  await request($, 842, 'ag1')
+  agents = [DONE_EXPLORE]
+  await helperEnds($, 'ag1', 'a1', 'Found it.')
+  now = { five: 40, usd: 3 }
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toMatch(/Main · Opus[^]*\| 5\.1k/)
+  expect(all).toMatch(/Explore · Look around[^]*\| 842/)
+  expect(all).toContain('Used ~6k tokens · 12% of your 5-hour limit')
+  expect(all).not.toMatch(/Weekly \+|\+12%|\$3|\$2/) // no sign, no weekly, no dollars on this plan
+  expect(await withRecent(ui)).toMatch(/Fix the redirect \| 5h 12% \| \d+:\d\d/) // Recent tasks
+  await ui.unmount()
+})
+
+test("a background helper's tokens after Main's reply still count, and reach Recent tasks", async ($, on) => {
+  let agents: unknown[] = [EXPLORE]
+  const store = new Map<string, unknown>()
+  engine(on, () => agents, store, reading({ five: 10 }))
+  answersRequests(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Review it', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'c1' })
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  await request($, 2_000)
+  await $.turn.complete({ answer: 'Started a review.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await settle()
+  await request($, 40_000, 'ag1') // the helper keeps working after the reply
+  agents = [DONE_EXPLORE]
+  await helperEnds($, 'ag1', 'a1', 'No issues found.')
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('Used ~42k tokens')
+  expect(all).toMatch(/Explore · Look around[^]*\| 40k/)
+  await ui.unmount()
+  const saved = (store.get('recent') as { title: string; tokens: number }[]).find(r => r.title === 'Review it')
+  expect(saved?.tokens).toBe(42_000)
+})
+
+test('a 5-hour window that reset during the task shows no share, and no dollars instead', async ($, on) => {
+  let now: Reading = { five: 80, resetsAt: '2030-01-01T10:00:00Z', usd: 1 }
+  engine(on, [], new Map(), () => reading(now)())
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Across a reset', turnId: 't1' })
+  now = { five: 5, resetsAt: '2030-01-01T15:00:00Z', usd: 4 }
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).not.toContain('5-hour limit')
+  expect(all).not.toContain('$')
+  await ui.unmount()
+})
+
+test('a plan billed in dollars shows the cost, and its share of a spending limit', async ($, on) => {
+  let now: Reading = { spend: 12, usd: 10 }
+  engine(on, [], new Map(), () => reading(now)())
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Billed task', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'c1' }) // some work, so it is kept in Recent tasks
+  now = { spend: 12.6, usd: 14.2 }
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  let all = await textOf(ui)
+  expect(all).toContain('~$4.20 · 0.6% of your spending limit')
+  expect(await withRecent(ui)).toMatch(/Billed task \| \$4\.20 \|/)
+  await ui.unmount()
+  // No limit reported at all: the cost alone.
+  now = { usd: 20 }
+  await $.turn.start({ text: 'Unlimited task', turnId: 't2' })
+  now = { usd: 21.5 }
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).toContain('~$1.50')
+  expect(all).not.toContain('spending limit')
+  await ui.unmount()
+})
+
+test("another chat's overlapping task marks the share approximate", async ($, on) => {
+  let now: Reading = { five: 20 }
+  const store = new Map<string, unknown>()
+  store.set('recent', [{ title: 'Other chat task', startedAt: 1, endedAt: 9_000_000_000_000, files: 0, agents: 0, tokens: 0, unresolved: 0, fixed: 0, used: [] }])
+  engine(on, [], store, () => reading(now)())
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'At the same time', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'c1' })
+  now = { five: 25 }
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('~5% of your 5-hour limit')
+  expect(await withRecent(ui)).toMatch(/At the same time \| 5h ~5%/)
+  await ui.unmount()
+})
+
+test('agent token counts stay in the terminal and in a narrow panel, where timelines are hidden', async ($, on) => {
+  engine(on, [EXPLORE])
+  answersRequests(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Narrow', turnId: 't1' })
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  await request($, 1_234, 'ag1')
+  await settle()
+  const term = await $.ui.mount({ ...WIDE, surface: 'terminal' })
+  expect(await textOf(term)).toMatch(/Explore · Look around[^]*\| 1\.2k/)
+  await term.unmount()
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 50 }, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/Explore · Look around[^]*1\.2k/)
   await ui.unmount()
 })

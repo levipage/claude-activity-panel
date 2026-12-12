@@ -75,6 +75,11 @@ export type Usage = {
   tokens: number
   cachedTokens: number
   mainTokens: number
+  /**
+   * New tokens (as `tokens` counts them) by agent: 'main' or a helper's id. They add up
+   * to `tokens`.
+   */
+  agentTokens?: Record<string, number>
 }
 
 export type Summary = {
@@ -90,6 +95,15 @@ export type Summary = {
   used: string[]
   /** The reply ended on an API error or a refusal, not with its work done. */
   failed?: boolean
+  /**
+   * How much of a limit the task used, in percentage points: the 5-hour window, else a
+   * spending cap (`limitKind` as the engine names it). Absent when unknown or when the
+   * window reset during the task.
+   */
+  limitPct?: number
+  limitKind?: string
+  /** No 5-hour window was reported: a plan billed by spend, measured in dollars. */
+  isBilled?: true
 }
 
 export type Snap = {
@@ -144,6 +158,8 @@ export type Snap = {
   planCarried?: boolean
   permissionMode?: string
   costAtStart?: number
+  /** The limits as last reported when the task started, to tell how much of them it used. */
+  limitsAtStart?: Limit[]
   summary?: Summary
   /** When the conversation started compacting; set only while it runs. */
   compactingSince?: number
