@@ -1023,7 +1023,7 @@ async function finishTask($: EngineInterface, reason?: EndReason) {
         title: s.title ?? 'Task',
         startedAt: s.startedAt,
         endedAt: t,
-        files: s.files.filter(f => f.isChanged).length,
+        files: s.files.filter(f => f.isChanged && !isTempPath(f.path)).length,
         agents: s.agents.length,
         tokens: s.usage.tokens,
         costUsd:
@@ -2088,7 +2088,7 @@ export const register: Register = on => {
                 {label}
               </Text>
             </Box>
-            <Box flexShrink={1}>
+            <Box flexShrink={1} minWidth={0}>
               <Text color={color ?? summaryColor ?? C.sub} bold={!!color} wrap="truncate-end">
                 {summary}
               </Text>
@@ -2144,8 +2144,9 @@ export const register: Register = on => {
     const openIds = new Set(openFailures.map(a => a.id))
     const showCost = s.usage.limits.length === 0
     const cost = showCost && s.usage.costUsd !== undefined && s.costAtStart !== undefined ? Math.max(0, s.usage.costUsd - s.costAtStart) : undefined
-    const changed = s.files.filter(f => f.isChanged)
-    const readOnly = s.files.filter(f => !f.isChanged)
+    // Temporary files are never the task's work, even ones recorded by an older version.
+    const changed = s.files.filter(f => f.isChanged && !isTempPath(f.path))
+    const readOnly = s.files.filter(f => !f.isChanged && !isTempPath(f.path))
 
     if (placement === 'widget') {
       return (
@@ -2221,7 +2222,7 @@ export const register: Register = on => {
 
           return (
             <Box key={`ask-${i}`} backgroundColor={C.box} paddingX={2} paddingY={1} justifyContent="space-between" alignItems="center" gap={2}>
-              <Box flexDirection="column" flexShrink={1}>
+              <Box flexDirection="column" flexShrink={1} minWidth={0}>
                 <Box gap={1}>
                   <Text bold color={identity(agent)}>
                     {w.who}
@@ -2534,7 +2535,7 @@ export const register: Register = on => {
       <Box flexDirection="column">
         {bg.map(b => (
           <Box key={`bg-${b.id}`} gap={2} justifyContent="space-between">
-            <Box flexShrink={1}>
+            <Box flexShrink={1} minWidth={0}>
               <Text color={C.text} wrap="truncate-end">
                 {b.label}
               </Text>
@@ -2616,7 +2617,7 @@ export const register: Register = on => {
               return (
               <Box key={`f-${f.path}`} flexDirection="column">
               <Box gap={2}>
-                <Box flexGrow={1} flexShrink={1}>
+                <Box flexGrow={1} flexShrink={1} minWidth={0}>
                   <Text mono color={C.text} wrap="truncate-middle">
                     {shortPath(f.path)}
                   </Text>
@@ -2715,7 +2716,7 @@ export const register: Register = on => {
                     {iconFor(a.tool)}
                   </Text>
                 </Box>
-                <Box flexGrow={1} flexShrink={1}>
+                <Box flexGrow={1} flexShrink={1} minWidth={0}>
                   <Text mono color={isOpenFail ? C.red : C.sub} wrap="truncate-end">
                     {a.label}
                   </Text>
@@ -2747,7 +2748,7 @@ export const register: Register = on => {
             <Box width={2} flexShrink={0}>
               <Text color={r.unresolved || r.failed ? C.red : C.sage}>{r.unresolved || r.failed ? '✗' : '✓'}</Text>
             </Box>
-            <Box flexGrow={1} flexShrink={1}>
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
               <Text color={C.text} wrap="truncate-end">
                 {r.title}
               </Text>
@@ -2849,9 +2850,9 @@ export const register: Register = on => {
           <Box gap={metricGap} paddingTop={1}>
             {metrics.map(m => (
               // Equal widths that still grow to fill the footer.
-              <Box key={`mt-${m.key}`} flexDirection="column" width={groupW} flexGrow={1} flexShrink={1}>
+              <Box key={`mt-${m.key}`} flexDirection="column" width={groupW} flexGrow={1} flexShrink={1} minWidth={0}>
                 <Box justifyContent="space-between" gap={1}>
-                  <Box flexShrink={1}>
+                  <Box flexShrink={1} minWidth={0}>
                     <Text color={F.label} wrap="truncate-end">
                       {m.label}
                     </Text>
@@ -2993,7 +2994,7 @@ export const register: Register = on => {
             // folded it would hide what failed. Files opens once the task is done:
             // what changed is then the thing to check.
             openFailures.length ? fold('unresolved', 'Unresolved', String(openFailures.length), true, unresolvedBody, C.red) : '',
-            s.files.length ? fold('files', 'Files', `${changed.length} changed · ${readOnly.length} read`, isDone, filesBody) : '',
+            changed.length + readOnly.length ? fold('files', 'Files', `${changed.length} changed · ${readOnly.length} read`, isDone, filesBody) : '',
             s.actions.length ? fold('actions', 'All actions', String(s.actions.length), false, actionsBody) : '',
             isDone ? fold('recent', 'Recent tasks', String(recentList.length), false, recentBody) : '',
           ]
@@ -3081,7 +3082,7 @@ export const register: Register = on => {
     const stepAt = currentStep(s.steps, s.heldSteps)
     const stepNo = stepAt >= 0 ? stepAt + 1 : s.steps.filter(x => x.status === 'completed').length
     const stepTitle = stepAt >= 0 ? s.steps[stepAt]?.title : undefined
-    const changed = s.files.filter(f => f.isChanged).length
+    const changed = s.files.filter(f => f.isChanged && !isTempPath(f.path)).length
     const ctx = s.usage.contextPct
     const ctxColor = ctx === undefined ? B.muted : ctx >= 90 ? B.red : ctx >= 75 ? B.attention : B.muted
 
