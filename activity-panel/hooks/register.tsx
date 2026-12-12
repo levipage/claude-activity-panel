@@ -1882,25 +1882,34 @@ export const register: Register = on => {
       // tie it to its row in the plan.
       return what
     }
+    // An existing estimate only, never a new one: Main's from the plan, a helper's from
+    // how long that kind of agent took before. "3–8m left", "5m left"; "running long"
+    // once a helper is past its usual time.
     const leftOf = (a: AgentRow): string => {
-      if (a.id === 'main') return etaShort
+      if (a.id === 'main') return eta ? `${eta.replace(/^about /, '').replace(/ min left$/, '')}m left` : ''
       const usual = durations[`agent:${a.name}`]?.ms
       if (!usual) return ''
       const left = usual - (t - a.startedAt)
 
-      return left > 0 ? `~${Math.max(1, Math.round(left / 60000))} min left` : 'running long'
+      return left > 0 ? `${Math.max(1, Math.round(left / 60000))}m left` : 'running long'
     }
+    // Agents' timing columns: the plan's status width, and a duration area wide enough
+    // for the longest one shown (an hour and more included), so all line up.
+    const agentTimeW = Math.max(timeW, ...all.map(a => fmt((a.endedAt ?? t) - a.startedAt).length + 1))
+    // Two lines: name · model, then status and the duration (running, total while
+    // waiting, final when done); then the work, with an estimate under the duration when
+    // one exists. The time spent waiting on the person stays in the request box.
     const agentEntry = (a: AgentRow) => {
       const st = statusOfAgent(a)
       const ended = a.status === 'done' || a.status === 'failed'
-      const w = waiting.find(x => (x.agentId ?? 'main') === a.id)
+      const isWaiting = a.status === 'waiting' || waiting.some(x => (x.agentId ?? 'main') === a.id)
       const model = modelName(a.model).split(' ')[0]
-      const left = !ended && !w ? leftOf(a) : ''
+      const left = !ended && !isWaiting ? leftOf(a) : ''
 
       return (
         <Box key={`ag-${a.id}`} flexDirection="column" paddingBottom={1}>
-          <Box justifyContent="space-between" gap={2}>
-            <Box flexShrink={1}>
+          <Box justifyContent="space-between" gap={2} alignItems="center">
+            <Box flexShrink={1} minWidth={0}>
               <Text wrap="truncate-end">
                 <Text size="heading" weight="semibold" bold color={ended ? identityDone(a) : identity(a)}>
                   {a.name}
@@ -1909,29 +1918,36 @@ export const register: Register = on => {
               </Text>
             </Box>
             <Box flexShrink={0}>
-              <Text color={st.color}>{st.text}</Text>
+              <Box width={statusW} flexShrink={0}>
+                <Text color={st.color}>{st.text}</Text>
+              </Box>
+              <Box width={agentTimeW} flexShrink={0} justifyContent="flex-end">
+                {ended ? (
+                  <Text mono color={C.sub}>
+                    {fmt((a.endedAt ?? t) - a.startedAt)}
+                  </Text>
+                ) : (
+                  clock(`ag-${a.id}`, a.startedAt, a.id === 'main' ? s.endedAt : undefined, { color: C.sub })
+                )}
+              </Box>
             </Box>
           </Box>
-          <Text color={ended ? DONE.text : C.text} wrap="truncate-end">
-            {workOf(a)}
-          </Text>
-          {ended ? (
-            <Text color={DONE.text}>Finished in {fmt((a.endedAt ?? t) - a.startedAt)}</Text>
-          ) : (
-            <Box gap={0}>
-              {clock(`ag-${a.id}`, a.startedAt, a.id === 'main' ? s.endedAt : undefined, { color: C.sub, suffix: ' elapsed', mono: false })}
-              {w ? (
-                <Box>
-                  <Text color={C.sub}> · Waiting </Text>
-                  {clock(`agw-${a.id}`, w.since, undefined, { color: C.sub, mono: false })}
-                </Box>
-              ) : left ? (
-                <Text color={left === 'running long' ? C.amber : C.sub}> · {left}</Text>
-              ) : (
-                ''
-              )}
+          <Box justifyContent="space-between" gap={2}>
+            <Box flexShrink={1} minWidth={0}>
+              <Text color={ended ? DONE.text : C.text} wrap="truncate-end">
+                {workOf(a)}
+              </Text>
             </Box>
-          )}
+            {left ? (
+              <Box flexShrink={0}>
+                <Text size="footnote" color={left === 'running long' ? C.amber : '#999999'}>
+                  {left}
+                </Text>
+              </Box>
+            ) : (
+              ''
+            )}
+          </Box>
         </Box>
       )
     }

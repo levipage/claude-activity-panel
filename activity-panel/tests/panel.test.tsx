@@ -129,7 +129,13 @@ test('waiting, multi-agent: headings Step/Agent/Status, agents in the plan, no s
   expect(all).not.toMatch(/Step \d+ ·/)
   expect(all.indexOf('Reviewer · Sonnet')).toBeLessThan(all.indexOf('Main · Opus'))
   expect(all.indexOf('Main · Opus')).toBeLessThan(all.indexOf('Explore · Haiku'))
-  expect(all).toContain('Finished in 1:02')
+  // Two lines per agent: status and duration on the name's line, no "Finished in",
+  // "elapsed" or waiting time (that stays in the request box).
+  expect(all).toMatch(/Explore · Haiku[^]*\| Done \| 1:02 \| Find callers of redirectTo/)
+  expect(all).not.toContain('Finished in')
+  expect(all).not.toContain('elapsed ·')
+  expect(all).toMatch(/Main · Opus[^]*Working[^]*Run and fix tests \| 3–8m left/) // Main's estimate under its time
+  expect(all).not.toMatch(/Review the session fix \| \d+m left/) // waiting: no estimate
   await ui.unmount()
 })
 
@@ -665,7 +671,7 @@ test('finished work recedes: done steps and agents in softer colours, active one
   await $.command.run({ command: 'activity-demo', args: '' } as never)
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await colorOf(ui, /^Find where the redirect is set$/)).toBe('#969696')
-  expect(await colorOf(ui, /^Finished in 1:02$/)).toBe('#969696')
+  expect(await colorOf(ui, /^Find callers of redirectTo$/)).toBe('#969696') // a finished agent's work
   expect(await colorOf(ui, /^Run and fix tests$/)).toBe('#ECEBE8') // the current step stays bright
   await ui.unmount()
 })
@@ -988,7 +994,7 @@ test('background agents still running from an earlier message are listed, and st
   await $.turn.start({ text: '', turnId: 'a1', agentId: 'qa' } as never) // an agent turn polls agents
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
-  expect(all).toContain('Finished in')
+  expect(all).toMatch(/qa-runner \| qa-runner \| Done \| \d+:\d\d/) // done, with its final duration
   await ui.unmount()
 })
 
@@ -1185,4 +1191,30 @@ test('debug file: nothing is written without the debug folder', async ($, on) =>
   await $.turn.start({ text: 'Check', turnId: 't1' })
   await $.turn.start({ text: '', turnId: 'a1', agentId: 'ag1' } as never)
   expect(writes).toBe(0)
+})
+
+test('agent timing: hour-plus durations fit, long names are trimmed, durations share one column', async ($, on) => {
+  const now = clock + 10_000_000
+  engine(on, [
+    { ...EXPLORE, id: 'qa', name: 'An-extremely-long-agent-name-that-would-push-the-time-off', type: 'qa-runner', startTime: now - 6_011_000, status: 'completed', taskStatus: 'completed' },
+    { ...EXPLORE, id: 'rv', type: 'reviewer', startTime: now - 90_000, status: 'running', taskStatus: 'running' },
+  ])
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  clock = now - 7_000_000
+  await $.turn.start({ text: 'Long ones', turnId: 't1' })
+  clock = now
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'qa' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toMatch(/Done \| 1:40:1\d/) // an hour and more, in full
+  type B = { props: { width?: number; justifyContent?: string }; children?: unknown }
+  const timeBoxes = ((await ui.findAll({ type: 'Box' })) as B[]).filter(b => b.props.justifyContent === 'flex-end' && typeof b.props.width === 'number')
+  const widths = timeBoxes.map(b => b.props.width ?? 0)
+  expect(Math.max(...widths)).toBeGreaterThanOrEqual(8) // room for 1:40:11
+  // The long name sits in a shrinking, trimming box, so the status and time keep their place.
+  const nameText = ((await ui.findAll({ type: 'Text' })) as { text: string; props: { wrap?: string } }[]).find(x => x.text.startsWith('An-extremely-long'))
+  expect(nameText?.props.wrap).toBe('truncate-end')
+  await ui.unmount()
 })
