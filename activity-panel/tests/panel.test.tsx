@@ -907,3 +907,38 @@ test('/activity reset puts every section back to its default', async ($, on) => 
   const bad = await $.command.run({ command: 'activity', args: 'nope' } as never)
   expect((bad as { text?: string }).text).toContain('Unknown option')
 })
+
+test('background agents still running from an earlier message are listed, and stay until they really finish', async ($, on) => {
+  // A reviewer and a QA runner started in the background before this message;
+  // an older one finished back then.
+  let qaStatus = 'running'
+  const agents = () => [
+    { ...EXPLORE, id: 'rev', type: 'code-reviewer', label: 'code-reviewer', description: 'Review the #109-#115 changes', startTime: 500_000 },
+    { ...EXPLORE, id: 'qa', type: 'qa-runner', label: 'qa-runner', description: 'QA pass for #109-#115', startTime: 600_000, status: qaStatus, taskStatus: qaStatus },
+    { ...EXPLORE, id: 'old', type: 'old-helper', label: 'old-helper', description: 'Earlier work', startTime: 400_000, status: 'completed', taskStatus: 'completed' },
+  ]
+  engine(on, agents)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: "what's still running?", turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'agents')) === '▸') await ui.press({ key: 'sec-agents' } as never)
+  let all = await textOf(ui)
+  expect(all).toContain('code-reviewer')
+  expect(all).toContain('qa-runner')
+  expect(all).not.toContain('old-helper') // finished before this message
+  // Main's reply is done, but the QA runner is still at work: not marked done.
+  expect(all).toMatch(/qa-runner[^|]*\| [^|]*\|? ?Working|qa-runner \| Working/)
+  await ui.unmount()
+
+  // It finishes later: the next poll marks it done.
+  qaStatus = 'completed'
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'qa' } as never) // an agent turn polls agents
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).toContain('Finished in')
+  await ui.unmount()
+})

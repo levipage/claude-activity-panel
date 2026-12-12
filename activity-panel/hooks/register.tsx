@@ -630,7 +630,8 @@ async function finishTask($: EngineInterface) {
         ...s,
         endedAt: t,
         waiting: [],
-        agents: s.agents.map((a): AgentRow => (a.status === 'done' || a.status === 'failed' ? a : { ...a, status: 'done', endedAt: a.endedAt ?? t })),
+        // Helpers are left as they are: a background agent can still be working after
+        // Main's reply ends; polling marks it done when it really finishes.
         actions: s.actions.map((a): Action => (a.status === 'running' ? { ...a, status: 'ok', endedAt: t } : a)),
         summary,
       }
@@ -733,10 +734,9 @@ async function pollAgents($: EngineInterface) {
     const list = await $.agent.list()
     const t = await $.clock.now()
     await update($, snap, s => {
-      if (s.startedAt === undefined) return s
+      if (s.startedAt === undefined || s.isDemo) return s
       const rows = s.agents.slice()
       for (const a of list) {
-        if (a.startTime < s.startedAt - 1000) continue
         const status: AgentRow['status'] =
           a.status === 'waiting'
             ? 'waiting'
@@ -746,6 +746,11 @@ async function pollAgents($: EngineInterface) {
                 ? 'done'
                 : 'working'
         const at = rows.findIndex(r => r.id === a.id)
+        // This task's agents, plus any still running from earlier (a background agent
+        // outlives the message that started it). Ones that finished before this task
+        // began belong to an earlier task and stay out.
+        const isActive = status === 'working' || status === 'waiting'
+        if (at < 0 && !isActive && a.startTime < s.startedAt - 1000) continue
         const prev = at >= 0 ? rows[at] : undefined
         const isEnded = status === 'done' || status === 'failed'
         const row: AgentRow = {
@@ -776,8 +781,19 @@ async function pollAgents($: EngineInterface) {
 
 async function tick($: EngineInterface) {
     const s = await read($, snap)
-    if (s.startedAt === undefined || s.endedAt !== undefined) return
+    if (s.startedAt === undefined || s.isDemo) return
     const t = await $.clock.now()
+    if (s.endedAt !== undefined) {
+      // Main's reply is done, but background agents may still be at work: keep
+      // following them (every 2 s) until they all finish.
+      if (s.agents.some(a => a.status === 'working' || a.status === 'waiting') && t - lastAgentPoll > 2000) {
+        lastAgentPoll = t
+        await pollAgents($)
+        await update($, nowAtom, () => t)
+      }
+
+      return
+    }
     // Clocks tick by themselves; the panel itself refreshes only every 5 s
     // (for "ago" and time-left texts, and surfaces that can't run a clock).
     if (t - lastRefresh >= 5000) {
