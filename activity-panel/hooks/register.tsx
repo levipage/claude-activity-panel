@@ -914,7 +914,10 @@ export const register: Register = on => {
         toasted.clear()
         await update($, snap, () => ({
           ...EMPTY,
-          title: redact(firstLine(e.text || 'Continuing', 60)),
+          // Where the title is cut is the panel's job: it wraps to two lines at the
+          // pane's current width and ends in "…" only past that. 300 characters is
+          // only a safety net for a very long first message, never the visible limit.
+          title: redact(firstLine(e.text || 'Continuing', 300)),
           startedAt: t,
           mainModel: model,
           costAtStart: u?.cost?.usd,
