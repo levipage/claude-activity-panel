@@ -118,6 +118,11 @@ export type Snap = {
    * and bounded (never the whole report). Cleared when the helper starts another run.
    */
   results?: Record<string, string>
+  /**
+   * Each helper's runs in this task, by agent id: from its turn's start to its end
+   * (`to` absent while running). A resumed helper has several; the gap between is idle.
+   */
+  runs?: Record<string, { from: number; to?: number }[]>
   /** Sample data from /activity-demo, cleared by the next real task. */
   isDemo?: boolean
   /**

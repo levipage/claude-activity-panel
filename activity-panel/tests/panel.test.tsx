@@ -159,7 +159,9 @@ test("Main's second line keeps its last action between commands, not the task's 
   await $.tool.call({ tool: 'Bash', command: 'npm test', tool_use_id: 'c1' }) // ran and ended
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
-  expect(all).toMatch(/Main · Opus[^]*Last action · npm test/)
+  expect(all).toMatch(/Main · Opus[^]*\| npm test/)
+  expect(all).not.toContain('Last action')
+  expect(await colorOf(ui, /^npm test$/)).toBe('#969696') // past: gray, the live action is white
   expect(all.split('Fix the login page').length - 1).toBe(1) // the top only
   await ui.unmount()
 })
@@ -1952,7 +1954,7 @@ test("an agent's second line is its live action: present while it runs, then its
   await reading
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
-  expect(all).toContain('Last action · Read src/RemoteMessage.cs')
+  expect(all).toContain('Read src/RemoteMessage.cs')
   await ui.unmount()
 })
 
@@ -2315,7 +2317,7 @@ test('a helper held on its own work says so, and keeps its last action across ta
   await $.turn.start({ text: '', turnId: 'a2', agentId: 'cr' } as never)
   await settle()
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await textOf(ui)).toContain('Last action · Read src/history.ts')
+  expect(await textOf(ui)).toContain('Read src/history.ts')
   await ui.unmount()
   // Its own task done, it waits on background work it started.
   status = 'waiting'
@@ -2385,9 +2387,9 @@ test("a finished helper shows its report's first meaningful line, markdown remov
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
   expect(all).toMatch(/Explore · Look around[^]*Done[^]*Found 4 callers\. Two omit returnUrl, so users land on \/home\./)
-  expect(all).not.toContain('Last action · Search')
+  expect(all).not.toContain('Search "redirectTo("')
   expect(all).not.toContain('Summary')
-  expect(await colorOf(ui, /^Found 4 callers/)).toBe('#B4B4B4') // a shade above "Last action", below active agents
+  expect(await colorOf(ui, /^Found 4 callers/)).toBe('#B4B4B4') // a shade above a past action's gray, below active agents
   await ui.unmount()
 })
 
@@ -2400,14 +2402,14 @@ test('a report with nothing readable, or none, falls back to the last action', a
   await helperEnds($, 'ag1', 'a1', '# Findings\n\n```ts\nconst x = 1\n```\n| a | b |\n|---|---|\n')
   await settle()
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await textOf(ui)).toContain('Last action · Search "redirectTo("')
+  expect(await textOf(ui)).toContain('Search "redirectTo("')
   await ui.unmount()
   // An empty answer: the same.
   await $.turn.start({ text: 'x', turnId: 'a2', agentId: 'ag1' })
   await helperEnds($, 'ag1', 'a2', '')
   await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await textOf(ui)).toContain('Last action · Search "redirectTo("')
+  expect(await textOf(ui)).toContain('Search "redirectTo("')
   await ui.unmount()
 })
 
@@ -2500,5 +2502,126 @@ test('the demo shows finished helpers with their findings beside working and wai
   expect(all).toContain('Found 4 callers. Two omit the return URL.')
   expect(all).toContain('Sessions are stored in Redis with a 30-minute TTL.')
   expect(all).not.toContain('No blocking issues') // the Reviewer hasn't finished
+  await ui.unmount()
+})
+
+// ---------- Agent timelines ----------
+
+// One bar of an agent's timeline: its offset from the previous bar's end (or the left
+// edge) and its width, in whole percent of the shared axis; undefined when not drawn.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const bar = async (ui: any, id: string, i = 0): Promise<{ gap: number; width: number } | undefined> => {
+  const w = ((await ui.find({ type: 'Box', key: `tls-${id}-${i}` })) as { props: { width?: string } } | undefined)?.props.width
+  const g = ((await ui.find({ type: 'Box', key: `tlg-${id}-${i}` })) as { props: { width?: string } } | undefined)?.props.width
+
+  return w === undefined ? undefined : { gap: parseInt(g ?? '0', 10), width: parseInt(w, 10) }
+}
+
+test('timelines: one shared axis; a helper that started after another ended sits after it; running bars reach now', async ($, on) => {
+  const second = { ...EXPLORE, id: 'ag2', description: 'Look elsewhere' }
+  let agents: unknown[] = [EXPLORE]
+  await withHelper($, on, () => agents)
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  clock += 5_000 // time passes
+  agents = [DONE_EXPLORE]
+  await helperEnds($, 'ag1', 'a1', 'Done looking.')
+  clock += 5_000
+  agents = [DONE_EXPLORE, second]
+  await $.turn.start({ text: 'y', turnId: 'b1', agentId: 'ag2' })
+  clock += 5_000
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const main = await bar(ui, 'main')
+  const one = await bar(ui, 'ag1')
+  const two = await bar(ui, 'ag2')
+  expect(main && one && two).toBeTruthy()
+  expect(main!.gap + main!.width).toBe(100) // Main still at work: up to now
+  expect(two!.gap + two!.width).toBe(100) // running: up to now
+  expect(two!.gap).toBeGreaterThanOrEqual(one!.gap + one!.width - 1) // after the first ended
+  expect(one!.gap + one!.width).toBeLessThan(100) // the first has ended
+  await ui.unmount()
+})
+
+test('timelines: frozen once all work has ended; a short run stays visible', async ($, on) => {
+  let agents: unknown[] = [EXPLORE]
+  await withHelper($, on, () => agents)
+  clock += 40_000 // Main works alone a while
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  agents = [DONE_EXPLORE]
+  await helperEnds($, 'ag1', 'a1', 'Quick look.')
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await settle()
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const first = [await bar(ui, 'main'), await bar(ui, 'ag1')]
+  expect(first[1]!.width).toBeGreaterThanOrEqual(2) // a sliver, not nothing
+  await ui.unmount()
+  clock += 30_000 // later
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect([await bar(ui, 'main'), await bar(ui, 'ag1')]).toEqual(first) // unchanged
+  await ui.unmount()
+})
+
+test("timelines: a background helper runs on past Main's reply", async ($, on) => {
+  let agents: unknown[] = [EXPLORE]
+  await withHelper($, on, () => agents)
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  await $.turn.complete({ answer: 'Started a helper.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  clock += 10_000
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const main = await bar(ui, 'main')
+  const helper = await bar(ui, 'ag1')
+  expect(main!.gap + main!.width).toBeLessThan(100) // Main's reply has ended
+  expect(helper!.gap + helper!.width).toBe(100) // the helper is still at work
+  await ui.unmount()
+})
+
+test('timelines: a resumed helper shows each run, with the idle gap between left empty', async ($, on) => {
+  let agents: unknown[] = [EXPLORE]
+  await withHelper($, on, () => agents)
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  clock += 5_000
+  agents = [DONE_EXPLORE]
+  await helperEnds($, 'ag1', 'a1', 'First run.')
+  clock += 10_000 // idle
+  agents = [EXPLORE]
+  await $.turn.start({ text: 'again', turnId: 'a2', agentId: 'ag1' })
+  clock += 5_000
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const first = await bar(ui, 'ag1', 0)
+  const second = await bar(ui, 'ag1', 1)
+  expect(first && second).toBeTruthy()
+  expect(second!.gap).toBeGreaterThan(0) // the idle time between runs
+  await ui.unmount()
+})
+
+test('timelines: a helper heard only from the agent list still gets its bar (from its start time)', async ($, on) => {
+  await withHelper($, on, () => [EXPLORE])
+  // Main's reply ends, which checks the agent list; the helper's own start was never heard.
+  await $.turn.complete({ answer: 'Started a helper.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await bar(ui, 'ag1')).toBeTruthy()
+  await ui.unmount()
+})
+
+test('timelines: none for Main alone, in the terminal, or in a narrow panel', async ($, on) => {
+  let agents: unknown[] = []
+  await withHelper($, on, () => agents)
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await bar(ui, 'main')).toBeUndefined() // Main alone
+  await ui.unmount()
+  agents = [EXPLORE]
+  await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  await settle()
+  const term = await $.ui.mount({ ...WIDE, surface: 'terminal' })
+  expect(await bar(term, 'ag1')).toBeUndefined()
+  await term.unmount()
+  ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 50 }, surface: 'desktop' })
+  expect(await bar(ui, 'ag1')).toBeUndefined()
+  await ui.unmount()
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await bar(ui, 'ag1')).toBeTruthy()
   await ui.unmount()
 })

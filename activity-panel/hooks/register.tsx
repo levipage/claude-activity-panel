@@ -785,8 +785,8 @@ function buildDemo(real: Snap, t: number): Snap {
     agents: [
       { id: 'demo-reviewer', name: 'Reviewer', model: 'claude-sonnet-5-5', status: 'waiting', startedAt: ago(130), tokens: 22_000, color: 1, task: 'Review the session fix' },
       { id: 'demo-explore', name: 'Explore', model: 'claude-haiku-5-5', status: 'done', startedAt: ago(300), endedAt: ago(238), tokens: 31_000, color: 2, task: 'Find callers of redirectTo' },
-      { id: 'demo-explore-2', name: 'Explore', model: 'claude-haiku-5-5', status: 'done', startedAt: ago(300), endedAt: ago(262), tokens: 18_000, color: 3, task: 'Find where sessions are stored' },
-      { id: 'demo-explore-3', name: 'Explore', model: 'claude-haiku-5-5', status: 'done', startedAt: ago(300), endedAt: ago(271), tokens: 12_000, color: 4, task: 'Find the login routes' },
+      { id: 'demo-explore-2', name: 'Explore', model: 'claude-haiku-5-5', status: 'done', startedAt: ago(280), endedAt: ago(242), tokens: 18_000, color: 3, task: 'Find where sessions are stored' },
+      { id: 'demo-explore-3', name: 'Explore', model: 'claude-haiku-5-5', status: 'done', startedAt: ago(250), endedAt: ago(221), tokens: 12_000, color: 4, task: 'Find the login routes' },
     ],
     // The first line of each finished helper's report (the Reviewer's shows once it is done).
     results: {
@@ -1484,11 +1484,15 @@ export const register: Register = on => {
       // A new run of a helper (a resumed one too): its last report is no longer its outcome.
       const id = e.agentId
       runOf.set(id, e.turnId)
+      const at = await $.clock.now()
       await update($, snap, s => {
-        if (!s.results?.[id]) return s
-        const { [id]: _gone, ...results } = s.results
+        if (s.isDemo) return s
+        const { [id]: _gone, ...results } = s.results ?? {}
+        // A new run on its timeline (a run already open, from a start heard twice, stays).
+        const mine = s.runs?.[id] ?? []
+        const runs = mine.at(-1) && mine.at(-1)?.to === undefined ? mine : [...mine, { from: at }]
 
-        return { ...s, results }
+        return { ...s, results, runs: { ...s.runs, [id]: runs } }
       }).catch(() => undefined)
       // A helper agent just started: list it soon rather than at the next poll, without
       // holding its first request (which waits on these hooks).
@@ -1695,10 +1699,15 @@ export const register: Register = on => {
         const latest = runOf.get(id)
         if (latest === undefined || latest === e.turnId) {
           const line = why === 'answer' ? reportLine(e.answer ?? '') : ''
+          const at = await $.clock.now()
           await update($, snap, s => {
             const { [id]: _old, ...rest } = s.results ?? {}
+            // Its open run on the timeline ends here.
+            const mine = s.runs?.[id] ?? []
+            const open = mine.at(-1)
+            const runs = open && open.to === undefined ? { ...s.runs, [id]: [...mine.slice(0, -1), { ...open, to: Math.max(open.from, at) }] } : s.runs
 
-            return { ...s, results: line ? { ...rest, [id]: line } : rest }
+            return { ...s, results: line ? { ...rest, [id]: line } : rest, runs }
           })
         }
         // Show it Done soon rather than at the next poll.
@@ -2539,36 +2548,38 @@ export const register: Register = on => {
               : { text: 'Done', color: DONE.status }
     // The second line: what the agent is doing now, as its recorded actions show it.
     // An action still running reads in the present ("Reading RemoteMessage.cs"); with
-    // none running, the last one ("Last action · Read …"). Never a guess: with no
+    // none running, the last one, gray ("Read …"). Never a guess: with no
     // action recorded, a helper reads "No actions yet" (or nothing once it ended), and
     // Main its current step, as before. No step numbers: name and colour tie it to the plan.
     // A helper that finished normally (not failed, not cut off) and left a report.
     const resultOf = (a: AgentRow): string | undefined => (a.id !== 'main' && a.status === 'done' && !cut.has(a.id) ? s.results?.[a.id] : undefined)
-    const workOf = (a: AgentRow): string => {
+    // `isPast`: an action that already ended, shown gray and worded as in All actions
+    // (no "Last action ·" prefix: a live action always reads in the present, "Running …").
+    const workOf = (a: AgentRow): { text: string; isPast?: boolean } => {
       const mine = s.actions.filter(x => (a.id === 'main' ? x.agentId === undefined : x.agentId === a.id))
       const running = mine.filter(x => x.status === 'running').at(-1)
       // A command is recorded as soon as Claude asks to run it: while the person's
       // approval for this agent is pending, it hasn't run yet.
       const isAwaiting = waiting.some(w => (a.id === 'main' ? !w.agentId : w.agentId === a.id) && /^approve/i.test(w.what))
-      if (running && isAwaiting) return `Awaiting approval for ${running.label}`
-      if (running) return liveText(running)
-      if (a.isHeld && a.status === 'working') return 'Waiting on work it started'
+      if (running && isAwaiting) return { text: `Awaiting approval for ${running.label}` }
+      if (running) return { text: liveText(running) }
+      if (a.isHeld && a.status === 'working') return { text: 'Waiting on work it started' }
       // A finished helper: what its report says (its first meaningful line).
       const result = resultOf(a)
-      if (result) return result
+      if (result) return { text: result }
       // Its last action, in this task or (for a helper still at work from earlier) the last
       // one this chat saw it take. Main too: falling back to its step (or the task's title)
       // between commands made the line flip on every command.
       const last = mine.at(-1)?.label ?? (a.id === 'main' ? undefined : lastActionOf.get(a.id))
-      if (last) return `Last action · ${last}`
+      if (last) return { text: last, isPast: true }
       // Main before its first action: its current step, else the task's title.
       if (a.id === 'main') {
         const step = stepOf(a)
 
-        return (step !== undefined ? s.steps[step]?.title : undefined) ?? s.title ?? ''
+        return { text: (step !== undefined ? s.steps[step]?.title : undefined) ?? s.title ?? '' }
       }
 
-      return a.status === 'working' || a.status === 'waiting' ? 'No actions yet' : ''
+      return { text: a.status === 'working' || a.status === 'waiting' ? 'No actions yet' : '' }
     }
     // Agents' timing columns: the plan's status width, and a duration area wide enough
     // for the longest one shown (an hour and more included), so all line up.
@@ -2577,10 +2588,56 @@ export const register: Register = on => {
     // waiting, final when done); then the work. No estimates here: the only one is the
     // Task plan's, for the whole task. The time spent waiting on the person stays in
     // the request box.
+    // Timelines: when each agent ran, on one time axis shared by all, drawn under its
+    // status and time (room the second row already keeps empty). Not progress bars.
+    // The axis runs from the earliest start shown (a helper carried over from an earlier
+    // message included) to now while anything is at work, then stops at the last end.
+    // No redraw of their own: they follow the panel's (events, agent checks); a running
+    // agent's bar reaches the right edge, which is now, so little moves in between.
+    // Desktop only (character cells are too coarse), only with helpers, not when narrow.
+    const runsOf = (a: AgentRow): { from: number; to: number }[] => {
+      const isLive = a.status === 'working' || a.status === 'waiting'
+      const end = isLive ? t : (a.endedAt ?? t)
+      const runs = a.id === 'main' ? undefined : s.runs?.[a.id]
+      // No run heard (a helper from before a reload, or the demo): its whole life.
+      if (!runs?.length) return Number.isFinite(a.startedAt) && a.startedAt > 0 ? [{ from: a.startedAt, to: Math.max(a.startedAt, end) }] : []
+
+      return runs.map((r, i) => ({ from: r.from, to: Math.max(r.from, r.to ?? (i === runs.length - 1 ? end : r.from)) }))
+    }
+    const allRuns = all.flatMap(runsOf)
+    const axisFrom = allRuns.length ? Math.min(...allRuns.map(r => r.from)) : 0
+    const isAnyLive = isRunning || all.some(a => a.status === 'working' || a.status === 'waiting')
+    const axisTo = isAnyLive ? Math.max(t, ...allRuns.map(r => r.to)) : Math.max(0, ...allRuns.map(r => r.to))
+    const axisSpan = axisTo - axisFrom
+    const showTimeline = isGraphical && s.agents.length > 0 && cols >= 56 && allRuns.length > 0 && axisSpan > 0
+    const TL = { track: '#2E2E2E', main: '#8A8A8A', minPct: 2 }
+    // Whole percentages: the app refuses fractions in a width (1% is about 1.4 px here).
+    const pctOf = (n: number) => Math.round(Math.max(0, Math.min(100, n)))
+    const timeline = (a: AgentRow) => {
+      const color = a.id === 'main' ? TL.main : a.status === 'working' || a.status === 'waiting' ? identity(a) : identityDone(a)
+      const parts: ReturnType<typeof Box>[] = []
+      let at = 0
+      for (const [i, r] of runsOf(a).entries()) {
+        // Very short runs keep a visible sliver; never past the right edge.
+        const w = Math.min(100, Math.max(TL.minPct, ((r.to - r.from) / axisSpan) * 100))
+        const start = Math.max(at, Math.min(((r.from - axisFrom) / axisSpan) * 100, 100 - w))
+        if (start >= 100) break
+        if (start - at > 0) parts.push(<Box key={`tlg-${a.id}-${i}`} width={`${pctOf(start - at)}%`} flexShrink={0} />)
+        parts.push(<Box key={`tls-${a.id}-${i}`} width={`${pctOf(Math.min(w, 100 - start))}%`} height={0.15} backgroundColor={color} flexShrink={0} />)
+        at = start + w
+      }
+
+      return (
+        <Box key={`tl-${a.id}`} width="100%" height={0.15} backgroundColor={TL.track}>
+          {parts}
+        </Box>
+      )
+    }
     const agentEntry = (a: AgentRow) => {
       const st = statusOfAgent(a)
       const ended = a.status === 'done' || a.status === 'failed'
       const model = modelName(a.model).split(' ')[0]
+      const work = workOf(a)
 
       return (
         <Box key={`ag-${a.id}`} flexDirection="column" paddingBottom={1}>
@@ -2615,12 +2672,14 @@ export const register: Register = on => {
               and duration keeps it from running under the times. */}
           <Box justifyContent="space-between" gap={2}>
             <Box flexGrow={1} flexShrink={1} minWidth={0}>
-              {/* A report reads a shade brighter than "Last action", still below active agents. */}
-              <Text color={resultOf(a) ? DONE.result : ended ? DONE.text : C.text} wrap="truncate-end">
-                {workOf(a)}
+              {/* A report reads a shade brighter than a past action, still below active agents. */}
+              <Text color={resultOf(a) ? DONE.result : ended || work.isPast ? DONE.text : C.text} wrap="truncate-end">
+                {work.text}
               </Text>
             </Box>
-            <Box width={statusW + agentTimeW} flexShrink={0} />
+            <Box width={statusW + agentTimeW} flexShrink={0} flexDirection="column" justifyContent="center">
+              {showTimeline ? timeline(a) : ''}
+            </Box>
           </Box>
         </Box>
       )
