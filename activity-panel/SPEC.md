@@ -194,6 +194,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## Files (more)
 
 - Files leaves out temporary files (the system's temp folder, e.g. scratch scripts); other files outside the project are the task's work and stay, by full path.
+- Each path's folder is pale blue (`#B9C4CF`) and its file name is in the text colour, so the names scan down the list. Not gray: "Changed", "Read only" and "Show N more" are gray already, and gray folders turned the section into one gray block. Tried and dropped: gray folders (with or without bold names), blue names (blue means Working/Running), files grouped under folder lines (odd to read), name first with folder after, and slate, sand, teal and lavender folders.
 
 ## Failed commands (no Unresolved list)
 

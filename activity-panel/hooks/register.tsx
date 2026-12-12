@@ -2265,6 +2265,21 @@ export const register: Register = on => {
 
       return ids.map(id => all.find(r => r.id === id) ?? { id, name: 'an agent', status: 'done', startedAt: 0, tokens: 0, color: 0 })
     }
+    // A file's folder in pale blue and its name in the text colour, so the names stand out
+    // down the list. Not gray: the section's labels and "Show N more" are gray already, and
+    // gray folders made one gray block. (Chosen over slate, sand, teal and lavender.)
+    const FOLDER = '#B9C4CF'
+    const pathText = (path: string, key: string) => {
+      const p = shortPath(path)
+      const cut = p.lastIndexOf('/') + 1
+
+      return (
+        <Text key={key} mono color={C.text} wrap="truncate-middle">
+          {cut > 0 && <Text color={FOLDER}>{p.slice(0, cut)}</Text>}
+          {p.slice(cut)}
+        </Text>
+      )
+    }
     const countW = Math.max(3, ...changed.map(f => String(f.added).length + 1), ...changed.map(f => String(f.removed).length + 1)) + 1
     const filesBody = () => (
       <Box flexDirection="column" gap={1}>
@@ -2278,9 +2293,7 @@ export const register: Register = on => {
               <Box key={`f-${f.path}`} flexDirection="column">
               <Box gap={2}>
                 <Box flexGrow={1} flexShrink={1} minWidth={0}>
-                  <Text mono color={C.text} wrap="truncate-middle">
-                    {shortPath(f.path)}
-                  </Text>
+                  {pathText(f.path, `fp-${f.path}`)}
                 </Box>
                 {/* Line counts only where known: a file Git found changed by other
                     means (a script, a formatter) has none. */}
@@ -2320,11 +2333,7 @@ export const register: Register = on => {
         {readOnly.length > 0 && (
           <Box flexDirection="column">
             <Text color={C.sub}>Read only</Text>
-            {firstOf('read', readOnly, 5).map(f => (
-              <Text key={`r-${f.path}`} mono color={C.text} wrap="truncate-middle">
-                {shortPath(f.path)}
-              </Text>
-            ))}
+            {firstOf('read', readOnly, 5).map(f => pathText(f.path, `r-${f.path}`))}
             {moreButton('read', readOnly.length, 5)}
           </Box>
         )}
