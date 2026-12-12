@@ -4,3 +4,6 @@ node_modules/
 # Raw data the mod saves for debugging, one file per chat. Its presence turns
 # the saving on, so it only exists on the developer's computer.
 activity-panel/debug/
+# The handoff note between chats: a snapshot replaced at each handoff, with private
+# working notes. It is read from the folder; it never needs to be in Git.
+docs/handoff.md
