@@ -1210,6 +1210,33 @@ test('a choice saved in one chat does not undo a choice another chat made', asyn
   expect(saved.chosen).toEqual({ files: true, agents: false }) // both kept
 })
 
+test('a section opened in another chat opens here too, and a reset elsewhere clears it here', async ($, on) => {
+  const store = new Map<string, unknown>()
+  engine(on, [], store)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('command.run', () => ({ text: '' }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix it', turnId: 't1' })
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'agents')).toBe('▸') // Main alone: folded by default
+  await ui.unmount()
+
+  // The person opens Agents in another chat, after this one started.
+  store.set('prefs', { showEarlier: false, showDone: false, toggled: [], flipped: [], chosen: { agents: true } })
+  await $.turn.start({ text: 'And this', turnId: 't2' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'agents')).toBe('▾')
+  await ui.unmount()
+
+  // A reset in another chat: back to the default here too.
+  store.set('prefs', { showEarlier: false, showDone: false, toggled: [], flipped: [], chosen: {} })
+  await $.turn.start({ text: 'Once more', turnId: 't3' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'agents')).toBe('▸')
+  await ui.unmount()
+})
+
 test('Agents is open whenever helpers took part, finished or not; folded when Main worked alone', async ($, on) => {
   let status = 'running'
   engine(on, () => [{ ...EXPLORE, status, taskStatus: status }])

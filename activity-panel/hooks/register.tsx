@@ -374,6 +374,20 @@ let cwd = ''
 let durations: Durations = {}
 let lastAgentPoll = 0
 let lastRefresh = 0
+let lastChoiceSync = 0
+
+// Picks up open/folded choices made in other chats since this one started: every chat
+// keeps its own copy of them, so without this a section the person opened elsewhere
+// stays folded here. The shared copy is the truth (a reset elsewhere clears them here
+// too); only the choices are taken, this chat's view state stays.
+async function syncChoices($: EngineInterface) {
+  const stored = (await $.store.get('prefs')) as Prefs | undefined
+  if (!stored || typeof stored !== 'object') return
+  const chosen = stored.chosen && typeof stored.chosen === 'object' ? stored.chosen : {}
+  const mine = (await read($, prefs)).chosen ?? {}
+  if (JSON.stringify(mine) === JSON.stringify(chosen)) return
+  await update($, prefs, (p): Prefs => ({ ...p, chosen }))
+}
 
 // ---------- Debug file (only where a `debug` folder sits in the mod's folder) ----------
 // What the engine last told this mod, raw, so a wrong-looking panel can be checked
@@ -903,9 +917,13 @@ async function pollAgents($: EngineInterface) {
 }
 
 async function tick($: EngineInterface) {
+    const t = await $.clock.now()
+    if (t - lastChoiceSync >= 3000) {
+      lastChoiceSync = t
+      await syncChoices($).catch(() => undefined)
+    }
     const s = await read($, snap)
     if (s.startedAt === undefined || s.isDemo) return
-    const t = await $.clock.now()
     if (s.endedAt !== undefined) {
       // Main's reply is done, but background agents may still be at work, or start
       // (or be found after a reload): keep checking. Every 2 s while one runs, else 5 s.
@@ -1033,8 +1051,9 @@ export const register: Register = on => {
     const arg = (e.args ?? '').trim().toLowerCase()
     if (arg === 'reset') {
       // Forget the person's open/folded choices: every section follows its default again.
+      // The shared copy first, so the sync from it can't bring them back.
+      await $.store.set('prefs', { ...(await read($, prefs)), chosen: {} }).catch(() => undefined)
       await update($, prefs, (p): Prefs => ({ ...p, chosen: {} }))
-      await $.store.set('prefs', await read($, prefs)).catch(() => undefined)
       await openPane($)
 
       return { text: 'Activity panel sections are back to their defaults.' }
@@ -1054,6 +1073,7 @@ export const register: Register = on => {
       return out
     }
     try {
+      await syncChoices($).catch(() => undefined)
       const t = await $.clock.now()
       const s = await read($, snap)
       // A message the app or a background job sent (<task-notification>,
@@ -1591,9 +1611,10 @@ export const register: Register = on => {
     // which then wins over any default (so a default that changes, e.g. Agents opening
     // when a helper joins, never undoes it). Choices last across tasks and sessions.
     const isOpen = (id: string, dflt: boolean) => p.chosen?.[id] ?? dflt
+    // Saved to the shared copy first, so the sync from it can't undo the click.
     const choose = (id: string, open: boolean) => async () => {
-      await update($, prefs, x => ({ ...x, chosen: { ...(x.chosen ?? {}), [id]: open } }))
       await saveChoice($, id, open)
+      await update($, prefs, x => ({ ...x, chosen: { ...(x.chosen ?? {}), [id]: open } }))
     }
     const fold = (id: string, label: string, summary: string, dflt: boolean, body: () => unknown, color?: string, isTight = false) => {
       const open = isOpen(id, dflt)

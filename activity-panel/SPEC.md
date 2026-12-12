@@ -55,7 +55,7 @@ Done steps and agents recede: text #969696, Done #95AA98, identity colours softe
 
 Agents, working or done: open whenever helper agents took part in the task (running or finished), or a reply was cut off; folded when Main worked alone. It follows who took part, not who is still running, so it doesn't fold when the last helper finishes.
 
-Choices are saved one at a time into the store every chat shares (read it, change that one section, write it back): saving a chat's whole set would undo choices made in other chats since it started.
+Choices are saved one at a time into the store every chat shares (read it, change that one section, write it back): saving a chat's whole set would undo choices made in other chats since it started. Every chat also reads them back from the store (every 3 s and at each new message), which replaces its own copy: a section opened in one chat opens in the others, and a reset in one clears them all. A click is saved to the store before this chat applies it, so the read-back can't undo it.
 
 Open and closed choices are stored as the person's own choice (open or closed) and always win over defaults. They last across tasks, demo runs and sessions, until the person clicks again; defaults apply only to sections never opened or folded. `/activity reset` forgets every choice, so all sections follow their defaults again.
 
