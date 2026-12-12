@@ -2417,7 +2417,9 @@ export const register: Register = on => {
               {status.text}
             </Text>
           </Button>
-          <Box flexShrink={0}>{elapsed}</Box>
+          {/* No time while running in background: it would be Main's finished reply,
+              not the work still going (whose agents have their own times in the panel). */}
+          {bandInFlight ? '' : <Box flexShrink={0}>{elapsed}</Box>}
         </Box>
         <Box gap={inGroup} flexShrink={1} flexGrow={1} minWidth={0} overflow="hidden">
           {isRunning && showStep && s.steps.length > 0 && (

@@ -1056,6 +1056,8 @@ test('work still in flight after a reply shows in a Background section and the s
   const bar = await textOf(band)
   expect(bar.startsWith('Running in background')).toBe(true) // not "✓ Done" while work remains
   expect(bar).toContain('1 agent · 1 command')
+  expect(bar.startsWith('Running in background | 1 agent · 1 command')).toBe(true) // no time: it would be Main's finished reply
+  expect(await band.find({ type: 'Client', key: 'clk-band' } as never)).toBeFalsy()
   await band.unmount()
 
   // The panel's header says the same, with what is still going on its right.
