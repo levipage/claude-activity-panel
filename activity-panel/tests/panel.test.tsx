@@ -67,6 +67,9 @@ const textOf = async (ui: any): Promise<string> =>
 const arrow = async (ui: any, id: string): Promise<string | undefined> => ((await ui.find({ type: 'Button', key: `sec-${id}` })) as { props: { label?: string } } | undefined)?.props.label
 
 const WIDE = { ...PANE, props: { ...PANE.props, bodyColumns: 90 } } as const
+// Lets work the mod runs without holding a turn (agent polls on a helper's start, Git
+// checks) finish before the test looks.
+const settle = () => new Promise(r => (globalThis as unknown as { setTimeout: (f: (v?: unknown) => void, ms: number) => void }).setTimeout(r, 50))
 const plan = ($: any, items: { content: string; status: string }[], id: string) =>
   $.tool.call({ tool: 'mcp__ccd_turn__update_plan', tool_use_id: id, items } as never)
 
@@ -172,6 +175,7 @@ test('a helper joining switches to the multi-agent plan and opens Agents; finish
   await $.tool.call({ tool: 'Agent', description: 'Look around', subagent_type: 'Explore', prompt: 'x', tool_use_id: 's1' } as never)
   await $.agent.spawn({ tool_use_id: 's1', prompt: 'x', description: 'Look around', subagentType: 'Explore', provider: { kind: 'engine' }, parentModel: 'claude-opus-5-5', background: false, fork: false } as never)
   await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   let all = await textOf(ui)
   expect(await arrow(ui, 'agents')).toBe('▾')
@@ -180,6 +184,7 @@ test('a helper joining switches to the multi-agent plan and opens Agents; finish
 
   agents = [{ ...EXPLORE, status: 'completed', taskStatus: 'completed' }]
   await $.turn.start({ text: 'x', turnId: 'a2', agentId: 'ag1' })
+  await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
   expect(all).toContain('Step | Agent | Status') // stays multi-agent after the helper finishes
@@ -209,12 +214,14 @@ test('Agents: folded only while it repeats the plan; each situation keeps its ow
   // A helper joins: that fold doesn't hide it.
   agents = [EXPLORE]
   await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag1' })
+  await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await arrow(ui, 'agents')).toBe('▾')
   // Folded now, with a helper: that choice is kept for this situation.
   await ui.press({ key: 'sec-agents' } as never)
   await ui.unmount()
   await $.turn.start({ text: 'y', turnId: 'a2', agentId: 'ag1' })
+  await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await arrow(ui, 'agents')).toBe('▸')
   await ui.unmount()
@@ -232,6 +239,7 @@ test('long agent names share one capped Agent column; long durations keep the ti
   await $.tool.call({ tool: 'Agent', description: 'Review', subagent_type: 'x', prompt: 'x', tool_use_id: 's2' } as never)
   await $.agent.spawn({ tool_use_id: 's2', prompt: 'x', description: 'Review', subagentType: 'x', provider: { kind: 'engine' }, parentModel: 'claude-opus-5-5', background: false, fork: false } as never)
   await $.turn.start({ text: 'x', turnId: 'a1', agentId: 'ag2' })
+  await settle()
   clock += 2 * 3_600_000 // the step has now run over an hour
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
@@ -354,10 +362,36 @@ test('footer: settings, then Context, 5-hour and Weekly groups; only a high metr
   const all = await textOf(ui)
   expect(all).toContain('Opus 5.5 · high · auto mode | Context | 74%')
   expect(all).toContain('739k / 1.0M | 5-hour | 86%')
-  expect(all).toMatch(/Weekly \| 11%.*Reset 4d 10h/)
+  expect(all).toMatch(/Weekly \| 11%.*Resets in 4d 10h/)
   expect(all).not.toContain('$') // subscription plan: no dollars
   const high = (await ui.find({ type: 'Text', text: /^86%$/ })) as { color?: string } | undefined
   expect(high).toBeTruthy()
+  await ui.unmount()
+})
+
+test('footer: a window counts down to its reset, rounded up; once past it reads as reset, not "now"', async ($, on) => {
+  engine(on)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Limits', turnId: 't1' })
+  const past = clock - 120_000
+  await $.session.measure({
+    context: { tokens: 70_000, window: 1_000_000, percent: 7 },
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: 64, resetsAt: new Date(past).toISOString() },
+      // 20 s ahead: rounded up to a minute, never "0m".
+      { kind: 'seven_day', percentUsed: 22, resetsAt: new Date(clock + 20_000).toISOString() },
+    ],
+    changed: ['rateLimits'],
+  } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  const time = new Date(past).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  // The ended window's 64% is gone: the window has reset.
+  expect(all).toContain(`5-hour | 0% | Reset at ${time}`)
+  expect(all).not.toContain('64%')
+  expect(all).not.toMatch(/Reset now|0m\b/)
+  expect(all).toMatch(/Weekly \| 22% \| Resets in 1m/)
   await ui.unmount()
 })
 
@@ -884,8 +918,10 @@ test('in a Git repository, files changed by any means count, but not ones alread
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Run the codegen', turnId: 't1' })
+  await settle() // the task's Git baseline is taken in the background
   phase = 'after'
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await settle() // and the end-of-reply check after the reply
 
   const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
   expect(await textOf(band)).toContain('2 files changed')
@@ -1012,6 +1048,7 @@ test('background agents still running from an earlier message are listed, and st
   // It finishes later: the next poll marks it done.
   qaStatus = 'completed'
   await $.turn.start({ text: '', turnId: 'a1', agentId: 'qa' } as never) // an agent turn polls agents
+  await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
   expect(all).toMatch(/qa-runner \| qa-runner \| Done \| \d+:\d\d/) // done, with its final duration
@@ -1062,6 +1099,7 @@ test('a plan stays through follow-up questions while its helpers run, then gives
   // The helper finishes: its step is done.
   qaStatus = 'completed'
   await $.turn.start({ text: '', turnId: 'a1', agentId: 'qa' } as never) // an agent turn polls agents
+  await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
   expect(all).toContain('2 of 3 complete')
@@ -1245,6 +1283,7 @@ test('once all background work has finished, the task reads Done', async ($, on)
 
   qaStatus = 'completed'
   await $.turn.start({ text: '', turnId: 'a1', agentId: 'qa' } as never) // an agent turn polls agents
+  await settle()
   band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
   expect((await textOf(band)).startsWith('✓ Done')).toBe(true)
   await band.unmount()
@@ -1323,8 +1362,10 @@ test('Agents is open whenever helpers took part, finished or not; folded when Ma
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'With a helper', turnId: 't1' })
   await $.turn.start({ text: '', turnId: 'a1', agentId: 'ag1' } as never) // the helper joins
+  await settle()
   status = 'completed'
   await $.turn.start({ text: '', turnId: 'a2', agentId: 'ag1' } as never) // and finishes
+  await settle()
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await textOf(ui)).toContain('✓ Done')
@@ -1362,6 +1403,7 @@ test('debug file: written per chat only when the mod folder has a debug folder, 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Check', turnId: 't1' })
   await $.turn.start({ text: '', turnId: 'a1', agentId: 'ver' } as never) // polls agents
+  await settle()
   expect(looked.some(p => norm(p).endsWith('/activity-panel/debug'))).toBe(true) // it looked for <mod folder>/debug
   expect(writes.length).toBeGreaterThan(0)
   const last = writes[writes.length - 1] as { path: string; data: string }
@@ -1383,6 +1425,7 @@ test('debug file: nothing is written without the debug folder', async ($, on) =>
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Check', turnId: 't1' })
   await $.turn.start({ text: '', turnId: 'a1', agentId: 'ag1' } as never)
+  await settle()
   expect(writes).toBe(0)
 })
 
@@ -1399,6 +1442,7 @@ test('agent timing: hour-plus durations fit, long names are trimmed, durations s
   await $.turn.start({ text: 'Long ones', turnId: 't1' })
   clock = now
   await $.turn.start({ text: '', turnId: 'a1', agentId: 'qa' } as never)
+  await settle()
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
   expect(all).toMatch(/Done \| 1:40:1\d/) // an hour and more, in full
@@ -1527,5 +1571,281 @@ test('a typed message that starts with something tag-like is a task', async ($, 
   await $.turn.start({ text: '<Button> looks wrong on mobile', turnId: 't2' })
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await textOf(ui)).toContain('<Button> looks wrong on mobile')
+  await ui.unmount()
+})
+
+// ---------- Review fixes (Dec 2026) ----------
+
+test('a failure is fixed only by the same command or file, not one that looks alike', async ($, on) => {
+  engine(on)
+  on('tool.call', (_: unknown, x: unknown) => {
+    const e = x as { command?: string; file_path?: string }
+
+    return (/test_auth|payments/.test(`${e.command ?? ''}${e.file_path ?? ''}`) ? { result: {}, isError: true, text: 'failed' } : { result: {} }) as never
+  })
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Test it', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'python -m pytest tests/test_auth.py', tool_use_id: 'b1' })
+  await $.tool.call({ tool: 'Bash', command: 'python -m pytest tests/test_utils.py', tool_use_id: 'b2' })
+  await $.tool.call({ tool: 'Bash', command: 'cd api && npm test -- payments', tool_use_id: 'b3' })
+  await $.tool.call({ tool: 'Bash', command: 'cd web && npm test -- payments-ui', tool_use_id: 'b4' })
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/packages/payments-service/src/handlers/index.ts', old_string: 'a', new_string: 'b', tool_use_id: 'e1' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/packages/shipping-service/src/handlers/index.ts', old_string: 'a', new_string: 'b', tool_use_id: 'e2' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  // test_utils passing doesn't fix test_auth; the web run doesn't fix the api run's
+  // failure (it failed too); the shipping edit doesn't fix the payments edit.
+  expect(all).toContain('4 unresolved')
+  await ui.unmount()
+})
+
+test('masking leaves ordinary commands and words alone, and catches JSON secrets', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Show the token breakdown and add basic validation', turnId: 't1' })
+  for (const [i, command] of [
+    'mkdir -p src/components',
+    'docker run -p 8080:80 app',
+    'ssh -p 2222 host',
+    'grep max_tokens: config.yaml',
+    `curl -d '{"password":"hunter2"}' https://x.test`,
+    'echo sk-ant-api03-ABCDEFGHIJKLMNOP',
+  ].entries()) await $.tool.call({ tool: 'Bash', command, tool_use_id: `c${i}` })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await ui.press({ key: 'sec-actions' } as never)
+  const all = await textOf(ui)
+  expect(all).toContain('Show the token breakdown and add basic validation')
+  for (const shown of ['mkdir -p src/components', 'docker run -p 8080:80 app', 'ssh -p 2222 host', 'max_tokens: config.yaml']) expect(all).toContain(shown)
+  expect(all).not.toContain('hunter2')
+  expect(all).toContain('"password":"•••"')
+  expect(all).toContain('sk-ant-•••')
+  await ui.unmount()
+})
+
+test('a step Claude starts in an automated turn after the task ended is ticked off too', async ($, on) => {
+  let qaStatus = 'running'
+  engine(on, () => [{ ...EXPLORE, id: 'qa', type: 'qa-runner', label: 'qa-runner', status: qaStatus, taskStatus: qaStatus }])
+  on('tool.call', () => ({ result: {} }) as never)
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'qa' }))
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix and ship', turnId: 't1' })
+  await plan($, [
+    { content: 'Fix', status: 'completed' },
+    { content: 'QA', status: 'in_progress' },
+    { content: 'Commit', status: 'pending' },
+  ], 'p1')
+  await $.tool.call({ tool: 'Agent', description: 'QA', subagent_type: 'qa-runner', prompt: 'x', tool_use_id: 's1' } as never)
+  await $.agent.spawn({ tool_use_id: 's1', prompt: 'x', description: 'QA', subagentType: 'qa-runner', provider: { kind: 'engine' }, parentModel: 'claude-opus-5-5', background: true, fork: false } as never)
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  // The helper finishes; its notification starts a turn in which Main commits.
+  qaStatus = 'completed'
+  await $.turn.start({ text: '<task-notification>\nQA done\n</task-notification>', turnId: 't2' })
+  await $.tool.call({ tool: 'mcp__ccd_turn__update_plan', tool_use_id: 'p2', advance: true } as never)
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'plan')) === '▸') await ui.press({ key: 'sec-plan' } as never)
+  const all = await textOf(ui)
+  expect(all).toContain('✓ Done')
+  expect(all).toContain('3 of 3 complete')
+  expect(all).not.toContain('Working')
+  await ui.unmount()
+})
+
+test('a reply that ends on an API error reads "Stopped (error)": its step stops, not done', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Refactor', turnId: 't1' })
+  await plan($, [{ content: 'Move the helpers', status: 'in_progress' }, { content: 'Run the tests', status: 'pending' }], 'p1')
+  await $.tool.call({ tool: 'Bash', command: 'npm run lint', tool_use_id: 'b1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'error' } as never)
+  clock += 3_600_000 // an hour later the stopped step's time hasn't grown
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await ui.press({ key: 'sec-plan' } as never)
+  const all = await textOf(ui)
+  expect(all).toContain('Stopped (error)')
+  expect(all).not.toContain('✓ Done')
+  expect(all).toContain('0 of 2 complete')
+  expect(all).toMatch(/Move the helpers \| Stopped \| 0:0\d/)
+  await ui.press({ key: 'sec-recent' } as never)
+  expect(await textOf(ui)).toMatch(/✗ \| Refactor/)
+  await ui.unmount()
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  expect(await textOf(band)).toContain('Stopped (error)')
+  await band.unmount()
+})
+
+test('sample data from /activity-demo is never finished or saved to Recent tasks', async ($, on) => {
+  const store = new Map<string, unknown>()
+  engine(on, [], store)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'activity-demo', args: '' } as never)
+  // An automated turn arrives while the demo shows.
+  await $.turn.start({ text: '<task-notification>\nx\n</task-notification>', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'b1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  expect(JSON.stringify(store.get('recent') ?? [])).not.toContain('Fix login redirect')
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  await ui.press({ key: 'sec-actions' } as never).catch(() => undefined)
+  expect(await textOf(ui)).not.toMatch(/\| ls \|/)
+  await ui.unmount()
+})
+
+test('a re-sent plan with a step inserted keeps helpers and issues on their own steps', async ($, on) => {
+  engine(on, [{ ...EXPLORE, id: 'x1', type: 'checker', label: 'checker' }])
+  on('tool.call', (_: unknown, x: unknown) => ((x as { command?: string }).command === 'npm run lint' ? { result: {}, isError: true, text: 'lint failed' } : { result: {} }) as never)
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'x1' }))
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Plan shift', turnId: 't1' })
+  await plan($, [{ content: 'Step A', status: 'in_progress' }, { content: 'Step B', status: 'pending' }], 'p1')
+  await $.tool.call({ tool: 'Bash', command: 'npm run lint', tool_use_id: 'b1' })
+  await $.tool.call({ tool: 'Agent', description: 'Check', subagent_type: 'checker', prompt: 'x', tool_use_id: 's1' } as never)
+  await $.agent.spawn({ tool_use_id: 's1', prompt: 'x', description: 'Check', subagentType: 'checker', provider: { kind: 'engine' }, parentModel: 'claude-opus-5-5', background: false, fork: false } as never)
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'x1' } as never)
+  await settle()
+  await plan($, [{ content: 'Prep', status: 'completed' }, { content: 'Step A', status: 'in_progress' }, { content: 'Step B', status: 'pending' }], 'p2')
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toMatch(/Prep \| Main \| Main \| Done \|/)
+  expect(all).toMatch(/Step A \| checker \| checker \| Working · 1 issue/)
+  expect(all).toContain('In "Step A"')
+  await ui.unmount()
+})
+
+test('a compaction between tasks does not take the last task\'s changed files', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  let phase: 'before' | 'after' = 'before'
+  const argvs: string[][] = []
+  on('process.run', (_: unknown, e: { readonly argv: readonly string[]; readonly init?: { readonly stdin?: string } }) => {
+    argvs.push([...e.argv])
+    if (e.argv[1] === 'rev-parse') return { value: { exitCode: 0, stdout: '/repo\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    if (e.argv.includes('status')) {
+      const out = phase === 'before' ? '' : ' M a.ts\0 M b.ts\0'
+      return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    const paths = (e.init?.stdin ?? '').split('\n').filter(Boolean)
+    return { value: { exitCode: 0, stdout: paths.map(p => `hash-${p}`).join('\n') + '\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('session.compact', async () => ({ messages: MSGS, tokensBefore: 150_000, tokensAfter: 20_000 }))
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Edit two files', turnId: 't1' })
+  await settle()
+  phase = 'after'
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await settle()
+  clock += 60_000
+  await $.session.compact({ trigger: 'manual', messages: MSGS } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('Conversation compacted')
+  expect(all).not.toContain('a.ts')
+  await ui.unmount()
+  // Git's status never takes the index lock beside Claude's own git commands.
+  expect(argvs.filter(a => a.includes('status')).every(a => a.includes('--no-optional-locks'))).toBe(true)
+})
+
+test('two chats finishing tasks keep each other\'s Recent tasks', async ($, on) => {
+  const store = new Map<string, unknown>()
+  engine(on, [], store)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  // Another chat finished a task after this one started.
+  store.set('recent', [{ title: 'Other chat task', startedAt: 5, endedAt: 9, files: 0, agents: 0, tokens: 0, unresolved: 0, fixed: 0, used: [] }])
+  await $.turn.start({ text: 'This chat task', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'b1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  const titles = ((store.get('recent') ?? []) as { title: string }[]).map(r => r.title)
+  expect(titles).toEqual(['This chat task', 'Other chat task'])
+})
+
+test('a helper that leaves the agent list unseen is marked done, so the task can finish', async ($, on) => {
+  let listed = true
+  engine(on, () => (listed ? [{ ...EXPLORE, id: 'tm', type: 'teammate', label: 'teammate' }] : []))
+  on('tool.call', () => ({ result: {} }) as never)
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'tm' }))
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Team up', turnId: 't1' })
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'tm' } as never)
+  await settle()
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  let band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  expect(await textOf(band)).toContain('Running in background')
+  await band.unmount()
+  listed = false // it ended and was dropped between two polls
+  await $.turn.start({ text: '', turnId: 'a2', agentId: 'other' } as never)
+  await settle()
+  band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  expect(await textOf(band)).toContain('✓ Done')
+  await band.unmount()
+})
+
+test('a background helper asking for approval after the reply shows as a request', async ($, on) => {
+  engine(on, [{ ...EXPLORE, id: 'bg', type: 'builder', label: 'builder' }])
+  on('tool.call', () => ({ result: {} }) as never)
+  on('session.state', (_: unknown, e: unknown) => e as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Build in the background', turnId: 't1' })
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'bg' } as never)
+  await settle()
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' } as never)
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  expect(await textOf(band)).toContain('1 approval needed')
+  await band.unmount()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/builder \| Waiting/)
+  await ui.unmount()
+})
+
+test('a usage limit warning is given once, not again with every message', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  const toasts: string[] = []
+  on('ui.toast', (_: unknown, e: { text?: string } | string) => (toasts.push(typeof e === 'string' ? e : e.text ?? ''), { value: undefined }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  for (const id of ['t1', 't2', 't3']) {
+    await $.turn.start({ text: `Message ${id}`, turnId: id })
+    await $.session.measure({ context: { tokens: 1, window: 200_000, percent: 1 }, rateLimits: [{ kind: 'five_hour', percentUsed: 85 }], changed: ['rateLimits'] } as never)
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: id, reason: 'answer' } as never)
+  }
+  expect(toasts.filter(t => /limit at 85%/.test(t)).length).toBe(1)
+})
+
+test('helpers take the twelve identity colours in turn by instance, then cycle; the plan uses the same colour', async ($, on) => {
+  const PALETTE = ['#89C6B9', '#DBA7B6', '#92BEDD', '#C7B688', '#BDAFDB', '#9AC4A2', '#DEA89F', '#86C3CE', '#D0A9CB', '#B2BE8F', '#A7B6E2', '#D7AE8E']
+  // Thirteen helpers with the same display name.
+  const helpers = Array.from({ length: 13 }, (_, i) => ({ ...EXPLORE, id: `h${i + 1}`, name: 'reviewer', startTime: 2_000_000 + i }))
+  engine(on, helpers)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: 'h1' }))
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Review in parallel', turnId: 't1' })
+  await plan($, [{ content: 'Review', status: 'in_progress' }], 'p1')
+  await $.tool.call({ tool: 'Agent', description: 'Review', subagent_type: 'reviewer', prompt: 'x', tool_use_id: 's1' } as never)
+  await $.agent.spawn({ tool_use_id: 's1', prompt: 'x', description: 'Review', subagentType: 'reviewer', provider: { kind: 'engine' }, parentModel: 'claude-opus-5-5', background: false, fork: false } as never)
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'h1' } as never)
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const names = (await ui.findAll({ type: 'Text', text: 'reviewer' })) as { props: { color?: string; size?: string } }[]
+  const inAgents = names.filter(x => x.props.size === 'heading').map(x => x.props.color)
+  expect(inAgents).toEqual([...PALETTE, PALETTE[0]])
+  // The plan's Agent column shows h1 in h1's colour.
+  const inPlan = names.filter(x => x.props.size !== 'heading').map(x => x.props.color)
+  expect(inPlan).toContain(PALETTE[0])
   await ui.unmount()
 })

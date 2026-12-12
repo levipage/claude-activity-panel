@@ -81,12 +81,19 @@ export type Summary = {
   unresolved: number
   fixed: number
   used: string[]
+  /** The reply ended on an API error or a refusal, not with its work done. */
+  failed?: boolean
 }
 
 export type Snap = {
   title?: string
   startedAt?: number
   endedAt?: number
+  /**
+   * How Main's reply ended when not normally: stopped by the person ('aborted'), an
+   * API error ('error'), or a refusal ('refusal'). Absent for a normal end.
+   */
+  endReason?: 'aborted' | 'error' | 'refusal'
   steps: Step[]
   planNote?: string
   actions: Action[]
@@ -101,6 +108,11 @@ export type Snap = {
   cutOff?: string[]
   /** Sample data from /activity-demo, cleared by the next real task. */
   isDemo?: boolean
+  /**
+   * The identity colour (1-based, cycling through the twelve) the next helper to join
+   * this task gets. Absent at a task's start: the first helper gets colour 1.
+   */
+  nextColor?: number
   /** Helper agent id → the plan step (index) during which Main started it. */
   agentSteps?: Record<string, number>
   /**

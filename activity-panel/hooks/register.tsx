@@ -56,9 +56,6 @@ const paneOpen = atom({ plugin: 'activity-panel', key: 'paneOpen' } as const, fa
 
 type Durations = Record<string, { ms: number; n: number }>
 
-// Identity colours: one per agent for the whole task.
-const PALETTE: string[] = ['#7F77DD', '#1D9E75', '#D85A30', '#D4537E', '#378ADD', '#639922', '#BA7517', '#E24B4A']
-
 // ---------- small helpers ----------
 
 const fmt = (ms: number): string => {
@@ -79,25 +76,41 @@ const lines = (text: unknown): number =>
 // Masks passwords, keys and tokens before anything is shown or saved.
 // Best effort: known key formats plus `name=value` forms with a secret-ish name.
 // Each pattern is a plain scan with no nested repetition, so it runs in linear time.
-const SECRET_PATTERNS: [RegExp, string][] = [
-  [/\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}/g, '$1-•••'],
+// A masked value keeps its quotes, so `"password": "x"` reads `"password": "•••"`.
+const maskValue = (_: string, name: string, sep: string, value: string): string => {
+  const q = value[0] === '"' || value[0] === "'" ? value[0] : ''
+
+  return `${name}${sep}${q}•••${q}`
+}
+
+const SECRET_PATTERNS: [RegExp, string | ((...m: string[]) => string)][] = [
+  // Anthropic's own keys first: the general sk- form below would leave only "sk-•••".
   [/\bsk-ant-[A-Za-z0-9_-]{8,}/g, 'sk-ant-•••'],
+  [/\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}/g, '$1-•••'],
   [/\bgh[pousr]_[A-Za-z0-9]{16,}/g, 'gh•_•••'],
   [/\bgithub_pat_[A-Za-z0-9_]{16,}/g, 'github_pat_•••'],
   [/\bxox[abprs]-[A-Za-z0-9-]{8,}/g, 'xox•-•••'],
   [/\bAKIA[0-9A-Z]{16}\b/g, 'AKIA•••'],
   [/\bAIza[0-9A-Za-z_-]{20,}/g, 'AIza•••'],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '•••jwt•••'],
-  [/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 •••'],
+  // An auth header's credential: the scheme as written in headers, followed by a long
+  // token-like string with a digit in it, so "basic validation" or "token counting"
+  // in plain words stays as written.
+  [/\b(Authorization:\s*[A-Za-z]+\s+)[^\s"']+/gi, '$1•••'],
+  [/\b([Bb]earer|Basic|Token)\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{12,}/g, '$1 •••'],
   [/(:\/\/[^\s:/@]+):[^\s@/]+@/g, '$1:•••@'],
-  [/\b([A-Za-z_-]*(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth|credential)s?)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, '$1$2•••'],
-  // (Only `name=value` or `name: value`: a bare space would mask words like "auth code".)
-  [/(--?(?:p(?:ass(?:word)?)?|token|key|secret))([= ])(\S+)/gi, '$1$2•••'],
+  // `name=value`, `name: value` and JSON's `"name": "value"` with a secret-ish name.
+  // (Not a bare space: that would mask words like "password reset". Not plural "tokens",
+  // as in `max_tokens: 4096`, nor a bare "auth", as in "auth: handle expiry".)
+  [/\b([A-Za-z_-]*(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|credentials?))("?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;}]+)/gi, maskValue],
+  // Command-line options that carry a secret. (`-p` is left alone: it is `mkdir -p`,
+  // `ssh -p 22`, `docker run -p 80:80` far more often than a password.)
+  [/(--(?:pass(?:word)?|token|api[_-]?key|secret|client[_-]?secret))([= ])(\S+)/gi, '$1$2•••'],
 ]
 
 const redact = (text: string): string => {
   let out = text
-  for (const [re, to] of SECRET_PATTERNS) out = out.replace(re, to)
+  for (const [re, to] of SECRET_PATTERNS) out = out.replace(re, to as never)
 
   return out
 }
@@ -145,17 +158,40 @@ const usd = (n: number): string => (n >= 100 ? `$${Math.round(n)}` : `$${n.toFix
 const limitShort = (kind: string): string =>
   /five|5h|session/i.test(kind) ? '5h' : /seven|week|7d/i.test(kind) ? '7d' : kind.slice(0, 6)
 
-// "↻3h10m": how long until a limit window resets.
+// "3h 10m": how long until a limit window resets. Rounded up, so it never reads "0m"
+// while the window is still running. Only for a time still ahead (see limitDetail).
 const resetIn = (iso: string, now: number): string => {
-  const ms = Date.parse(iso) - now
-  if (!Number.isFinite(ms) || ms <= 0) return 'now'
-  const m = Math.round(ms / 60000)
+  const ms = Math.max(1, Date.parse(iso) - now)
+  const m = Math.ceil(ms / 60000)
   if (m < 60) return `${m}m`
   const h = Math.floor(m / 60)
   // A space between units reads faster: "2h 6m", "4d 10h".
   if (h < 24) return `${h}h${m % 60 ? ` ${m % 60}m` : ''}`
 
   return `${Math.floor(h / 24)}d${h % 24 ? ` ${h % 24}h` : ''}`
+}
+
+// A limit window whose reset time has passed: the figure shown is the ended window's
+// (the engine reports limits only with each response), so it reads as reset.
+const isPastReset = (l: Limit, now: number): boolean => {
+  const at = l.resetsAt ? Date.parse(l.resetsAt) : NaN
+
+  return Number.isFinite(at) && at <= now
+}
+
+// The footer's line under a limit: "Resets in 2h 6m" while the window runs; once its
+// reset time has passed, when it reset ("Reset at 3:00 PM", or "Reset Mon 3:00 PM" on
+// an earlier day), until the next response reports the new window.
+const limitDetail = (l: Limit, now: number): string => {
+  if (!l.resetsAt) return ''
+  const at = Date.parse(l.resetsAt)
+  if (!Number.isFinite(at)) return ''
+  if (at > now) return `Resets in ${resetIn(l.resetsAt, now)}`
+  const when = new Date(at)
+  const time = when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  const sameDay = when.toDateString() === new Date(now).toDateString()
+
+  return sameDay ? `Reset at ${time}` : `Reset ${when.toLocaleDateString([], { weekday: 'short' })} ${time}`
 }
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -233,8 +269,10 @@ const relPath = (path: string, cwd: string): string => {
   return c && p.toLowerCase().startsWith(`${c.toLowerCase()}/`) ? p.slice(c.length + 1) : p
 }
 
-const commandKey = (cmd: string): string =>
-  cmd.trim().replace(/\s+/g, ' ').split(' ').slice(0, 3).join(' ').slice(0, 60)
+// What makes two runs "the same command" (a later success fixes an earlier failure, and
+// they share a typical duration): the whole command, `cd` included, spaces evened out.
+// Never a shortened form: `pytest a.py` and `pytest b.py` are different commands.
+const commandKey = (cmd: string): string => cmd.trim().replace(/\s+/g, ' ').slice(0, 400)
 
 const unresolvedKeys = (actions: Action[]): Set<string> => {
   const latest = new Map<string, Action>()
@@ -250,6 +288,19 @@ const unresolvedKeys = (actions: Action[]): Set<string> => {
 const currentStep = (steps: Step[], held: number[] = []): number =>
   steps.findIndex((s, i) => s.status === 'in_progress' && !held.includes(i))
 
+// A step left in progress by a reply that was stopped or failed: its clock stopped
+// when the reply ended (it has an end but isn't completed), and nothing runs in it.
+const isStepStopped = (s: Snap, i: number): boolean => {
+  const st = s.steps[i]
+
+  return st?.status === 'in_progress' && st.endedAt !== undefined && s.endedAt !== undefined && !(s.heldSteps ?? []).includes(i)
+}
+
+// "Stopped (error)" or "Stopped (refused)" for a reply that ended on an API error or a
+// refusal; '' otherwise (a person's Stop keeps reading as done, as before).
+const stoppedLabel = (s: Snap): string =>
+  s.endReason === 'error' ? 'Stopped (error)' : s.endReason === 'refusal' ? 'Stopped (refused)' : ''
+
 // A helper started in a plan step that is still at work.
 const isHelperActive = (a: AgentRow): boolean => a.status === 'working' || a.status === 'waiting'
 const activeHelpersIn = (s: Snap, step: number): AgentRow[] =>
@@ -260,22 +311,25 @@ const describeCall = (
   input: Record<string, unknown>,
   cwd: string,
 ): { icon: string; label: string; key: string; skip?: boolean } => {
-  const file = shortPath(relPath(str(input.file_path) || str(input.notebook_path), cwd))
+  // The label shows a short path; the key keeps the whole one, so two files that
+  // shorten alike ("…/Button/index.tsx") stay apart.
+  const full = relPath(str(input.file_path) || str(input.notebook_path), cwd)
+  const file = shortPath(full)
   switch (tool) {
     case 'Bash':
     case 'PowerShell': {
       const cmd = str(input.command)
 
-      return { icon: '›', label: firstLine(stripCd(cmd), 120), key: `sh:${commandKey(stripCd(cmd))}` }
+      return { icon: '›', label: firstLine(stripCd(cmd), 120), key: `sh:${commandKey(cmd)}` }
     }
     case 'Read':
-      return { icon: '◦', label: `Read ${file}`, key: `read:${file}` }
+      return { icon: '◦', label: `Read ${file}`, key: `read:${full}` }
     case 'Edit':
     case 'MultiEdit':
     case 'NotebookEdit':
-      return { icon: '✎', label: `Edit ${file}`, key: `edit:${file}` }
+      return { icon: '✎', label: `Edit ${file}`, key: `edit:${full}` }
     case 'Write':
-      return { icon: '✎', label: `Write ${file}`, key: `write:${file}` }
+      return { icon: '✎', label: `Write ${file}`, key: `write:${full}` }
     case 'Grep':
       return { icon: '⌕', label: `Search "${firstLine(str(input.pattern), 50)}"`, key: `grep:${str(input.pattern)}` }
     case 'Glob':
@@ -324,33 +378,43 @@ const iconFor = (tool: string): string => {
 // The task list: this app's update_plan, or the terminal's TodoWrite.
 // Held steps (open only for helpers still running) are not Main's: advance and start
 // leave them alone, as the app already counts them done.
+// Where each old step went in a whole new list: matched by title (each old step used
+// once, in order), so a step inserted or moved keeps its helpers, issues and times.
+// -1: the step is gone.
+const stepMoves = (old: Step[], next: Step[]): number[] => {
+  const taken = new Set<number>()
+
+  return old.map(o => {
+    const at = next.findIndex((n, j) => !taken.has(j) && n.title === o.title)
+    if (at >= 0) taken.add(at)
+
+    return at
+  })
+}
+
 const applyPlan = (steps: Step[], tool: string, input: Record<string, unknown>, now: number, held: number[] = []): Step[] | undefined => {
-  const mark = (list: Step[]): Step[] =>
+  // `prevOf` gives a step's earlier self, whose start and end times it keeps.
+  const mark = (list: Step[], prevOf: (i: number) => Step | undefined = i => steps[i]): Step[] =>
     list.map((s, i) => {
-      const prev = steps[i]
+      const prev = prevOf(i)
       const startedAt = s.status !== 'pending' ? prev?.startedAt ?? now : undefined
       const endedAt = s.status === 'completed' ? prev?.endedAt ?? now : undefined
 
       return { ...s, startedAt, endedAt }
     })
+  const whole = (items: Record<string, unknown>[]): Step[] => {
+    const list = items.map(t => ({
+      title: str(t.content),
+      status: (str(t.status) as Step['status']) || 'pending',
+    }))
+    const moves = stepMoves(steps, list)
 
-  if (tool === 'TodoWrite' && Array.isArray(input.todos)) {
-    return mark(
-      (input.todos as Record<string, unknown>[]).map(t => ({
-        title: str(t.content),
-        status: (str(t.status) as Step['status']) || 'pending',
-      })),
-    )
+    return mark(list, i => steps[moves.indexOf(i)])
   }
+
+  if (tool === 'TodoWrite' && Array.isArray(input.todos)) return whole(input.todos as Record<string, unknown>[])
   if (tool !== 'mcp__ccd_turn__update_plan') return undefined
-  if (Array.isArray(input.items)) {
-    return mark(
-      (input.items as Record<string, unknown>[]).map(t => ({
-        title: str(t.content),
-        status: (str(t.status) as Step['status']) || 'pending',
-      })),
-    )
-  }
+  if (Array.isArray(input.items)) return whole(input.items as Record<string, unknown>[])
   let list: Step[] = steps.map(s => ({ ...s }))
   const set = (i: number, status: Step['status']) => {
     const one = list[i]
@@ -388,6 +452,7 @@ let cwd = ''
 let durations: Durations = {}
 let lastAgentPoll = 0
 let lastRefresh = 0
+let lastTick = 0
 let lastChoiceSync = 0
 // Open/folded choices this chat made whose save to the shared store failed (retried).
 const unsaved: Record<string, boolean> = {}
@@ -480,7 +545,7 @@ function toastOnce($: EngineInterface, key: string, text: string) {
 // Each main-loop model request: count it, and note the model and effort it ran at.
 async function noteStep($: EngineInterface, model: string, effort?: string | number) {
   await update($, snap, s =>
-    s.startedAt === undefined || s.endedAt !== undefined
+    s.startedAt === undefined || s.endedAt !== undefined || s.isDemo
       ? s
       : {
           ...s,
@@ -599,7 +664,7 @@ async function noteUsage($: EngineInterface, u: UsageCounts, agentId?: string) {
   const uncached = input >= read_ + made ? input - read_ - made : input
   const fresh = uncached + (u.output_tokens ?? 0) + made
   await update($, snap, s =>
-    s.startedAt === undefined || s.endedAt !== undefined
+    s.startedAt === undefined || s.endedAt !== undefined || s.isDemo
       ? s
       : {
           ...s,
@@ -666,7 +731,10 @@ async function openPane($: EngineInterface) {
 // repository (or without git) this gives null, and the count stays the edit tools'.
 
 type GitState = { root: string; files: Record<string, string> }
-let gitAtStart: GitState | null = null
+// The Git state when the current task started, tied to that task (its startedAt), so a
+// check can never compare a newer task with an older task's baseline. Taken without
+// holding the turn: a check waits for it instead.
+let gitBase: { startedAt: number; state: Promise<GitState | null> } | null = null
 let lastGitCheck = 0
 
 async function gitState($: EngineInterface): Promise<GitState | null> {
@@ -674,7 +742,9 @@ async function gitState($: EngineInterface): Promise<GitState | null> {
     const top = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { timeoutMs: 10_000 })
     if (top.exitCode !== 0) return null
     const root = top.stdout.trim()
-    const st = await $.process.run(['git', '-c', 'core.quotepath=off', 'status', '--porcelain=v1', '-z', '--untracked-files=all'], {
+    // --no-optional-locks: a status run beside Claude's own git commands must never take
+    // the index lock, or Claude's `git add` / `commit` could fail on index.lock.
+    const st = await $.process.run(['git', '--no-optional-locks', '-c', 'core.quotepath=off', 'status', '--porcelain=v1', '-z', '--untracked-files=all'], {
       cwd: root,
       timeoutMs: 20_000,
     })
@@ -719,16 +789,30 @@ async function gitState($: EngineInterface): Promise<GitState | null> {
   }
 }
 
-// Marks every file Git shows changed since the task started (counts unknown: 0/0).
-async function noteGitChanges($: EngineInterface) {
-  const start = gitAtStart
+// A new task's Git baseline, taken in the background (see gitBase).
+function startGitBase($: EngineInterface, startedAt: number) {
+  const state = gitState($)
+  gitBase = { startedAt, state }
+  try {
+    $.session.waitUntil(state, { label: 'activity-panel git baseline' })
+  } catch {
+    // only matters for a headless run's exit
+  }
+}
+
+// Marks every file Git shows changed since the task that started at `startedAt` began
+// (counts unknown: 0/0). Only into that task, and only against its own baseline.
+async function noteGitChanges($: EngineInterface, startedAt: number | undefined) {
+  const base = gitBase
+  if (!base || startedAt === undefined || base.startedAt !== startedAt) return
+  const start = await base.state
   if (!start) return
   const now = await gitState($)
   if (!now || now.root !== start.root) return
   const paths = [...new Set([...Object.keys(start.files), ...Object.keys(now.files)])].filter(p => start.files[p] !== now.files[p])
   if (!paths.length) return
   await update($, snap, s => {
-    if (s.startedAt === undefined || s.isDemo) return s
+    if (s.startedAt !== startedAt || s.isDemo) return s
     let files = s.files
     for (const p of paths) {
       const path = relPath(`${now.root}/${p}`, cwd)
@@ -741,13 +825,77 @@ async function noteGitChanges($: EngineInterface) {
   })
 }
 
-async function finishTask($: EngineInterface, isAborted = false) {
+// The finished task's Recent entry takes the changed-file count Git found after it.
+async function patchRecentFiles($: EngineInterface, startedAt: number | undefined) {
+  const s = await read($, snap)
+  if (startedAt === undefined || s.startedAt !== startedAt) return
+  const files = s.files.filter(f => f.isChanged).length
+  const list = await read($, recent)
+  const at = list.findIndex(r => r.startedAt === startedAt)
+  if (at < 0 || list[at]?.files === files) return
+  const entry = { ...(list[at] as Summary), files }
+  await update($, snap, x => (x.startedAt === startedAt && x.summary ? { ...x, summary: { ...x.summary, files } } : x))
+  await saveRecent($, entry)
+}
+
+// The app ticks off the step still in progress when a reply ends normally (the model
+// leaves the last one in progress for it), but no tool call says so: do it here too.
+// A step with a helper still running stays in progress (held) until its last helper
+// finishes. `since`: only steps started at or after it (a turn's own steps).
+function tickOff(s: Snap, t: number, since = -Infinity): { steps: Step[]; heldSteps?: number[] } {
+  const held = new Set(s.heldSteps ?? [])
+  const steps = s.steps.map((st, i) => {
+    if (st.status !== 'in_progress' || held.has(i) || (st.startedAt ?? -Infinity) < since) return st
+    if (activeHelpersIn(s, i).length) {
+      held.add(i)
+
+      return st
+    }
+
+    return { ...st, status: 'completed' as const, endedAt: st.endedAt ?? t }
+  })
+
+  return { steps, heldSteps: held.size ? [...held] : undefined }
+}
+
+// A reply that did not end normally: stopped by the person, an API error, or a refusal.
+type EndReason = NonNullable<Snap['endReason']>
+
+// When Main's current turn started (for ticking off a turn's own steps after an
+// automated message, which isn't a task of its own).
+let mainTurnAt = 0
+
+// The person's last finished tasks: this chat's newest one merged into the list every
+// chat shares (read now, not at session start), so another chat's tasks are kept.
+async function saveRecent($: EngineInterface, one: Summary) {
+  const stored = (await $.store.get('recent').catch(() => undefined)) as Summary[] | undefined
+  const base = Array.isArray(stored) ? stored : await read($, recent)
+  const list = [one, ...base.filter(r => !(r.startedAt === one.startedAt && r.title === one.title))].slice(0, 10)
+  await $.store.set('recent', list).catch(() => undefined)
+  await update($, recent, () => list)
+}
+
+// Typical command durations: only the ones this chat learned are written, into the
+// stored set, so another chat's are kept.
+const durationsLearned = new Set<string>()
+async function saveDurations($: EngineInterface) {
+  if (!durationsLearned.size) return
+  const stored = (await $.store.get('durations').catch(() => undefined)) as Durations | undefined
+  const merged: Durations = stored && typeof stored === 'object' ? { ...stored } : {}
+  for (const k of durationsLearned) if (durations[k]) merged[k] = durations[k] as Durations[string]
+  await $.store.set('durations', merged)
+  durationsLearned.clear()
+  durations = { ...merged, ...durations }
+}
+
+async function finishTask($: EngineInterface, reason?: EndReason) {
     const t = await $.clock.now()
     let summary: Summary | undefined
     let hadWork = false
     await update($, snap, s => {
-      // A compaction still running ends when it does, not with the turn.
-      if (s.startedAt === undefined || s.endedAt !== undefined || s.compactingSince !== undefined) return s
+      // A compaction still running ends when it does, not with the turn. Sample data
+      // from /activity-demo is never finished or saved.
+      if (s.startedAt === undefined || s.endedAt !== undefined || s.compactingSince !== undefined || s.isDemo) return s
       // This task's own work: helpers carried over from an earlier task's plan don't
       // make a follow-up question a task worth keeping.
       const started = s.startedAt
@@ -768,44 +916,53 @@ async function finishTask($: EngineInterface, isAborted = false) {
         unresolved,
         fixed,
         used: s.inPlay.map(p => `${p.kind} ${p.name}`),
+        failed: reason === 'error' || reason === 'refusal' || undefined,
       }
 
-      // The app ticks off the step still in progress when a reply ends normally (the
-      // model leaves the last one in progress for it), but no tool call says so: do it
-      // here too. A stopped reply leaves its steps as they were. A step with a helper
-      // still running stays in progress (held) until its last helper finishes.
-      const held = new Set(s.heldSteps ?? [])
-      const steps = isAborted
-        ? s.steps
-        : s.steps.map((st, i) => {
-            if (st.status !== 'in_progress') return st
-            if (activeHelpersIn(s, i).length) {
-              held.add(i)
-
-              return st
-            }
-
-            return { ...st, status: 'completed' as const, endedAt: st.endedAt ?? t }
-          })
+      // Only a reply that ended normally ticks its steps off. One that was stopped, or
+      // ended on an API error or a refusal, leaves them as they were; their clocks stop
+      // (each keeps the time it ran), unless a helper started in it still runs.
+      const ticked = reason
+        ? {
+            steps: s.steps.map((st, i) =>
+              st.status === 'in_progress' && st.endedAt === undefined && !(s.heldSteps ?? []).includes(i) && !activeHelpersIn(s, i).length
+                ? { ...st, endedAt: t }
+                : st,
+            ),
+            heldSteps: s.heldSteps,
+          }
+        : tickOff(s, t)
 
       return {
         ...s,
         endedAt: t,
+        endReason: reason,
         waiting: [],
-        steps,
-        heldSteps: held.size ? [...held] : undefined,
+        steps: ticked.steps,
+        heldSteps: ticked.heldSteps,
         // Helpers are left as they are: a background agent can still be working after
         // Main's reply ends; polling marks it done when it really finishes.
         actions: s.actions.map((a): Action => (a.status === 'running' ? { ...a, status: 'ok', endedAt: t } : a)),
         summary,
       }
     })
-    if (summary && hadWork) {
-      const one = summary
-      await update($, recent, list => [one, ...list].slice(0, 10))
-      await $.store.set('recent', await read($, recent))
-    }
-    await $.store.set('durations', durations)
+    if (summary && hadWork) await saveRecent($, summary)
+    await saveDurations($).catch(() => undefined)
+}
+
+// Main's turn ended outside an open task (an automated message, e.g. a helper's
+// <task-notification>, after the task ended): steps Main started in that turn are
+// ticked off as at the end of any reply, so none is left "Working" under Done.
+async function finishAutomatedTurn($: EngineInterface, reason?: EndReason) {
+  if (reason) return
+  const t = await $.clock.now()
+  const since = mainTurnAt
+  await update($, snap, s => {
+    if (s.startedAt === undefined || s.endedAt === undefined || s.isDemo) return s
+    const ticked = tickOff(s, t, since)
+
+    return ticked.steps.some((st, i) => st !== s.steps[i]) || ticked.heldSteps?.length !== s.heldSteps?.length ? { ...s, ...ticked } : s
+  })
 }
 
 // A context reading applied to the usage, unless it is the stale pre-compaction
@@ -857,6 +1014,8 @@ async function startCompaction($: EngineInterface) {
       usage: s.usage,
       costAtStart: s.usage.costUsd,
       ctxStaleAbove: s.ctxStaleAbove,
+      // Background work outlives a compaction, as it does a message.
+      background: s.isDemo ? undefined : s.background,
     }
   })
   await update($, nowAtom, () => t)
@@ -911,18 +1070,20 @@ async function pollAgents($: EngineInterface) {
     await update($, snap, s => {
       if (s.startedAt === undefined || s.isDemo) return s
       const rows = s.agents.slice()
+      // Identity colours go out in turn, one per agent instance (its id, never its name),
+      // and are kept for the whole task: never reused while the task lasts, even for an
+      // agent that has since left the list, until all twelve have gone round.
+      let nextColor = Math.max(s.nextColor ?? 1, ...rows.map(r => r.color + 1))
       for (const a of list) {
         // An agent's own "waiting" means held on background work it owns (or a plan's
         // approval, or an agent it called), not waiting on the person: it still counts
         // as at work. Requests for the person arrive through session.state instead.
         // The live loop status wins over the task's: a background agent's task reads
         // "completed" once a turn ends, though the agent is still waiting on its own job.
+        // A failed or killed agent has ended, whatever its loop last read.
         const isLive = a.status === 'running' || a.status === 'waiting' || a.status === 'pending'
-        const status: AgentRow['status'] = isLive
-          ? 'working'
-          : a.taskStatus === 'failed' || a.taskStatus === 'killed' || a.status === 'failed' || a.status === 'killed'
-            ? 'failed'
-            : 'done'
+        const hasFailed = a.taskStatus === 'failed' || a.taskStatus === 'killed' || a.status === 'failed' || a.status === 'killed'
+        const status: AgentRow['status'] = hasFailed ? 'failed' : isLive ? 'working' : 'done'
         const at = rows.findIndex(r => r.id === a.id)
         // This task's agents, plus any still running from earlier (a background agent
         // outlives the message that started it). Ones that finished before this task
@@ -939,15 +1100,22 @@ async function pollAgents($: EngineInterface) {
           startedAt: a.startTime,
           endedAt: isEnded ? prev?.endedAt ?? t : undefined,
           tokens: a.tokenCount,
-          color: prev?.color ?? rows.length + 1,
+          color: prev?.color ?? nextColor++,
           task: redact(firstLine(a.description || a.label || '', 100)) || undefined,
         }
         if (at >= 0) rows[at] = row
         else rows.push(row)
       }
+      // The engine drops an agent from its list once its task ends (a teammate as it
+      // ends or seconds after): one last seen at work that is no longer listed has
+      // finished, though no poll saw it so.
+      const listed = new Set(list.map(a => a.id))
+      for (const [i, r] of rows.entries()) {
+        if (!listed.has(r.id) && isHelperActive(r)) rows[i] = { ...r, status: 'done', endedAt: t }
+      }
 
       // A step held open by its helpers is done once the last of them finishes.
-      const next: Snap = { ...s, agents: rows }
+      const next: Snap = { ...s, agents: rows, nextColor }
       const stillHeld = (s.heldSteps ?? []).filter(i => activeHelpersIn(next, i).length > 0)
       if (stillHeld.length === (s.heldSteps ?? []).length) return next
       const released = new Set((s.heldSteps ?? []).filter(i => !stillHeld.includes(i)))
@@ -968,6 +1136,15 @@ async function tick($: EngineInterface) {
       await syncChoices($).catch(() => undefined)
     }
     const s = await read($, snap)
+    // Outside a running task the panel still redraws once a minute, and at once when a
+    // limit window's reset time passes, so the footer's "Resets in" stays current.
+    const isTaskRunning = s.startedAt !== undefined && s.endedAt === undefined && !s.isDemo
+    const resetPassed = s.usage.limits.some(l => isPastReset(l, t) && !isPastReset(l, lastTick))
+    lastTick = t
+    if (!isTaskRunning && (resetPassed || t - lastRefresh >= 60_000)) {
+      lastRefresh = t
+      await update($, nowAtom, () => t)
+    }
     if (s.startedAt === undefined || s.isDemo) return
     if (s.endedAt !== undefined) {
       // Main's reply is done, but background agents may still be at work, or start
@@ -992,9 +1169,9 @@ async function tick($: EngineInterface) {
       await pollAgents($)
     }
     // While a task runs, ask Git every 15 s, so the count moves as work happens.
-    if (gitAtStart && t - lastGitCheck >= 15_000) {
+    if (gitBase?.startedAt === s.startedAt && t - lastGitCheck >= 15_000) {
       lastGitCheck = t
-      await noteGitChanges($).catch(() => undefined)
+      await noteGitChanges($, s.startedAt).catch(() => undefined)
     }
     for (const a of s.actions) {
       if (a.status !== 'running' || a.isStalled || !a.key.startsWith('sh:')) continue
@@ -1118,11 +1295,15 @@ export const register: Register = on => {
   // Observe only. (Not a slash command, not one the person doesn't see as typed, and
   // not one delivered into a turn already running.)
   on('prompt.submit', async ($, e, next) => {
-    const out = await next(e)
-    if (e.text.trim() === '' && !e.command && !e.isMeta && !e.turnId && (e.attachments?.length ?? 0) > 0) {
+    // Noted before the prompt enters: its turn (and turn.start, which reads this)
+    // starts inside `next(e)`.
+    const isImagesOnly = e.text.trim() === '' && !e.command && !e.isMeta && !e.turnId && (e.attachments?.length ?? 0) > 0
+    if (isImagesOnly) {
       imagesOnly = e.attachments?.length ?? 0
       imagesAt = await $.clock.now().catch(() => 0)
     }
+    const out = await next(e)
+    if (isImagesOnly && 'drop' in out) imagesOnly = 0
 
     return out
   }).catch(($, e, next) => next(e))
@@ -1130,8 +1311,9 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     const out = await next(e)
     if (e.agentId !== undefined) {
-      // A helper agent just started: list it now rather than at the next poll.
-      await pollAgents($).catch(() => undefined)
+      // A helper agent just started: list it soon rather than at the next poll, without
+      // holding its first request (which waits on these hooks).
+      void pollAgents($).catch(() => undefined)
 
       return out
     }
@@ -1140,8 +1322,10 @@ export const register: Register = on => {
     const noted = imagesOnly
     imagesOnly = 0
     try {
-      await syncChoices($).catch(() => undefined)
+      // Picked up in the background: the store is shared and its lock can be slow.
+      void syncChoices($).catch(() => undefined)
       const t = await $.clock.now()
+      mainTurnAt = t
       const images = noted && t - imagesAt <= IMAGES_FRESH_MS ? noted : 0
       const s = await read($, snap)
       // A message the app or a background job sent (<task-notification>,
@@ -1161,7 +1345,12 @@ export const register: Register = on => {
           model = undefined
         }
         const u = await $.session.usage().catch(() => undefined)
-        toasted.clear()
+        // A new task's warnings start afresh; a usage limit's stay once given (they
+        // would otherwise come back with every message while the limit is high).
+        for (const k of [...toasted]) if (!k.startsWith('limit')) toasted.delete(k)
+        // Built from the snap as it is now, not as read above (other hooks may have
+        // written meanwhile).
+        await update($, snap, s => {
         // The plan stays with the work it started: while a helper started in one of its
         // steps is still running, the new task keeps showing
         // it, with those helpers, until Claude sends a plan of its own. (Background
@@ -1170,7 +1359,8 @@ export const register: Register = on => {
         const links = s.agentSteps ?? {}
         const planHelpers = s.agents.filter(a => links[a.id] !== undefined)
         const carry = !s.isDemo && s.steps.length > 0 && planHelpers.some(isHelperActive)
-        await update($, snap, () => ({
+
+        return {
           ...EMPTY,
           ...(carry
             ? {
@@ -1179,6 +1369,8 @@ export const register: Register = on => {
                 agentSteps: links,
                 heldSteps: s.heldSteps,
                 agents: planHelpers,
+                // The carried helpers keep their colours; new ones continue after them.
+                nextColor: s.nextColor,
                 planCarried: true,
               }
             : {}),
@@ -1207,10 +1399,13 @@ export const register: Register = on => {
             limits: (u?.rateLimits ?? []).map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt })),
             costUsd: u?.cost?.usd,
           },
-        }))
+        }
+        })
         await update($, nowAtom, () => t)
-        // What Git shows changed before the task: only changes after this count as its own.
-        gitAtStart = await gitState($)
+        // What Git shows changed before the task: only changes after this count as its
+        // own. Taken in the background (git can take seconds, and this turn's first
+        // request waits on this hook); checks of this task wait for it.
+        startGitBase($, t)
         lastGitCheck = t
         // A new task starts with fresh view state (filters, "show earlier"); the person's
         // open/folded choices stay until they click again. Defaults apply only to
@@ -1311,9 +1506,19 @@ export const register: Register = on => {
       const u = e.usage
       const before = await read($, snap)
       const isOpen = before.startedAt !== undefined && before.endedAt === undefined
+      // How the reply ended: only 'answer' is a normal end. (isAborted alone misses an
+      // API error or a refusal, which must not tick steps off or read as Done.)
+      const why = (e as { reason?: string }).reason ?? ((e as { isAborted?: boolean }).isAborted ? 'aborted' : 'answer')
+      const reason: EndReason | undefined = why === 'aborted' || why === 'error' || why === 'refusal' ? why : undefined
       if (!isOpen) {
-        // A turn outside any task (an automated message): only refresh the meters.
-        if (e.agentId === undefined) await refreshUsage($)
+        // A turn outside any task (an automated message): refresh the meters, and tick
+        // off the steps Main started in it.
+        if (e.agentId === undefined) {
+          await refreshUsage($)
+          // Helpers' latest status first, so a step whose helper has finished isn't held.
+          await pollAgents($).catch(() => undefined)
+          await finishAutomatedTurn($, reason).catch(() => undefined)
+        }
 
         return out
       }
@@ -1324,8 +1529,16 @@ export const register: Register = on => {
       if (e.agentId === undefined) {
         await refreshUsage($)
         await pollAgents($).catch(() => undefined)
-        await noteGitChanges($).catch(() => undefined)
-        await finishTask($, (e as { isAborted?: boolean }).isAborted === true)
+        const startedAt = before.startedAt
+        await finishTask($, reason)
+        // What Git shows changed, checked after the reply rather than holding its end
+        // (git can take seconds). The finished task and its Recent entry get the count.
+        const checked = noteGitChanges($, startedAt).then(() => patchRecentFiles($, startedAt)).catch(() => undefined)
+        try {
+          $.session.waitUntil(checked, { label: 'activity-panel git check' })
+        } catch {
+          // only matters for a headless run's exit
+        }
       }
     } catch {
       // ignore
@@ -1412,7 +1625,20 @@ export const register: Register = on => {
         return out
       }
       const s = await read($, snap)
-      if (s.startedAt === undefined || s.endedAt !== undefined) return out
+      if (s.startedAt === undefined || s.isDemo) return out
+      if (s.endedAt !== undefined) {
+        // Main has replied, but a helper still at work may ask for approval: that needs
+        // the person as much as any request (its own actions aren't recorded after the
+        // reply, so it is named only when one helper is at work).
+        const active = s.agents.filter(isHelperActive)
+        if (e.waitingFor !== 'permission prompt' || !active.length) return out
+        const one = active.length === 1 ? active[0] : undefined
+        const w: Waiting = { agentId: one?.id, who: one?.name ?? 'A helper', what: 'approve an action', since: t }
+        await update($, snap, x => ({ ...x, waiting: [w] }))
+        toastOnce($, `wait:bg:${t}`, `${w.who} needs you: approve an action`)
+
+        return out
+      }
       const pending = s.actions.filter(a => a.status === 'running').at(-1)
       const agent = pending?.agentId ? s.agents.find(a => a.id === pending.agentId) : undefined
       const who = agent?.name ?? 'Claude'
@@ -1445,20 +1671,18 @@ export const register: Register = on => {
       // plan: it replaces the carried one, which takes its helper links and held steps
       // with it. (Helpers still running stay listed under Agents.)
       const isWhole = Array.isArray(input.items) || (tool === 'TodoWrite' && Array.isArray(input.todos))
-      const replacesCarried = before.planCarried === true && isWhole
-      // Only Main's task list is the plan: a helper's own list is its business.
-      const plan =
-        e.agentId !== undefined
-          ? undefined
-          : replacesCarried
-            ? applyPlan([], tool, input, t)
-            : applyPlan(before.steps, tool, input, t, before.heldSteps)
-      if (plan) {
+      // Only Main's task list is the plan: a helper's own list is its business. Sample
+      // data from /activity-demo is never changed by real work.
+      const isPlanCall = e.agentId === undefined && !before.isDemo && applyPlan([], tool, input, t) !== undefined
+      if (isPlanCall) {
+        // Built from the snap as it is now (not as read above), so a write made
+        // meanwhile isn't undone.
         await update($, snap, s => {
-          if (replacesCarried) {
+          if (s.isDemo) return s
+          if (s.planCarried === true && isWhole) {
             return {
               ...s,
-              steps: plan,
+              steps: applyPlan([], tool, input, t) ?? [],
               planNote: undefined,
               planCarried: undefined,
               heldSteps: undefined,
@@ -1466,10 +1690,30 @@ export const register: Register = on => {
               agents: s.agents.filter(a => isHelperActive(a) || (s.startedAt !== undefined && a.startedAt >= s.startedAt)),
             }
           }
+          const plan = applyPlan(s.steps, tool, input, t, s.heldSteps)
+          if (!plan) return s
           const grew = s.steps.length > 0 && plan.length > s.steps.length
           const note = grew ? `Plan grew from ${s.steps.length} to ${plan.length} steps` : s.planNote
+          if (!isWhole) return { ...s, steps: plan, planNote: note }
+          // A whole new list may insert, drop or move steps: helpers, held steps and
+          // actions follow their step to its new place (or out of the plan).
+          const moves = stepMoves(s.steps, plan)
+          const moved = (i: number) => (i >= 0 ? moves[i] ?? -1 : i)
+          const agentSteps = Object.fromEntries(
+            Object.entries(s.agentSteps ?? {})
+              .map(([id, i]): [string, number] => [id, moved(i)])
+              .filter(([, i]) => i >= 0),
+          )
+          const held = (s.heldSteps ?? []).map(moved).filter(i => i >= 0)
 
-          return { ...s, steps: plan, planNote: note }
+          return {
+            ...s,
+            steps: plan,
+            planNote: note,
+            agentSteps,
+            heldSteps: held.length ? held : undefined,
+            actions: s.actions.map(a => (a.step >= 0 && moved(a.step) !== a.step ? { ...a, step: moved(a.step) } : a)),
+          }
         })
       }
       const d = describeCall(tool, input, cwd)
@@ -1487,7 +1731,7 @@ export const register: Register = on => {
           if (c) play.push({ kind: 'connector', name: c })
         }
         const started = update($, snap, s => {
-          if (s.startedAt === undefined || s.endedAt !== undefined) return s
+          if (s.startedAt === undefined || s.endedAt !== undefined || s.isDemo) return s
           const action: Action = {
             id,
             agentId: e.agentId,
@@ -1570,6 +1814,7 @@ export const register: Register = on => {
             const ms = a.endedAt - a.startedAt
             const prev = durations[key]
             durations[key] = prev ? { ms: (prev.ms * prev.n + ms) / (prev.n + 1), n: Math.min(prev.n + 1, 20) } : { ms, n: 1 }
+            durationsLearned.add(key)
           }
         }
       }
@@ -1623,9 +1868,12 @@ export const register: Register = on => {
       divider: '#404040',
     }
     // Muted identity colours for helpers; none reads as a status colour.
-    const HELPER = ['#92C7C7', '#BBB0D3', '#D2AEB9', '#C8BC9A', '#AEB8C6']
-    // The same identities, softened, for finished work (e.g. lavender #A69EB7).
-    const HELPER_DONE = ['#86A9A9', '#A69EB7', '#AD9AA0', '#A9A086', '#99A1AD']
+    // Twelve colours of equal lightness and chroma (OKLCH L 78%, C 0.065, about 30° of hue
+    // apart; 8.5–9.1:1 on the panel), in an order that puts contrasting hues next to each
+    // other. Helpers take them in turn (Main takes none) and repeat only after twelve.
+    const HELPER = ['#89C6B9', '#DBA7B6', '#92BEDD', '#C7B688', '#BDAFDB', '#9AC4A2', '#DEA89F', '#86C3CE', '#D0A9CB', '#B2BE8F', '#A7B6E2', '#D7AE8E']
+    // The same order, softened for finished work as finished work was before (lightness ×0.90, chroma ×0.72).
+    const HELPER_DONE = ['#80AAA0', '#B9949E', '#85A4BA', '#AA9E7E', '#A399B8', '#8BA890', '#BB948E', '#7DA7AF', '#B195AD', '#9BA483', '#949EBD', '#B69982']
     const identity = (a: AgentRow | undefined) => (!a || a.id === 'main' ? C.text : HELPER[(Math.max(1, a.color) - 1) % HELPER.length] ?? C.text)
     const identityDone = (a: AgentRow | undefined) => (!a || a.id === 'main' ? DONE.text : HELPER_DONE[(Math.max(1, a.color) - 1) % HELPER_DONE.length] ?? DONE.text)
     // Finished work recedes: dimmer text and a softer sage.
@@ -1778,6 +2026,8 @@ export const register: Register = on => {
     }
 
     // ---- 1. header: does anything need me? ----
+    // A reply that ended on an API error or a refusal is not Done: its work stopped.
+    const stoppedText = isDone ? stoppedLabel(s) : ''
     const kinds = waiting.map(w => (/^approve/i.test(w.what) ? 'approval' : /question|answer/i.test(w.what) ? 'question' : 'request'))
     const n = waiting.length
     const headline = !n
@@ -1787,15 +2037,17 @@ export const register: Register = on => {
         ? 'Working'
         : isBackground
           ? 'Running in background'
-          : isDone
-            ? '✓ Done'
-            : 'Idle'
+          : stoppedText
+            ? stoppedText
+            : isDone
+              ? '✓ Done'
+              : 'Idle'
       : kinds.every(k => k === 'approval')
         ? `${n} approval${n === 1 ? '' : 's'} needed`
         : kinds.every(k => k === 'question')
           ? `${n} question${n === 1 ? ' needs' : 's need'} answering`
           : `${n} request${n === 1 ? ' needs' : 's need'} you`
-    const headColor = n ? C.amber : isRunning || isBackground ? C.blue : isDone ? C.sage : C.inactive
+    const headColor = n ? C.amber : isRunning || isBackground ? C.blue : stoppedText ? C.red : isDone ? C.sage : C.inactive
     const header = (
       <Box flexDirection="column">
         {/* No demo banner: /activity-demo looks exactly like a real task. Run it again, or
@@ -1905,6 +2157,7 @@ export const register: Register = on => {
       const st = s.steps[i]
       if (!st) return { text: '', color: C.inactive }
       if (st.status === 'completed') return { text: 'Done', color: DONE.status }
+      if (isStepStopped(s, i)) return { text: 'Stopped', color: C.inactive }
       if (st.status === 'in_progress') return stepWaiting(i) ? { text: 'Waiting', color: C.amber } : { text: 'Working', color: C.blue }
 
       return { text: 'Pending', color: C.inactive }
@@ -1977,7 +2230,7 @@ export const register: Register = on => {
           </Box>
         )}
         {s.steps.map((st, i) => {
-          const isCurrent = st.status === 'in_progress'
+          const isCurrent = st.status === 'in_progress' && !isStepStopped(s, i)
           const helpers = helpersIn(i)
           const descColor = isCurrent ? C.text : st.status === 'completed' ? DONE.text : st.status === 'pending' ? C.sub : C.text
 
@@ -2290,7 +2543,7 @@ export const register: Register = on => {
         {recentList.map((r, i) => (
           <Box key={`r-${i}`} gap={2}>
             <Box width={2} flexShrink={0}>
-              <Text color={r.unresolved ? C.red : C.sage}>{r.unresolved ? '✗' : '✓'}</Text>
+              <Text color={r.unresolved || r.failed ? C.red : C.sage}>{r.unresolved || r.failed ? '✗' : '✓'}</Text>
             </Box>
             <Box flexGrow={1} flexShrink={1}>
               <Text color={C.text} wrap="truncate-end">
@@ -2354,11 +2607,12 @@ export const register: Register = on => {
             },
           ]
         : []),
+      // A window past its reset time has reset: 0% until a response reports the new one.
       ...s.usage.limits.slice(0, 2).map(l => ({
         key: l.kind,
         label: limitName(l.kind),
-        pct: l.pct,
-        detail: l.resetsAt ? `Reset ${resetIn(l.resetsAt, t)}` : '',
+        pct: isPastReset(l, t) ? 0 : l.pct,
+        detail: limitDetail(l, t),
       })),
     ]
     // Three equal columns with a clear gap between them (4 cells, fewer when narrow).
@@ -2517,7 +2771,9 @@ export const register: Register = on => {
           ? { text: 'Working', color: B.working }
           : bandInFlight
             ? { text: 'Running in background', color: B.working }
-            : { text: '✓ Done', color: B.done }
+            : stoppedLabel(s)
+              ? { text: stoppedLabel(s), color: B.red }
+              : { text: '✓ Done', color: B.done }
 
     const unresolved = unresolvedKeys(s.actions).size
     const stepAt = currentStep(s.steps, s.heldSteps)

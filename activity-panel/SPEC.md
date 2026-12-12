@@ -25,7 +25,7 @@ Source of truth: the Working / Done / Idle reference renderings and implementati
 | Files | Changed files (middle-trimmed paths, +green −red), then the files only read. |
 | All actions | Subdued monospace; type mark, label, duration, result (✓ / ✗ / "fixed" in gray). |
 | Recent tasks | ✓ / ✗, title, duration. |
-| Footer | Divider (1 px, #404040); settings (model · effort · mode, #929292); three equal metric columns (Context, 5-hour, Weekly), 4 cells apart (3, then 2, when narrow). "Balanced Blue", two rows per metric: label (#D0D0D0, regular) left, and right the percentage (#CCCCCC, regular, body size, never wraps) with a miniature meter one cell after it; then details (footnote size, #979797). Miniature meter: SVG, 32 × 12 px, rounded track (#424242, radius 4) with a 2 px inset fill up to 28 × 8 (radius 2, #6A94C1), at least 2 px above 0%; never stretched; left out when a column is under 16 cells. Terminal (no SVG): a 4-cell text meter. Under 90% neutral · 90–94% muted amber percentage · 95–99% amber percentage and fill · 100% red. Each metric on its own. |
+| Footer | Divider (1 px, #404040); settings (model · effort · mode, #929292); three equal metric columns (Context, 5-hour, Weekly), 4 cells apart (3, then 2, when narrow). "Balanced Blue", two rows per metric: label (#D0D0D0, regular) left, and right the percentage (#CCCCCC, regular, body size, never wraps) with a miniature meter one cell after it; then details (footnote size, #979797): for a limit, "Resets in 2h 6m" (rounded up, never "0m"); once its reset time has passed, the window reads as reset, 0% with an empty meter and "Reset at 3:00 PM" ("Reset Mon 3:00 PM" on an earlier day), until the next response reports the new window (limits come only with responses). The panel redraws once a minute outside a task, and at once when a reset passes. Miniature meter: SVG, 32 × 12 px, rounded track (#424242, radius 4) with a 2 px inset fill up to 28 × 8 (radius 2, #6A94C1), at least 2 px above 0%; never stretched; left out when a column is under 16 cells. Terminal (no SVG): a 4-cell text meter. Under 90% neutral · 90–94% muted amber percentage · 95–99% amber percentage and fill · 100% red. Each metric on its own. |
 
 ## Status bar (above the message box)
 
@@ -39,7 +39,7 @@ Three groups, about 2 cells apart inside and 4 between (2 when narrow):
 
 ## Finished work
 
-Done steps and agents recede: text #969696, Done #95AA98, identity colours softened (e.g. lavender #A69EB7). Active, waiting and failed items keep full strength.
+Done steps and agents recede: text #969696, Done #95AA98, identity colours softened (lightness ×0.90, chroma ×0.72 in OKLCH; e.g. lavender #A399B8). Active, waiting and failed items keep full strength.
 
 ## Defaults by state
 
@@ -55,6 +55,8 @@ Done steps and agents recede: text #969696, Done #95AA98, identity colours softe
 
 Agents, working or done: folded only while it repeats the plan, that is Main worked alone and there is a plan. Open whenever it shows something the plan doesn't: a helper took part (running or finished), a reply was cut off, or there is no plan (a question, a single-agent job), where Agents is the only place the work shows. It follows who took part, not who is still running, so it doesn't fold when the last helper finishes. The person's fold is saved per situation (`agents-solo` while it repeats the plan, `agents-shown` otherwise), so folding it as a repeat never hides a running helper or plan-less work. The older single `agents` choice is no longer read.
 
+Recent tasks and typical command durations are shared the same way: this chat's new entry is merged into what the store holds now, never its whole copy written back.
+
 Choices are saved one at a time into the store every chat shares (read it, change that one section, write it back): saving a chat's whole set would undo choices made in other chats since it started. Every chat also reads them back from the store (every 3 s and at each new message), which replaces its own copy: a section opened in one chat opens in the others, and a reset in one clears them all. A click is saved to the store before this chat applies it, so the read-back can't undo it; a save that fails is kept and retried, and wins over the stored copy until it is saved. Only the choices go in the store: filters and "show earlier" are each chat's own.
 
 Open and closed choices are stored as the person's own choice (open or closed) and always win over defaults. They last across tasks, demo runs and sessions, until the person clicks again; defaults apply only to sections never opened or folded. `/activity reset` forgets every choice, so all sections follow their defaults again.
@@ -64,7 +66,10 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - The plan is Main's task list only: a helper's own TodoWrite or update_plan is left out.
 - A new task keeps the session's effort and permission mode (reported by the prompt's hook just before it), so the footer's settings line doesn't lose them on a reply without tool calls. Recent tasks keeps a task only for its own work (actions, or helpers started during it), not for helpers carried over from an earlier plan.
 
-- The model leaves its last plan step "in progress" and the app ticks it off when the reply ends; no tool call reports that. So when Main's reply ends normally, any step still in progress is marked done. A stopped reply (isAborted) leaves steps as they were.
+- The model leaves its last plan step "in progress" and the app ticks it off when the reply ends; no tool call reports that. So when Main's reply ends normally (`reason` answer), any step still in progress is marked done. A reply that was stopped, or ended on an API error or a refusal, leaves its steps as they were: each step it left in progress reads "Stopped" (gray, no highlight), its time frozen at the reply's end.
+- An API error or a refusal is not Done: the header and status bar read "Stopped (error)" / "Stopped (refused)" in red, and Recent tasks shows ✗. (A person's Stop still reads ✓ Done.)
+- A turn from an automated message (e.g. a helper's `<task-notification>`) after the task ended may still move the plan on: steps Main started in that turn are ticked off when it ends normally, after helpers are polled, so none stays Working under Done.
+- A whole new list (update_plan items, TodoWrite) is matched to the old one by step title: helpers, held steps, actions and step times follow their step when steps are inserted, dropped or moved.
 - Except a step with a helper started in it still running: it stays Working (held) and is marked done when its last helper finishes. A held step isn't Main's: Main's current step, advance and start leave it out.
 
 ## The plan follows the work
@@ -93,7 +98,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## Colour
 
 - **Status:** amber waiting, blue working, sage done, red failed or unresolved, gray pending.
-- **Identity:** muted teal, lavender, rose, sand and slate for helpers. Main is neutral. Identity colours stay stable for the whole task and are dimmer than status colours.
+- **Identity:** twelve helper colours of equal lightness and chroma (OKLCH L 78%, C 0.065, about 30° apart; 8.5–9.1:1 on #191919), in this order, which puts contrasting hues next to each other: teal #89C6B9, dusty rose #DBA7B6, steel blue #92BEDD, sand #C7B688, lavender #BDAFDB, seafoam #9AC4A2, soft coral #DEA89F, cyan #86C3CE, orchid #D0A9CB, pistachio #B2BE8F, periwinkle #A7B6E2, apricot #D7AE8E. Main is neutral and takes no colour. Each helper instance (by id, never by name: same-named agents differ) takes the next colour as it joins and keeps it for the whole task, whatever its status, order or section; none repeats before all twelve are used, then they cycle. A new task starts again at the first; helpers carried over with a plan keep theirs. The same colour is used in Agents, the plan's Agent column and request boxes. Status colours (Working #7DBDFF, Waiting #FFBE58, Failed #FF8986, Done #95AA98) are separate.
 - **Theme:** the colours are the dark-theme reference values, as hex.
 
 ## Rendering rules
@@ -157,6 +162,9 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 ## Changed files
 
+- The baseline is tied to its task (its start time) and taken in the background, so the turn's first request doesn't wait on git; checks of that task wait for it. A compaction or a newer task never compares against an older task's baseline. At a reply's end, git is checked after the reply (it no longer holds it), and the finished task and its Recent entry take the count.
+- `git status` runs with `--no-optional-locks`, so it never takes the index lock beside Claude's own git commands.
+
 - In a Git repository, a task's changed files come from Git: each changed file's content hash at the task's start vs. at its end (and every 15 s while it runs). Any file changed by any means counts; files already changed before the task count only if they change again. Files found only by Git show no line counts.
 - Outside a repository: files changed by the edit tools (Edit, Write, MultiEdit, NotebookEdit), with line counts.
 - Task plan rows: rowGap 0.2 of a row (xs came out about 10 px, too loose).
@@ -171,3 +179,15 @@ Open and closed choices are stored as the person's own choice (open or closed) a
   - `raw.state`: the last `session.state`.
   - `shown`: what the panel made of it (agents and their status, background, requests).
 - Masked like the panel. Read it when the panel looks wrong, and turn a real case into a test.
+
+## Failures and masking
+
+- A later success fixes an earlier failure only for the same thing: the whole command (its `cd` included) or the file's full path. The labels still show the short forms.
+- Masking: known key formats, `Authorization:` headers, `name=value` / `name: value` / JSON `"name": "value"` with a secret-ish name, and `--password`/`--token`/`--api-key`/`--secret` options. Ordinary text is left alone: `mkdir -p`, `ssh -p 22`, `docker run -p 80:80`, `max_tokens: 4096`, "basic validation", "token breakdown".
+
+## Agents (more)
+
+- An agent the engine stops listing while last seen at work has finished (teammates are dropped as they end): it is marked done, so its held step is released and the task can read Done.
+- A failed or killed agent reads Failed, whatever its loop status last said.
+- A helper that asks for approval after Main's reply ended shows as a request ("1 approval needed", amber), named when only one helper is at work.
+- A usage-limit warning (80%, 95%) is given once per session, not again with each message.
