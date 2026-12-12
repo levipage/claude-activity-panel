@@ -2870,7 +2870,7 @@ test('Skills & connectors: one row each, everyone who used it, folded by default
   await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   let all = await textOf(ui)
-  expect(all).toMatch(/Skills & connectors \| 1 skill · 1 connector/)
+  expect(all).toMatch(/Skills & connectors \| 2 \|/) // a plain count, like All actions
   expect(await arrow(ui, 'skills')).toBe('⯈') // folded by default
   expect(all).not.toContain('mod-lessons · skill')
   await ui.press({ key: 'sec-skills' } as never)

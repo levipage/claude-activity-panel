@@ -2449,8 +2449,6 @@ export const register: Register = on => {
     // tools were called): name · kind · who, each agent in its colour. Plugins aren't
     // listed: a plugin's skill already is. Folded by default; hidden when there are none.
     const used = s.inPlay.filter(x => x.kind !== 'plugin')
-    const usedCount = (k: string) => used.filter(x => x.kind === k).length
-    const usedSummary = [usedCount('skill') ? plural(usedCount('skill'), 'skill') : '', usedCount('connector') ? plural(usedCount('connector'), 'connector') : ''].filter(Boolean).join(' · ')
     const whoRow = (id: string): AgentRow | undefined => (id === 'main' ? mainRow : s.agents.find(a => a.id === id))
     const usedBody = () => (
       <Box flexDirection="column" rowGap={0.2}>
@@ -2803,7 +2801,7 @@ export const register: Register = on => {
             // folded it would hide what failed. Files opens once the task is done:
             // what changed is then the thing to check.
             changed.length + readOnly.length ? fold('files', 'Files', `${changed.length} changed · ${readOnly.length} read`, isDone, filesBody) : '',
-            used.length ? fold('skills', 'Skills & connectors', usedSummary, false, usedBody) : '',
+            used.length ? fold('skills', 'Skills & connectors', String(used.length), false, usedBody) : '',
             s.actions.length ? fold('actions', 'All actions', String(s.actions.length), false, actionsBody) : '',
             isDone ? fold('recent', 'Recent tasks', String(recentList.length), false, recentBody) : '',
           ]

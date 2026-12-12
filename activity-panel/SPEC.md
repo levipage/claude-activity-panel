@@ -275,5 +275,5 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 ## Skills & connectors
 
-- A section between Files and All actions, folded by default, hidden when the task used none. Heading summary "2 skills · 1 connector". One row per skill or connector: name · kind · who used it, each agent in its colour ("mod-lessons · skill · Main, Reviewer"). A connector once per service, however many of its tools were called. Plugins aren't listed: a plugin's skill already is. Named "Skills & connectors", not "Skills & tools": Claude's built-in tools (Read, Edit, Bash) are in All actions, not here.
+- A section between Files and All actions, folded by default, hidden when the task used none. Heading summary: a plain count ("3"), like All actions and Recent tasks; the rows say which is a skill and which a connector. One row per skill or connector: name · kind · who used it, each agent in its colour ("mod-lessons · skill · Main, Reviewer"). A connector once per service, however many of its tools were called. Plugins aren't listed: a plugin's skill already is. Named "Skills & connectors", not "Skills & tools": Claude's built-in tools (Read, Edit, Bash) are in All actions, not here.
 - Only what was loaded or called in the task: skills that might have applied but weren't loaded don't show.
