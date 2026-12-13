@@ -62,6 +62,16 @@ Or at the prompt of a terminal Claude Code session:
 
 Answer `y` to add the marketplace, then pick a scope (user scope loads it in every session).
 
+### Updates
+
+Every push to this repository is an update. Claude doesn't fetch them on its own for marketplaces like this one, so either turn on auto-update (run `/plugin`, open **Marketplaces**, pick `claude-activity-panel`, turn on auto-update) or update by hand:
+
+```
+claude plugin update activity-panel@claude-activity-panel
+```
+
+Then reload plugins, or start a new session.
+
 ## Use
 
 - `/activity` opens the panel; closing its tab hides it until you open it again.
