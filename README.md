@@ -78,11 +78,24 @@ Then reload plugins, or start a new session.
 - Sections you open or fold stay that way across tasks and sessions; `/activity reset` puts them all back to their defaults.
 - `/activity-demo` shows sample data with several agents; `/activity-demo single` one agent; `/activity-demo done` a finished task. Run `/activity-demo` again to clear it.
 
+## What it runs and keeps
+
+Everything stays on your computer. The panel sends nothing over the network and calls no outside service.
+
+- **Reads:** what Claude Code tells it about the current chat (the task, its plan, tool calls, helpers, token use and your usage limits), to draw the panel. Passwords, tokens and keys in commands are masked before they're shown.
+- **Runs:** read-only `git` commands (`rev-parse`, `status`, `hash-object`) in the chat's folder, to spot files that changed. Without git, or outside a repository, it skips this.
+- **Keeps,** in Claude Code's local plugin storage: your last 10 finished tasks for Recent tasks (the first line of your message as the name, when it ran, the model, token use, the first few changed file names, check results, helpers, skills and connectors), which sections you opened or folded, typical command run times, and your last usage limits.
+- **Debug files:** only if you create a folder named `debug` inside the plugin folder; then it also saves each chat's panel data there, for troubleshooting. Without that folder it writes nothing.
+
+See [PRIVACY.md](PRIVACY.md) for more.
+
+## Support
+
+Report a problem or ask a question in [Issues](https://github.com/levipage/claude-activity-panel/issues). Report a security problem privately: see [SECURITY.md](SECURITY.md). Pull requests aren't accepted, but you're welcome to fork it.
+
 ## License
 
 [PolyForm Shield 1.0.0](LICENSE.md): anyone, companies included, may use and change it for any purpose, including paid work, but not to offer a product that competes with it (selling it or a modified copy, or giving one away as a substitute).
-
-This repository doesn't take pull requests or issues. You're welcome to fork it.
 
 ## Develop
 
