@@ -1911,11 +1911,13 @@ test('helpers take the twelve identity colours in turn by instance, then cycle; 
   await $.turn.start({ text: '', turnId: 'a1', agentId: 'h1' } as never)
   await settle()
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  const names = (await ui.findAll({ type: 'Text', text: 'reviewer' })) as { props: { color?: string; size?: string } }[]
-  const inAgents = names.filter(x => x.props.size === 'heading').map(x => x.props.color)
+  const names = (await ui.findAll({ type: 'Text', text: 'reviewer' })) as { props: { color?: string; size?: string; bold?: boolean } }[]
+  // Agents' names are semibold (body size, under the section heading); the plan's aren't.
+  const inAgents = names.filter(x => x.props.bold).map(x => x.props.color)
   expect(inAgents).toEqual([...PALETTE, PALETTE[0]])
+  expect(names.some(x => x.props.size === 'heading')).toBe(false)
   // The plan's Agent column shows h1 in h1's colour.
-  const inPlan = names.filter(x => x.props.size !== 'heading').map(x => x.props.color)
+  const inPlan = names.filter(x => !x.props.bold).map(x => x.props.color)
   expect(inPlan).toContain(PALETTE[0])
   await ui.unmount()
 })

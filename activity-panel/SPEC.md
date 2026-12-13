@@ -123,7 +123,15 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 
 - Heading-size, semibold labels. The small gray ⯈/⯆ before each is the button (the desktop draws a Button natively and ignores text size inside it, so the label sits beside it as plain heading-size text).
 - Every bar (plan progress, footer meters) is sized by percentage. Desktop/phones: two Boxes, fill and track, each 0.15 of a row tall (about 3 px; xs was about 6 px, too thick), with an xs gap above and below; a run of ━ there is redrawn in the app's own colour, so its colour never showed. Terminal: a run of ━ clipped to each share.
-- Footer percentages: heading size, regular weight.
+- Footer percentages: body size, regular weight.
+
+## Type hierarchy
+
+- Four levels, each a step down: the status title (title size, semibold, status colour); section headings (heading size, semibold); rows within a section, agent names included (body size; an agent's name semibold in its colour); sub-labels (body size, semibold gray: the plan's Step / Agent / Status, Files' Changed / Read only, the Recent tasks detail labels).
+- Agent names were heading size, the same as section headings, so the Agents section read as a stack of headings.
+- Sub-labels are set apart by weight, never by a colour of their own: a coloured label reads as a status or an agent (a lavender "Changed" was close to helper colour lavender #BDAFDB).
+- In the plan, the Agent column follows its row: receded when done, gray when pending, bright only on the step at work, so the eye goes to the step rather than to who does it.
+- Tried and dropped: a darker gray for finished and pending work (#7A7A7A, 4.1:1 on the panel, below the 4.5:1 normal text needs; a gray that passes is too close to today's to show). Pending steps stay readable: they are what comes next.
 
 ## Task plan rows (final)
 
@@ -195,7 +203,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## Files (more)
 
 - Files leaves out temporary files (the system's temp folder, e.g. scratch scripts); other files outside the project are the task's work and stay, by full path.
-- Each path's folder is gray and its file name is in the text colour, so the names scan down the list. The headings "Changed" and "Read only" are lavender (`#B8B2D0`), not gray, so they don't blend into the gray folders below them; only these two (other small labels, such as the task plan's Step / Agent / Status, stay gray). Tried and dropped: pale blue folders with gray headings (shipped briefly), white headings (they read like another file row), gray folders with bold names, blue names (blue means Working/Running), files grouped under folder lines (odd to read), name first with folder after, and slate, sand, teal and lavender folders.
+- Each path's folder is gray and its file name is in the text colour, so the names scan down the list. The headings "Changed" and "Read only" are semibold gray, like every sub-label (see Type hierarchy): their weight keeps them apart from the gray folders below them. Tried and dropped: lavender headings (#B8B2D0, shipped briefly; close to a helper's identity colour, and the only coloured sub-label), pale blue folders with gray headings (shipped briefly), white headings (they read like another file row), gray folders with bold names, blue names (blue means Working/Running), files grouped under folder lines (odd to read), name first with folder after, and slate, sand, teal and lavender folders.
 
 ## Failed commands (no Unresolved list)
 
@@ -266,7 +274,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 ## Recent tasks details
 
 - A row opens with its ▸ to show, under the title, one fact per row as label and value, each row left out when it has nothing to say: When ("Today 2:14 PM · this chat"; "another chat" for a task from another chat); Model ("Opus · max effort"); Used ("~388k tokens · 9% of your 5-hour limit", or the cost on a dollar plan); Files ("6 changed: hooks/register.tsx, …" always folder and name, "auth/index.ts" (a name alone only for a file at the top of the project), so the list keeps one shape; three names then "+3 more"); Checks ("Tests passed · Lint failed"); Helpers ("3 Explore, Reviewer"); Skill(s); Connector(s).
-- One rule a reader can learn: the label is gray, in a fixed column as wide as the task's longest label; the value is in the text colour; only a check's result has a colour of its own, "passed" sage and "failed" red, as in Verification. Tried and dropped: gray sentences with the figures and names picked out in white (no clear rule for what was white), red token counts (red means failed everywhere else). No blue or amber: they mean working and waiting.
+- One rule a reader can learn: the label is semibold gray, in a fixed column as wide as the task's longest label; the value is in the text colour; only a check's result has a colour of its own, "passed" sage and "failed" red, as in Verification. Tried and dropped: gray sentences with the figures and names picked out in white (no clear rule for what was white), red token counts (red means failed everywhere else). No blue or amber: they mean working and waiting.
 - Saved with the task when it finishes: model, effort, chat, three file names, each check kind's last result, helpers grouped by name, skills and connectors. A task saved before these details existed shows what it has (when, tokens, file count).
 - Which rows are open is this chat's alone and never saved: opening a task is a quick look, not a preference, and saving it would bring back the cross-chat syncing that lost clicks.
 - Below 44 columns the token column goes, so titles stay readable; the details still have it. The duration column has a fixed width (the longest shown), so every token count lines up.

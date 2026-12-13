@@ -2025,14 +2025,14 @@ export const register: Register = on => {
         {showAgentCol && (
           <Box gap={2} justifyContent="space-between" paddingX={1} marginX={-1}>
             <Box width={descW} flexShrink={0}>
-              <Text color={C.sub}>Step</Text>
+              <Text weight="semibold" bold color={C.sub}>Step</Text>
             </Box>
             <Box gap={2} flexShrink={0}>
               <Box width={agentColW} flexShrink={0}>
-                <Text color={C.sub}>Agent</Text>
+                <Text weight="semibold" bold color={C.sub}>Agent</Text>
               </Box>
               <Box width={statusW + timeW} flexShrink={0}>
-                <Text color={C.sub}>Status</Text>
+                <Text weight="semibold" bold color={C.sub}>Status</Text>
               </Box>
             </Box>
           </Box>
@@ -2075,7 +2075,9 @@ export const register: Register = on => {
                         </Text>
                       ))
                     ) : (
-                      <Text color={st.status === 'completed' ? DONE.text : C.text}>Main</Text>
+                      // Main follows its row: receded when done, gray when pending, bright
+                      // only on a step at work, so the eye goes to the step, not to who.
+                      <Text color={st.status === 'completed' ? DONE.text : st.status === 'pending' ? C.sub : C.text}>Main</Text>
                     )}
                   </Text>
                 </Box>
@@ -2160,7 +2162,9 @@ export const register: Register = on => {
           <Box justifyContent="space-between" gap={2} alignItems="center">
             <Box flexShrink={1} minWidth={0}>
               <Text wrap="truncate-end">
-                <Text size="heading" weight="semibold" bold color={ended ? identityDone(a) : identity(a)}>
+                {/* Body size, semibold, in its colour: an agent is a row of the Agents
+                    section, not a heading of its own. */}
+                <Text weight="semibold" bold color={ended ? identityDone(a) : identity(a)}>
                   {a.name}
                 </Text>
                 {/* The project's own name stays; the job Claude gave this one follows it,
@@ -2266,10 +2270,9 @@ export const register: Register = on => {
       return ids.map(id => all.find(r => r.id === id) ?? { id, name: 'an agent', status: 'done', startedAt: 0, tokens: 0, color: 0 })
     }
     // A file's folder in gray and its name in the text colour, so the names stand out down
-    // the list. The list headings (Changed, Read only) are lavender so they don't blend
-    // into the gray folders below them.
+    // the list. The list headings (Changed, Read only) are semibold gray, like every
+    // sub-label: their weight keeps them apart from the gray folders below them.
     const FOLDER = C.sub
-    const LIST_HEAD = '#B8B2D0'
     const pathText = (path: string, key: string) => {
       const p = shortPath(path)
       const cut = p.lastIndexOf('/') + 1
@@ -2286,7 +2289,7 @@ export const register: Register = on => {
       <Box flexDirection="column" gap={1}>
         {changed.length > 0 && (
           <Box flexDirection="column">
-            <Text color={LIST_HEAD}>Changed</Text>
+            <Text weight="semibold" bold color={C.sub}>Changed</Text>
             {firstOf('changed', changed, 10).map(f => {
               const editors = editorsOf(f.path)
 
@@ -2334,7 +2337,7 @@ export const register: Register = on => {
         )}
         {readOnly.length > 0 && (
           <Box flexDirection="column">
-            <Text color={LIST_HEAD}>Read only</Text>
+            <Text weight="semibold" bold color={C.sub}>Read only</Text>
             {firstOf('read', readOnly, 5).map(f => pathText(f.path, `r-${f.path}`))}
             {moreButton('read', readOnly.length, 5)}
           </Box>
@@ -2511,7 +2514,7 @@ export const register: Register = on => {
                       return rows.map((x, j) => (
                         <Box key={`rdl-${r.startedAt}-${j}`}>
                           <Box width={labelW} flexShrink={0}>
-                            <Text color={C.sub}>{x.label}</Text>
+                            <Text weight="semibold" bold color={C.sub}>{x.label}</Text>
                           </Box>
                           <Box flexGrow={1} flexShrink={1} minWidth={0}>
                             <Text color={C.text} wrap="truncate-end">
