@@ -1377,6 +1377,34 @@ test('an agent held on its own background job is still working, not a request fo
   await band.unmount()
 })
 
+test('a chat that opens before its first reply shows the last limits any chat saw; fresh ones replace and are saved', async ($, on) => {
+  const later = new Date(50_000_000_000).toISOString()
+  // Another chat saw the 5-hour window at 40%; this chat's app reports no limits yet.
+  const store = new Map<string, unknown>([['limits', [{ kind: 'five_hour', pct: 40, resetsAt: later }]]])
+  let reported: unknown[] = []
+  engine(on, [], store, () => ({ startedAt: 0, context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported }))
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/5-hour \| 40%/)
+  await ui.unmount()
+
+  // A message before any reply still reports none: the saved figure stays.
+  await $.turn.start({ text: 'Go', turnId: 't1' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/5-hour \| 40%/)
+  await ui.unmount()
+
+  // The first reply brings fresh figures: shown, and saved for the next chat.
+  reported = [{ kind: 'five_hour', percentUsed: 43, resetsAt: later }]
+  await $.session.measure({ changed: [], context: { window: 200000, percent: 11, tokens: 22000 }, rateLimits: reported } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/5-hour \| 43%/)
+  await ui.unmount()
+  expect(store.get('limits')).toEqual([{ kind: 'five_hour', pct: 43, resetsAt: later }])
+})
+
 test('a choice saved in one chat does not undo a choice another chat made', async ($, on) => {
   const store = new Map<string, unknown>()
   engine(on, [], store)

@@ -696,17 +696,44 @@ async function finishAutomatedTurn($: EngineInterface, reason?: EndReason) {
 async function refreshUsage($: EngineInterface) {
     try {
       const u = await $.session.usage()
+      const reported = u.rateLimits.map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt }))
+      saveLimits($, reported)
       await update($, snap, s => ({
         ...s,
         usage: {
           ...withContext(s, u.context.percent, u.context.tokens, u.context.window),
-          limits: u.rateLimits.map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt })),
+          limits: keepLimits(reported, s.usage.limits),
           costUsd: u.cost?.usd,
         },
       }))
     } catch {
       // usage is a nice-to-have
     }
+}
+
+// The usage limits (5-hour, weekly, a spending cap) belong to the account, not to a chat,
+// and the app reports none until a chat's first reply. So the last figures any chat saw
+// are kept in the store: a chat that opens shows them until its own first reply brings
+// fresh ones. (A figure past its reset time already shows 0%: see isPastReset.)
+// Saved only when they change, without waiting (the store is shared and can be slow).
+let savedLimits = ''
+function saveLimits($: EngineInterface, limits: Limit[]) {
+  if (!limits.length) return
+  const json = JSON.stringify(limits)
+  if (json === savedLimits) return
+  savedLimits = json
+  void $.store.set('limits', limits).catch(() => undefined)
+}
+
+// A report with no limits (before a chat's first reply) keeps the ones already shown.
+const keepLimits = (reported: Limit[], current: Limit[]): Limit[] => (reported.length ? reported : current)
+
+// At session start: the last limits any chat saw, if this chat has none yet.
+async function loadSavedLimits($: EngineInterface) {
+  const stored = (await $.store.get('limits').catch(() => undefined)) as Limit[] | undefined
+  if (!Array.isArray(stored) || !stored.length) return
+  savedLimits = JSON.stringify(stored)
+  await update($, snap, s => (s.usage.limits.length ? s : { ...s, usage: { ...s.usage, limits: stored } }))
 }
 
 const COMPACT_TITLE = /^\/compact\b/i
@@ -958,6 +985,7 @@ export const register: Register = on => {
       const canDraw = (await $.session.surfaces()).length > 0
       if (canDraw && (await $.store.get('paneClosed')) !== true) void openPane($).catch(() => undefined)
       await refreshUsage($)
+      await loadSavedLimits($)
       // After a reload, find agents already running instead of waiting for a message.
       await pollAgents($).catch(() => undefined)
     } catch {
@@ -1122,7 +1150,10 @@ export const register: Register = on => {
 
               return { contextPct: c.contextPct, contextTokens: c.contextTokens, contextWindow: c.contextWindow }
             })(),
-            limits: (u?.rateLimits ?? []).map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt })),
+            // Shown limits stay until a report brings some (none before the first reply).
+            // The task's share is still measured from real reported figures only
+            // (limitsAtStart above), never from saved ones.
+            limits: keepLimits((u?.rateLimits ?? []).map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt })), s.usage.limits),
             costUsd: u?.cost?.usd,
           },
         }
@@ -1297,11 +1328,12 @@ export const register: Register = on => {
     const out = await next(e)
     try {
       const limits = e.rateLimits.map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt }))
+      saveLimits($, limits)
       await update($, snap, s => ({
         ...s,
         usage: {
           ...withContext(s, e.context.percent, e.context.tokens, e.context.window),
-          limits,
+          limits: keepLimits(limits, s.usage.limits),
           costUsd: e.cost?.usd ?? s.usage.costUsd,
         },
       }))
