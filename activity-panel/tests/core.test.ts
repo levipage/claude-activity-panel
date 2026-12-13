@@ -5,6 +5,7 @@ import {
   isMachine,
   fileLabel,
   fiveHourShare,
+  footerLimits,
   helpersText,
   taskDetail,
   tokensPhrase,
@@ -276,4 +277,21 @@ test("isMachine: a message from another chat isn't the person's task", () => {
   expect(isMachine('<cross-session-message from="uds:pipe-local">Reports your findings</cross-session-message>')).toBe(true)
   expect(isMachine('<task-notification>done</task-notification>')).toBe(true)
   expect(isMachine('Fix the cross-session-message handling')).toBe(false)
+})
+
+// ---------- footerLimits ----------
+
+test('footerLimits: 5-hour then Weekly; Spend only once a window is full, last; Spend alone with no window', () => {
+  const week = (pct: number): Limit => ({ kind: 'seven_day', pct })
+  const kinds = (ls: Limit[]) => footerLimits(ls, 0).map(l => l.kind)
+  expect(kinds([week(20), five(40)])).toEqual(['five_hour', 'seven_day'])
+  // A reserve of extra usage not being drawn on takes no column.
+  expect(kinds([spend(0), five(40), week(20)])).toEqual(['five_hour', 'seven_day'])
+  expect(kinds([spend(12), five(100), week(20)])).toEqual(['five_hour', 'spend_limit'])
+  expect(kinds([spend(12), five(40), week(100)])).toEqual(['seven_day', 'spend_limit'])
+  // Both full: Weekly, as the 5-hour reset alone wouldn't help.
+  expect(kinds([spend(12), five(100), week(100)])).toEqual(['seven_day', 'spend_limit'])
+  expect(kinds([spend(12)])).toEqual(['spend_limit'])
+  // A full window past its reset reads as 0%: Spend goes again.
+  expect(footerLimits([spend(12), five(100, new Date(1_000).toISOString()), week(20)], 2_000).map(l => l.kind)).toEqual(['five_hour', 'seven_day'])
 })

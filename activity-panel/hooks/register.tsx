@@ -16,6 +16,7 @@ import type {
 import {
   fileLabel,
   fiveHourShare,
+  footerLimits,
   helpersText,
   taskDetail,
   tokensPhrase,
@@ -732,10 +733,18 @@ function saveLimits($: EngineInterface, reported: Limit[]) {
 // reset and hasn't started again), which would otherwise drop that limit from the footer;
 // kept, its reset time has passed, so it shows 0% (see isPastReset). No report at all
 // (before a chat's first reply) keeps every limit shown.
-const keepLimits = (reported: Limit[], current: Limit[]): Limit[] => [
-  ...reported,
-  ...current.filter(c => !reported.some(r => r.kind === c.kind)),
-]
+// A report of only one sort drops kept limits of the other: a Claude gateway reports a
+// spending cap and never the 5-hour or Weekly windows, so after switching accounts the
+// old account's figures would otherwise stay for good. (A report with both keeps both.)
+const isSpendKind = (l: Limit) => /spend/i.test(l.kind)
+const keepLimits = (reported: Limit[], current: Limit[]): Limit[] => {
+  if (!reported.length) return current
+  const hasSpend = reported.some(isSpendKind)
+  const hasWindow = reported.some(l => !isSpendKind(l))
+  const fits = (c: Limit) => (isSpendKind(c) ? hasSpend : hasWindow)
+
+  return [...reported, ...current.filter(c => fits(c) && !reported.some(r => r.kind === c.kind))]
+}
 
 // At session start: the last limits any chat saw, if this chat has none yet.
 async function loadSavedLimits($: EngineInterface) {
@@ -2631,12 +2640,8 @@ export const register: Register = on => {
           ]
         : []),
       // A window past its reset time has reset: 0% until a response reports the new one.
-      // Room for two: a spending cap first, as it is what such an account is held to.
-      ...s.usage.limits
-        .slice()
-        .sort((a, b) => Number(/spend/i.test(b.kind)) - Number(/spend/i.test(a.kind)))
-        .slice(0, 2)
-        .map(l => ({
+      // Room for two: see footerLimits for which, and in what order.
+      ...footerLimits(s.usage.limits, t).map(l => ({
           key: l.kind,
           label: limitName(l.kind),
           pct: isPastReset(l, t) ? 0 : l.pct,

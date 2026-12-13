@@ -600,6 +600,25 @@ export const limitUse = (s: Snap): { kind: string; pct: number } | undefined => 
 // spend (no 5-hour window reported), never mixed in where one is.
 export const hasFiveHour = (ls: Limit[]): boolean => ls.some(l => /five|5h|session/i.test(l.kind))
 
+// The footer's two limit columns, after Context. Normally 5-hour then Weekly. A spending
+// cap beside them (extra usage on a subscription) shows only while it is being drawn on,
+// that is once a window is at 100%: then that window, then Spend (Weekly when both are
+// full, as the 5-hour reset alone wouldn't help). With no window at all (a gateway
+// account), Spend alone. A window past its reset counts as 0%.
+export const footerLimits = (ls: Limit[], now: number): Limit[] => {
+  const pctOf = (l: Limit) => (isPastReset(l, now) ? 0 : l.pct)
+  const five = ls.find(l => /five|5h|session/i.test(l.kind))
+  const week = ls.find(l => /seven|week|7d/i.test(l.kind))
+  const spend = ls.find(l => /spend/i.test(l.kind))
+  const windows = [five, week].filter((l): l is Limit => !!l)
+  const others = ls.filter(l => l !== five && l !== week && l !== spend)
+  if (!spend) return [...windows, ...others].slice(0, 2)
+  if (!windows.length) return [spend, ...others].slice(0, 2)
+  const full = [week, five].find(l => l && pctOf(l) >= 100)
+
+  return full ? [full, spend] : [...windows, ...others].slice(0, 2)
+}
+
 // The task's cost so far, as /cost estimates it; undefined where the host keeps none.
 export const taskCost = (s: Snap): number | undefined =>
   s.usage.costUsd !== undefined && s.costAtStart !== undefined ? Math.max(0, s.usage.costUsd - s.costAtStart) : undefined

@@ -1425,6 +1425,24 @@ test('a report that leaves out a reset 5-hour window keeps it in the footer at 0
   expect((store.get('limits') as { kind: string }[]).map(l => l.kind).sort()).toEqual(['five_hour', 'seven_day'])
 })
 
+test('after switching to an account billed by spend, the old 5-hour and Weekly figures go', async ($, on) => {
+  const later = new Date(50_000_000_000).toISOString()
+  // Saved from a subscription account.
+  const store = new Map<string, unknown>([['limits', [{ kind: 'five_hour', pct: 30, resetsAt: later }, { kind: 'seven_day', pct: 20, resetsAt: later }]]])
+  // The gateway account reports only its spending cap.
+  const reported = [{ kind: 'spend_limit', percentUsed: 12, resetsAt: later }]
+  engine(on, [], store, () => ({ startedAt: 0, context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported }))
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const text = await textOf(ui)
+  expect(text).toMatch(/Spend \| 12%/)
+  expect(text).not.toMatch(/5-hour|Weekly/)
+  await ui.unmount()
+  expect((store.get('limits') as { kind: string }[]).map(l => l.kind)).toEqual(['spend_limit'])
+})
+
 test('a choice saved in one chat does not undo a choice another chat made', async ($, on) => {
   const store = new Map<string, unknown>()
   engine(on, [], store)
