@@ -1,7 +1,11 @@
 {
   "name": "activity-panel",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A live side panel and band showing what Claude is doing: what needs you, timing, agents, usage, timeline and files.",
+  "author": {
+    "name": "Levi Page",
+    "url": "https://github.com/levipage"
+  },
   "types": "./types/index.d.ts",
   "license": "PolyForm-Shield-1.0.0"
 }
