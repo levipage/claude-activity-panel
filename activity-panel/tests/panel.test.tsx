@@ -1405,6 +1405,26 @@ test('a chat that opens before its first reply shows the last limits any chat sa
   expect(store.get('limits')).toEqual([{ kind: 'five_hour', pct: 43, resetsAt: later }])
 })
 
+test('a report that leaves out a reset 5-hour window keeps it in the footer at 0%', async ($, on) => {
+  const earlier = new Date(1_000).toISOString()
+  const later = new Date(50_000_000_000).toISOString()
+  // Saved: a 5-hour window that has since reset, and the weekly one.
+  const store = new Map<string, unknown>([['limits', [{ kind: 'five_hour', pct: 30, resetsAt: earlier }, { kind: 'seven_day', pct: 20, resetsAt: later }]]])
+  // The app reports only the weekly limit: the 5-hour window has nothing in it.
+  const reported = [{ kind: 'seven_day', percentUsed: 21, resetsAt: later }]
+  engine(on, [], store, () => ({ startedAt: 0, context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported }))
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const text = await textOf(ui)
+  expect(text).toMatch(/5-hour \| 0%/)
+  expect(text).toMatch(/Weekly \| 21%/)
+  await ui.unmount()
+  // Saved with both, so the next chat has the 5-hour limit too.
+  expect((store.get('limits') as { kind: string }[]).map(l => l.kind).sort()).toEqual(['five_hour', 'seven_day'])
+})
+
 test('a choice saved in one chat does not undo a choice another chat made', async ($, on) => {
   const store = new Map<string, unknown>()
   engine(on, [], store)

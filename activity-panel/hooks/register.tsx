@@ -717,16 +717,25 @@ async function refreshUsage($: EngineInterface) {
 // fresh ones. (A figure past its reset time already shows 0%: see isPastReset.)
 // Saved only when they change, without waiting (the store is shared and can be slow).
 let savedLimits = ''
-function saveLimits($: EngineInterface, limits: Limit[]) {
-  if (!limits.length) return
+function saveLimits($: EngineInterface, reported: Limit[]) {
+  if (!reported.length) return
+  const before = savedLimits ? (JSON.parse(savedLimits) as Limit[]) : []
+  const limits = keepLimits(reported, before)
   const json = JSON.stringify(limits)
   if (json === savedLimits) return
   savedLimits = json
   void $.store.set('limits', limits).catch(() => undefined)
 }
 
-// A report with no limits (before a chat's first reply) keeps the ones already shown.
-const keepLimits = (reported: Limit[], current: Limit[]): Limit[] => (reported.length ? reported : current)
+// A report brings fresh figures for the limits it names; any it leaves out keep the ones
+// already shown. The engine leaves out a window with nothing in it (a 5-hour window that
+// reset and hasn't started again), which would otherwise drop that limit from the footer;
+// kept, its reset time has passed, so it shows 0% (see isPastReset). No report at all
+// (before a chat's first reply) keeps every limit shown.
+const keepLimits = (reported: Limit[], current: Limit[]): Limit[] => [
+  ...reported,
+  ...current.filter(c => !reported.some(r => r.kind === c.kind)),
+]
 
 // At session start: the last limits any chat saw, if this chat has none yet.
 async function loadSavedLimits($: EngineInterface) {
@@ -984,8 +993,9 @@ export const register: Register = on => {
       // it (a reload can run before the app reattaches; session.attach opens it then).
       const canDraw = (await $.session.surfaces()).length > 0
       if (canDraw && (await $.store.get('paneClosed')) !== true) void openPane($).catch(() => undefined)
-      await refreshUsage($)
+      // Saved limits first, so a report that leaves one out keeps the saved figure.
       await loadSavedLimits($)
+      await refreshUsage($)
       // After a reload, find agents already running instead of waiting for a message.
       await pollAgents($).catch(() => undefined)
     } catch {
