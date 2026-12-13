@@ -650,43 +650,46 @@ export const helpersText = (names: string[]): string => {
   return [...counts].map(([n, c]) => (c > 1 ? `${c} ${n}` : n)).join(', ')
 }
 
-// One line of an opened task's details: text parts, a failure in red.
-export type DetailPart = { text: string; isBad?: boolean }
+// One row of an opened task's details: a label (drawn gray, in a fixed column) and its
+// value (drawn in the text colour). Only a check's result has a colour of its own:
+// 'good' (passed, sage) or 'bad' (failed, red), as in Verification.
+export type DetailPart = { text: string; tone?: 'good' | 'bad' }
+export type DetailRow = { label: string; parts: DetailPart[] }
+const row = (label: string, text: string): DetailRow => ({ label, parts: [{ text }] })
 
-// The lines an opened Recent tasks row shows, each left out when it has nothing to say:
-// when and where (and the model), what it used, which files, its checks (failed ones in
-// red; failed commands are no "unresolved" list: Claude says in its reply when one matters), its helpers,
-// skills and connectors. A task saved before these details existed shows what it has.
-// `overlapped`: another chat's task ran at the same time (its use is in the 5-hour share).
-export const taskDetail = (r: Summary, ctx: { now: number; chat?: string; overlapped: boolean }): DetailPart[][] => {
-  const lines: DetailPart[][] = []
+// The rows an opened Recent tasks row shows, each left out when it has nothing to say:
+// when and where, the model, what it used, which files, its checks (failed ones in red;
+// failed commands are no "unresolved" list: Claude says in its reply when one matters),
+// its helpers, skills and connectors. A task saved before these details existed shows
+// what it has. `overlapped`: another chat's task ran at the same time (its use is in the
+// 5-hour share).
+export const taskDetail = (r: Summary, ctx: { now: number; chat?: string; overlapped: boolean }): DetailRow[] => {
+  const rows: DetailRow[] = []
   const where = r.chat === undefined ? '' : r.chat === ctx.chat ? 'this chat' : 'another chat'
+  rows.push(row('When', [whenText(r.startedAt, ctx.now), where].filter(Boolean).join(' · ')))
   const model = modelName(r.model).split(' ')[0] ?? ''
-  lines.push([{ text: [whenText(r.startedAt, ctx.now), where, model, r.effort ? `${r.effort} effort` : ''].filter(Boolean).join(' · ') }])
+  const modelText = [model, r.effort ? `${r.effort} effort` : ''].filter(Boolean).join(' · ')
+  if (modelText) rows.push(row('Model', modelText))
   const use = [
-    r.tokens ? `Used ${tokensPhrase(r.tokens)}` : '',
+    r.tokens ? tokensPhrase(r.tokens) : '',
     r.limitPct !== undefined && r.limitKind && !/spend/i.test(r.limitKind) ? `${ctx.overlapped ? '~' : ''}${fiveHourShare(r.limitPct)} of your 5-hour limit` : '',
     r.isBilled && r.costUsd !== undefined ? `~${usd(r.costUsd)}` : '',
     r.limitPct !== undefined && r.limitKind && /spend/i.test(r.limitKind) ? `${pctText(r.limitPct)}% of your spending limit` : '',
   ].filter(Boolean)
-  if (use.length) lines.push([{ text: use.join(' · ') }])
+  if (use.length) rows.push(row('Used', use.join(' · ')))
   if (r.files > 0) {
     const names = r.fileNames ?? []
     const more = r.files - names.length
-    lines.push([{ text: `${plural(r.files, 'file')} changed${names.length ? `: ${names.join(', ')}${more > 0 ? ` +${more} more` : ''}` : ''}` }])
+    rows.push(row('Files', `${r.files} changed${names.length ? `: ${names.join(', ')}${more > 0 ? ` +${more} more` : ''}` : ''}`))
   }
   const checks: DetailPart[] = []
   for (const c of r.checks ?? []) {
-    if (checks.length) checks.push({ text: ' · ' })
-    checks.push({ text: `${c.kind} ${c.ok ? 'passed' : 'failed'}`, isBad: !c.ok })
+    checks.push({ text: `${checks.length ? ' · ' : ''}${c.kind} ` }, { text: c.ok ? 'passed' : 'failed', tone: c.ok ? 'good' : 'bad' })
   }
-  if (checks.length) lines.push(checks)
-  const used = [
-    r.helpers ? `Helpers: ${r.helpers}` : '',
-    r.skills?.length ? `${r.skills.length > 1 ? 'Skills' : 'Skill'}: ${r.skills.join(', ')}` : '',
-    r.connectors?.length ? `${r.connectors.length > 1 ? 'Connectors' : 'Connector'}: ${r.connectors.join(', ')}` : '',
-  ].filter(Boolean)
-  if (used.length) lines.push([{ text: used.join(' · ') }])
+  if (checks.length) rows.push({ label: 'Checks', parts: checks })
+  if (r.helpers) rows.push(row('Helpers', r.helpers))
+  if (r.skills?.length) rows.push(row(r.skills.length > 1 ? 'Skills' : 'Skill', r.skills.join(', ')))
+  if (r.connectors?.length) rows.push(row(r.connectors.length > 1 ? 'Connectors' : 'Connector', r.connectors.join(', ')))
 
-  return lines
+  return rows
 }

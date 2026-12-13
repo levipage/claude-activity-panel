@@ -228,8 +228,8 @@ test('helpersText groups by name in order: "3 Explore, Reviewer"', () => {
 
 const task = (over: Partial<Summary>): Summary => ({ title: 'T', startedAt: new Date(2026, 11, 12, 14, 14).getTime(), endedAt: 0, files: 0, agents: 0, tokens: 0, unresolved: 0, fixed: 0, used: [], ...over })
 
-test('taskDetail: every line for a full task, failures marked, empty lines left out', () => {
-  const lines = taskDetail(
+test('taskDetail: a label and value per row for a full task, failures marked, empty rows left out', () => {
+  const rows = taskDetail(
     task({
       chat: 'c1',
       model: 'claude-opus-5-5',
@@ -247,24 +247,29 @@ test('taskDetail: every line for a full task, failures marked, empty lines left 
     }),
     { now: new Date(2026, 11, 12, 15, 0).getTime(), chat: 'c1', overlapped: false },
   )
-  const text = lines.map(l => l.map(p => p.text).join(''))
-  expect(text[0]).toMatch(/^Today 2:14\sPM · this chat · Opus · max effort$/)
-  expect(text[1]).toBe('Used ~388k tokens · 9% of your 5-hour limit')
-  expect(text[2]).toBe('6 files changed: hooks/register.tsx, tests/panel.test.tsx, SPEC.md +3 more')
-  expect(text[3]).toBe('Tests passed · Lint failed') // no unresolved commands: Claude says in its reply when one matters
-  expect(lines[3]?.filter(p => p.isBad).map(p => p.text)).toEqual(['Lint failed'])
-  expect(text[4]).toBe('Helpers: 3 Explore, Reviewer · Skill: mod-lessons')
-  expect(lines.length).toBe(5)
+  const text = rows.map(r => [r.label, r.parts.map(p => p.text).join('')])
+  expect(text.map(([l]) => l)).toEqual(['When', 'Model', 'Used', 'Files', 'Checks', 'Helpers', 'Skill'])
+  expect(text[0]?.[1]).toMatch(/^Today 2:14\sPM · this chat$/)
+  expect(text[1]?.[1]).toBe('Opus · max effort')
+  expect(text[2]?.[1]).toBe('~388k tokens · 9% of your 5-hour limit')
+  expect(text[3]?.[1]).toBe('6 changed: hooks/register.tsx, tests/panel.test.tsx, SPEC.md +3 more')
+  expect(text[4]?.[1]).toBe('Tests passed · Lint failed') // no unresolved commands: Claude says in its reply when one matters
+  // Only a check's result has a colour of its own.
+  expect(rows[4]?.parts.filter(p => p.tone === 'bad').map(p => p.text)).toEqual(['failed'])
+  expect(rows[4]?.parts.filter(p => p.tone === 'good').map(p => p.text)).toEqual(['passed'])
+  expect(rows.filter((_, i) => i !== 4).flatMap(r => r.parts).some(p => p.tone)).toBe(false)
+  expect(text[5]?.[1]).toBe('3 Explore, Reviewer')
+  expect(text[6]?.[1]).toBe('mod-lessons')
 })
 
 test('taskDetail: an older task shows what it has; another chat; "~" only on the 5-hour share', () => {
-  const lines = taskDetail(task({ chat: 'c2', tokens: 1_240_000, files: 2, limitPct: 0.3, limitKind: 'five_hour' }), {
+  const rows = taskDetail(task({ chat: 'c2', tokens: 1_240_000, files: 2, limitPct: 0.3, limitKind: 'five_hour' }), {
     now: new Date(2026, 11, 13, 10, 0).getTime(),
     chat: 'c1',
     overlapped: true,
   })
-  const text = lines.map(l => l.map(p => p.text).join(''))
-  expect(text).toEqual([expect.stringMatching(/^Yesterday 2:14\sPM · another chat$/), 'Used ~1.2M tokens · ~under 1% of your 5-hour limit', '2 files changed'])
+  const text = rows.map(r => `${r.label}: ${r.parts.map(p => p.text).join('')}`)
+  expect(text).toEqual([expect.stringMatching(/^When: Yesterday 2:14\sPM · another chat$/), 'Used: ~1.2M tokens · ~under 1% of your 5-hour limit', 'Files: 2 changed'])
 })
 
 test("isMachine: a message from another chat isn't the person's task", () => {

@@ -24,8 +24,9 @@ const RECENT = [
 
 // A real task played as the engine sends it: "Add a CSV export to the reports page".
 // Its plan, an Explore helper, edits with real line counts, a test run that fails and is
-// fixed, lint and build, and each request's tokens. `stop` ends it early: 'checks' leaves
-// it working just after lint (the All actions picture); 'end' finishes it (done).
+// fixed, lint and build, and each request's tokens. `stop` ends it early: 'mid' leaves it
+// working on the Export button (the progress picture), 'checks' just after lint (the All
+// actions picture); 'end' finishes it (done).
 const SCENE = `
     const g: any = globalThis
     const wait = (s: number) => { clock += s * 1000 }
@@ -62,6 +63,7 @@ const SCENE = `
     await plan(2, 'p2')
     wait(25); await call({ tool: 'Write', file_path: '/repo/web/reports/ExportButton.tsx', content: lines(38), tool_use_id: 'w2' })
     wait(8); await call({ tool: 'Edit', file_path: '/repo/web/reports/ReportsPage.tsx', old_string: lines(3), new_string: lines(7), tool_use_id: 'e2' })
+    if (stop !== 'mid') {
     wait(6); await call({ tool: 'Write', file_path: '/repo/tests/reports-export.test.ts', content: lines(52), tool_use_id: 'w3' })
     await step(3, 9000, 2200)
     await plan(3, 'p3')
@@ -76,6 +78,7 @@ const SCENE = `
       wait(31); await plan(4, 'p4')
       await step(5, 7000, 1600)
       await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+    }
     }
 `
 // Each call's output and how long it takes, by call id (the first test run fails, the
@@ -101,7 +104,7 @@ const WEEK_RESET = new Date(T0 + 3 * 86400_000 + 12 * 3600_000).toISOString()
 module.exports = {
   ...base,
   zoom: 2,
-  views: { multi: 'Pane', shipped: 'Pane', working: 'Pane', recent: 'Pane', band: 'AbovePrompt' },
+  views: { multi: 'Pane', shipped: 'Pane', progress: 'Pane', working: 'Pane', recent: 'Pane', band: 'AbovePrompt' },
   testSource: args =>
     base
       .testSource(args)
@@ -117,7 +120,7 @@ module.exports = {
         // The time passes inside the call (after the panel has noted its start).
         `on('tool.call', async (_: unknown, x: any) => { const o = (${JSON.stringify(OUTPUTS)} as any)[x.tool_use_id ?? '']; if (!o) return { result: {} }; await new Promise(r => (globalThis as any).setTimeout(r, 5)); clock += o.ms; return { result: {}, ...(o.text !== undefined ? { text: o.text } : {}), ...(o.isError ? { isError: true } : {}) } })\n`,
       )
-      .replace(/(\n\s*)await settle\(\)\n(\s*)const ui/, `$1if (view === 'shipped' || view === 'working') { const stop = view === 'shipped' ? 'end' : 'checks'\n${SCENE}\n    }$1await settle()\n$2const ui`)
+      .replace(/(\n\s*)await settle\(\)\n(\s*)const ui/, `$1if (view === 'shipped' || view === 'working' || view === 'progress') { const stop = view === 'shipped' ? 'end' : view === 'progress' ? 'mid' : 'checks'\n${SCENE}\n    }$1await settle()\n$2const ui`)
       .replace("on('classic.PostToolUse', () => ({}))", "on('classic.PostToolUse', () => ({}))\n  on('classic.UserPromptSubmit', () => ({}))\n  on('session.id', () => ({ value: 'chat-1' }))")
       .replace("on('store.get', () => ({ value: undefined }))", `on('store.get', (_: unknown, e: any) => ({ value: (typeof e === 'string' ? e : e?.key) === 'recent' ? ${JSON.stringify(RECENT)} : undefined }))`)
       // The footer's effort and mode, as a real session reports them (not when idle: with

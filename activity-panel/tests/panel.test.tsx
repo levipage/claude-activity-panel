@@ -2604,8 +2604,8 @@ test("each agent shows its own new tokens; the task's line adds them up, the 5-h
   expect(await withRecent(ui)).toMatch(/Fix the redirect \| 5\.9k \| \d+:\d\d/) // Recent tasks: tokens, then duration
   await openTask(ui)
   const opened = await textOf(ui)
-  expect(opened).toContain('Used ~5.9k tokens · 12% of your 5-hour limit') // the share, in the details
-  expect(opened).toMatch(/Today \d+:\d\d [AP]M · this chat · Opus/)
+  expect(opened).toContain('Used | ~5.9k tokens · 12% of your 5-hour limit') // the share, in the details
+  expect(opened).toMatch(/When \| Today \d+:\d\d [AP]M · this chat \| Model \| Opus/)
   await ui.unmount()
 })
 
@@ -2793,7 +2793,7 @@ test("opened Recent tasks rows aren't saved, and the token column goes when narr
   expect(await withRecent(ui)).toMatch(/Small job \| 12k \| \d+:\d\d/)
   await openTask(ui)
   const all = await textOf(ui)
-  expect(all).toContain('1 file changed: auth/index.ts') // folder and name
+  expect(all).toContain('Files | 1 changed: auth/index.ts') // folder and name
   expect(await textOf(ui)).toContain('Used ~12k tokens')
   await ui.unmount()
   // Only the section's own open choice was saved, never the row's.

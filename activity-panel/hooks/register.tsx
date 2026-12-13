@@ -2501,19 +2501,34 @@ export const register: Register = on => {
                 </Box>
                 {isOpen ? (
                   <Box key={`rd-${r.startedAt}`} flexDirection="column" paddingBottom={0.4}>
-                    {taskDetail(r, { now: t, chat: thisChat, overlapped: overlapped(r) }).map((line, j) => (
-                      <Text key={`rdl-${r.startedAt}-${j}`} color={C.sub} wrap="truncate-end">
-                        {line.map((part, k) =>
-                          part.isBad ? (
-                            <Text key={`rdp-${k}`} color={C.red}>
-                              {part.text}
+                    {/* Label / value rows: the label gray in a fixed column (as wide as
+                        this task's longest label), the value in the text colour; only a
+                        check's result has a colour (sage passed, red failed). */}
+                    {(() => {
+                      const rows = taskDetail(r, { now: t, chat: thisChat, overlapped: overlapped(r) })
+                      const labelW = Math.max(...rows.map(x => x.label.length)) + 2
+
+                      return rows.map((x, j) => (
+                        <Box key={`rdl-${r.startedAt}-${j}`}>
+                          <Box width={labelW} flexShrink={0}>
+                            <Text color={C.sub}>{x.label}</Text>
+                          </Box>
+                          <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                            <Text color={C.text} wrap="truncate-end">
+                              {x.parts.map((part, k) =>
+                                part.tone ? (
+                                  <Text key={`rdp-${k}`} color={part.tone === 'bad' ? C.red : C.sage}>
+                                    {part.text}
+                                  </Text>
+                                ) : (
+                                  part.text
+                                ),
+                              )}
                             </Text>
-                          ) : (
-                            part.text
-                          ),
-                        )}
-                      </Text>
-                    ))}
+                          </Box>
+                        </Box>
+                      ))
+                    })()}
                   </Box>
                 ) : null}
               </Box>
