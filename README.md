@@ -62,8 +62,6 @@ Or at the prompt of a terminal Claude Code session:
 
 Answer `y` to add the marketplace, then pick a scope (user scope loads it in every session).
 
-This repository is private: installing works only for people who can read it on GitHub and whose computer already has a Git credential for github.com (an SSH key, or `gh auth login` then `gh auth setup-git`).
-
 ## Use
 
 - `/activity` opens the panel; closing its tab hides it until you open it again.
@@ -73,6 +71,8 @@ This repository is private: installing works only for people who can read it on 
 ## License
 
 [PolyForm Shield 1.0.0](LICENSE.md): anyone, companies included, may use and change it for any purpose, including paid work, but not to offer a product that competes with it (selling it or a modified copy, or giving one away as a substitute).
+
+This repository doesn't take pull requests or issues. You're welcome to fork it.
 
 ## Develop
 
