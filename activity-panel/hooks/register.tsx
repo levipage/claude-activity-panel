@@ -3219,13 +3219,17 @@ export const register: Register = on => {
       </Box>
     )
 
+    // Recent tasks shows in every state (working, done, idle), last; folded until the
+    // person opens it, and one choice for all three.
+    const recentFold = () => fold('recent', 'Recent tasks', String(recentList.length), false, recentBody)
+
     // ---- assemble per state (Working / Done / Idle) ----
     const sections =
       s.startedAt === undefined
         ? [
             // Idle (a chat just reloaded): the chats it started, then Recent tasks.
             chats.length ? chatsFold() : '',
-            fold('recent', 'Recent tasks', String(recentList.length), true, recentBody),
+            recentFold(),
           ]
         : [
             s.steps.length ? fold('plan', 'Task plan', planSummary, isRunning, planBody, undefined, isRunning) : '',
@@ -3254,7 +3258,7 @@ export const register: Register = on => {
             // what changed is then the thing to check.
             changed.length + readOnly.length ? fold('files', 'Files', `${changed.length} changed · ${readOnly.length} read`, isDone, filesBody) : '',
             s.actions.length ? fold('actions', 'All actions', String(s.actions.length), false, actionsBody) : '',
-            isDone ? fold('recent', 'Recent tasks', String(recentList.length), false, recentBody) : '',
+            recentFold(),
           ]
 
     return (

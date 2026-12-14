@@ -137,7 +137,7 @@ module.exports = {
         'console.log(',
         `if (view === 'working') for (const k of ['sec-plan', 'sec-actions']) await ui.press({ key: k } as never)
     if (view === 'shipped') await ui.press({ key: 'sec-verification' } as never)
-    if (view === 'recent') await ui.press({ key: 'rt-${RECENT[0].startedAt}' } as never)
+    if (view === 'recent') { await ui.press({ key: 'sec-recent' } as never); await ui.press({ key: 'rt-${RECENT[0].startedAt}' } as never) }
     console.log(`,
       ),
 }

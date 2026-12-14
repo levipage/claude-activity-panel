@@ -352,7 +352,7 @@ test('done: sage Done with elapsed, title, outcome line, everything folded, Rece
 
 // ---------- Idle ----------
 
-test('idle: neutral heading, "No task running", Recent tasks open, footer', async ($, on) => {
+test('idle: neutral heading, "No task running", Recent tasks folded, footer', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
 
@@ -360,9 +360,29 @@ test('idle: neutral heading, "No task running", Recent tasks open, footer', asyn
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const all = await textOf(ui)
   expect(all.startsWith('Idle | No task running')).toBe(true)
-  expect(await arrow(ui, 'recent')).toBe('⯆')
+  expect(await arrow(ui, 'recent')).toBe('⯈') // folded until opened, as in every state
   expect(all).toContain('Context')
   expect(all).not.toContain('Task plan')
+  await ui.unmount()
+})
+
+test('Recent tasks shows while working too, and one open/folded choice holds in every state', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'First', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'c1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'recent')).toBe('⯈')
+  await ui.press({ key: 'sec-recent' } as never) // opened once the task is done
+  await ui.unmount()
+
+  // Work starts again: still there, still open.
+  await $.turn.start({ text: 'Second', turnId: 't2' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'recent')).toBe('⯆')
+  expect(await textOf(ui)).toMatch(/Recent tasks \| 1 \| First/)
   await ui.unmount()
 })
 
@@ -1095,15 +1115,16 @@ test("/activity clear forgets this chat's Recent tasks; other chats keep theirs"
   on('session.id', () => ({ value: 'chat-1' }) as never)
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await textOf(ui)).toContain('Fix the login bug')
-  expect(await textOf(ui)).not.toContain('Other chat task') // only this chat's own
+  const before = await withRecent(ui)
+  expect(before).toContain('Fix the login bug')
+  expect(before).not.toContain('Other chat task') // only this chat's own
   await ui.unmount()
 
   const out = await $.command.run({ command: 'activity', args: 'clear' } as never)
   expect((out as { text?: string }).text).toBe('Recent tasks cleared.')
   expect(store.get('recent')).toEqual([other])
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await textOf(ui)).not.toContain('Fix the login bug')
+  expect(await withRecent(ui)).not.toContain('Fix the login bug')
   await ui.unmount()
 })
 
