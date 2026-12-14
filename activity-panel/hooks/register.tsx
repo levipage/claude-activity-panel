@@ -2247,12 +2247,19 @@ export const register: Register = on => {
     const helpersIn = (i: number) => s.agents.filter(a => (s.agentSteps ?? {})[a.id] === i)
     const stepWaiting = (i: number) =>
       waiting.some(w => (w.agentId ? (s.agentSteps ?? {})[w.agentId] === i : stepAt === i))
+    // Steps never started read "Not reported" once Claude's reply has ended normally and
+    // nothing started in the plan is still at work. After a person's Stop or an error
+    // they stay Pending: the work really was left.
+    const isUnreported = s.endedAt !== undefined && !s.endReason && !(s.heldSteps ?? []).length && !s.agents.some(a => (s.agentSteps ?? {})[a.id] !== undefined && isHelperActive(a))
     const stepStatus = (i: number): { text: string; color: string } => {
       const st = s.steps[i]
       if (!st) return { text: '', color: C.inactive }
       if (st.status === 'completed') return { text: 'Done', color: DONE.status }
       if (isStepStopped(s, i)) return { text: 'Stopped', color: C.inactive }
       if (st.status === 'in_progress') return stepWaiting(i) ? { text: 'Waiting', color: C.amber } : { text: 'Working', color: C.blue }
+      // Claude's reply ended normally without starting this step: it may have done it
+      // without saying so, or not at all. "Pending" would say work is still coming.
+      if (isUnreported) return { text: 'Not reported', color: C.inactive }
 
       return { text: 'Pending', color: C.inactive }
     }
@@ -2271,7 +2278,9 @@ export const register: Register = on => {
     const showAgentCol = isMulti && inner >= 44
     // Status + time: a fixed label area ("Working" plus about two cells), then the time.
     // (No "Done · N issue": a failed command isn't a step's problem unless Claude says so.)
-    const statusW = 10
+    // Wider while a step reads "Not reported" (the Agents, Subchats and Background
+    // columns follow, so all statuses stay lined up).
+    const statusW = isUnreported && s.steps.some(x => x.status === 'pending') ? 14 : 10
     const timeW = Math.max(5, longest(s.steps.map(x => (x.startedAt !== undefined ? fmt((x.endedAt ?? t) - x.startedAt) : '')))) + 1
     const descW = Math.max(10, inner - (showAgentCol ? agentColW + 2 : 0) - statusW - timeW - 3)
 

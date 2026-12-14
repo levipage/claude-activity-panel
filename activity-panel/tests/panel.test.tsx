@@ -912,6 +912,37 @@ test('the status bar panel icon opens the panel, never closes it; dim while it i
   await ui.unmount()
 })
 
+test('steps never started read "Not reported" once the reply ended normally; Pending while working and after a Stop', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Make the skill', turnId: 't1' })
+  await plan($, [{ content: 'Look around', status: 'in_progress' }, { content: 'Write the skill', status: 'pending' }, { content: 'Point the note at it', status: 'pending' }], 'p1')
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/Write the skill \| Pending/)
+  await ui.unmount()
+
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'plan')) === '⯈') await ui.press({ key: 'sec-plan' } as never)
+  let all = await textOf(ui)
+  expect(all).toMatch(/Look around \| Done/)
+  expect(all).toMatch(/Write the skill \| Not reported/)
+  expect(all).toMatch(/Point the note at it \| Not reported/)
+  expect(all).not.toContain('Pending')
+  await ui.unmount()
+
+  // The person stopped it: the steps really were left.
+  await $.turn.start({ text: 'Another', turnId: 't2' })
+  await plan($, [{ content: 'Half done', status: 'in_progress' }, { content: 'Never reached', status: 'pending' }], 'p2')
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't2', reason: 'aborted' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'plan')) === '⯈') await ui.press({ key: 'sec-plan' } as never)
+  all = await textOf(ui)
+  expect(all).toMatch(/Never reached \| Pending/)
+  await ui.unmount()
+})
+
 test('no height strut: neither the status bar nor plan rows carry a blank, and nothing pads the right end', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
@@ -3087,7 +3118,8 @@ test('Subchats: ones started before the panel watched this chat are found in its
   await ui.unmount()
 })
 
-test('Subchats: the transcript file is read back past compactions, in ranges, once', async ($, on) => {
+// It builds a 70 MB transcript: about 1 s on an idle PC, over 5 s with an emulator running.
+test('Subchats: the transcript file is read back past compactions, in ranges, once', { timeoutMs: 30_000 }, async ($, on) => {
   // A 70 MB transcript: only its last 64 MB are read. Lines carry multi-byte text, one is
   // longer than a read, and the last is still being written.
   const OLD = 'local_99999999-8888-7777-6666-555555555555'
