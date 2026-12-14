@@ -110,7 +110,7 @@ const recent = atom({ plugin: 'activity-panel', key: 'recent' } as const, [] as 
 })
 const nowAtom = atom({ plugin: 'activity-panel', key: 'now' } as const, 0)
 const paneOpen = atom({ plugin: 'activity-panel', key: 'paneOpen' } as const, false)
-const subchatsAtom = atom({ plugin: 'activity-panel', key: 'subchats' } as const, [] as Subchat[], { shape: 'subchats-1' })
+const subchatsAtom = atom({ plugin: 'activity-panel', key: 'subchats' } as const, [] as Subchat[], { shape: 'subchats-2' })
 const selfAtom = atom({ plugin: 'activity-panel', key: 'self' } as const, '')
 
 type Durations = Record<string, { ms: number; n: number }>
@@ -840,6 +840,8 @@ async function subchatsFromTranscript($: EngineInterface) {
   const prev = scans[chat]
   // A file shorter than where the last read stopped was rewritten: read it again.
   let scan: Scan = prev && prev.offset <= size ? prev : { offset: 0, startIds: [], chats: [], at: t }
+  // Saved before 'replied' existed, a note's "waiting on the user" read 'waiting'.
+  scan = { ...scan, chats: scan.chats.map(c => (c.state?.status === 'waiting' ? { ...c, state: { ...c.state, status: 'replied' } } : c)) }
   if (scan.offset >= size) return
   // The first byte of the line after the one `from` is in, by bytes (a text read's
   // offsets can be off where it cuts a character); the end of the file if none.
@@ -2503,6 +2505,9 @@ export const register: Register = on => {
           return { text: 'Started', color: C.sub }
         case 'waiting':
           return { text: 'Waiting', color: C.amber }
+        // Its reply ended asking something; nothing is open in it: neutral, not amber.
+        case 'replied':
+          return { text: 'Replied', color: C.text }
         case 'working':
           return { text: 'Working', color: C.blue }
         case 'failed':
@@ -2576,24 +2581,34 @@ export const register: Register = on => {
       )
     }
     // As Agents: waiting first, then working, then finished; newest first within each.
-    const chatRank = (c: Subchat) => (c.state?.status === 'waiting' ? 0 : chatActive(c) ? 1 : 2)
+    // Then the ones that replied (their reply asks something of the person), then the rest.
+    const chatRank = (c: Subchat) => (c.state?.status === 'waiting' ? 0 : chatActive(c) ? 1 : c.state?.status === 'replied' ? 2 : 3)
     const chatsOrdered = chats.slice().sort((a, b) => chatRank(a) - chatRank(b) || b.startedAt - a.startedAt)
-    const chatsEnded = chatsOrdered.filter(c => chatRank(c) === 2)
-    const foldChatsEnded = chatsEnded.length > 3 && !p.showDoneChats
+    const chatsEnded = chatsOrdered.filter(c => chatRank(c) >= 2)
+    // Only finished ones fold away: a reply that asks something stays in view.
+    const chatsFinished = chatsOrdered.filter(c => chatRank(c) === 3)
+    const foldChatsEnded = chatsFinished.length > 3 && !p.showDoneChats
     const chatsBody = () => (
       <Box flexDirection="column">
         {chatsOrdered
-          .filter(c => chatRank(c) < 2 || !foldChatsEnded)
+          .filter(c => chatRank(c) < 3 || !foldChatsEnded)
           .map((c, i, shown) => chatEntry(c, i === shown.length - 1 && !foldChatsEnded))}
         {foldChatsEnded && (
           <Button key="chats-fold" plain dimColor onPress={setPrefs(x => ({ ...x, showDoneChats: true }))}>
-            {shutArrow} {plural(chatsEnded.length, 'finished subchat')}: {chatsEnded.map(c => (chatTimed(c) ? `${c.title} ${chatTime(c)}` : c.title)).join(', ')}
+            {shutArrow} {plural(chatsFinished.length, 'finished subchat')}: {chatsFinished.map(c => (chatTimed(c) ? `${c.title} ${chatTime(c)}` : c.title)).join(', ')}
           </Button>
         )}
       </Box>
     )
     const chatsActive = chats.filter(chatActive).length
-    const chatsSummary = isRunning ? String(chats.length) : chatsActive ? `${chatsActive} running · ${chatsEnded.length} done` : `${chatsEnded.length} done`
+    const chatsReplied = chats.filter(c => c.state?.status === 'replied').length
+    // Open while any is at work, waiting, or replied asking something.
+    const chatsNeedLook = chatsActive + chatsReplied > 0
+    const chatsFold = () => fold('subchats', 'Subchats', chatsSummary, chatsNeedLook, chatsBody, undefined, false, chatsNeedLook ? 'subchats-active' : 'subchats')
+    const chatsDone = chatsEnded.length - chatsReplied
+    const chatsSummary = isRunning
+      ? String(chats.length)
+      : [chatsActive ? `${chatsActive} running` : '', chatsReplied ? `${chatsReplied} replied` : '', chatsDone || !(chatsActive || chatsReplied) ? `${chatsDone} done` : ''].filter(Boolean).join(' · ')
     const bg = s.background ?? []
     const bgBody = () => (
       <Box flexDirection="column">
@@ -3122,7 +3137,7 @@ export const register: Register = on => {
       s.startedAt === undefined
         ? [
             // Idle (a chat just reloaded): the chats it started, then Recent tasks.
-            chats.length ? fold('subchats', 'Subchats', chatsSummary, chatsActive > 0, chatsBody, undefined, false, chatsActive > 0 ? 'subchats-active' : 'subchats') : '',
+            chats.length ? chatsFold() : '',
             fold('recent', 'Recent tasks', String(recentList.length), true, recentBody),
           ]
         : [
@@ -3135,8 +3150,8 @@ export const register: Register = on => {
             all.length
               ? fold('agents', 'Agents', agentsSummary, !agentsRepeatPlan, agentsBody, undefined, false, agentsRepeatPlan ? 'agents-solo' : 'agents-shown')
               : '',
-            // Chats this chat started: open while any is at work or waiting.
-            chats.length ? fold('subchats', 'Subchats', chatsSummary, chatsActive > 0, chatsBody, undefined, false, chatsActive > 0 ? 'subchats-active' : 'subchats') : '',
+            // Chats this chat started: open while any is at work, waiting or replied.
+            chats.length ? chatsFold() : '',
             // Then background commands, monitors and workflows still running
             // (open while any), then what the agents used.
             bg.length ? fold('background', 'Background', String(bg.length), true, bgBody) : '',

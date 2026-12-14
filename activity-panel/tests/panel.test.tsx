@@ -2967,8 +2967,16 @@ test("Subchats: the app's note that a subchat finished a turn shows its report",
     turnId: 't2',
   })
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await textOf(ui)).toMatch(/Subchats[^]*App Design[^]*Waiting[^]*Which layout do you prefer, A or B\?/)
+  const all = await textOf(ui)
+  // Its reply asks something, but nothing is open in it: Replied, its clock stopped.
+  expect(all).toMatch(/Subchats \| 1 \|[^]*App Design[^]*Replied \| 0:00 \| Which layout do you prefer, A or B\?/)
+  expect(all).not.toContain('Waiting')
   await ui.unmount()
+  // Once the task ends, the heading names it.
+  await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  const done = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(done)).toMatch(/Subchats \| 1 replied \| App Design/) // open: its question is in view
+  await done.unmount()
 })
 
 test('Subchats: ones started before the panel watched this chat are found in its conversation, with no time', async ($, on) => {

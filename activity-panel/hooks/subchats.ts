@@ -47,7 +47,9 @@ export const parseNotes = (text: string, now: number): { id: string; title: stri
     out.push({
       id,
       title,
-      state: { status: waiting ? 'waiting' : 'done', line: redact(firstLine(report.replace(/\\n/g, '\n'), 300)), at: now },
+      // "Waiting on the user" here means its reply ended asking something: it has replied,
+      // with nothing open in it (that would be 'waiting', which only it can publish).
+      state: { status: waiting ? 'replied' : 'done', line: redact(firstLine(report.replace(/\\n/g, '\n'), 300)), at: now },
     })
   }
 
