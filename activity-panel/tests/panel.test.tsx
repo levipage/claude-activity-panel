@@ -1088,17 +1088,20 @@ test('/activity reset puts every section back to its default', async ($, on) => 
   expect((bad as { text?: string }).text).toContain('Unknown option')
 })
 
-test('/activity clear forgets Recent tasks, here and for chats started later', async ($, on) => {
-  const store = new Map<string, unknown>([['recent', [{ title: 'Fix the login bug', startedAt: 500_000, endedAt: 560_000, tokens: 18_000 }]]])
+test("/activity clear forgets this chat's Recent tasks; other chats keep theirs", async ($, on) => {
+  const other = { title: 'Other chat task', startedAt: 400_000, endedAt: 450_000, tokens: 1_000, chat: 'chat-2' }
+  const store = new Map<string, unknown>([['recent', [{ title: 'Fix the login bug', startedAt: 500_000, endedAt: 560_000, tokens: 18_000, chat: 'chat-1' }, other]]])
   engine(on, [], store)
+  on('session.id', () => ({ value: 'chat-1' }) as never)
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await textOf(ui)).toContain('Fix the login bug')
+  expect(await textOf(ui)).not.toContain('Other chat task') // only this chat's own
   await ui.unmount()
 
   const out = await $.command.run({ command: 'activity', args: 'clear' } as never)
   expect((out as { text?: string }).text).toBe('Recent tasks cleared.')
-  expect(store.get('recent')).toEqual([])
+  expect(store.get('recent')).toEqual([other])
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await textOf(ui)).not.toContain('Fix the login bug')
   await ui.unmount()
@@ -1908,19 +1911,32 @@ test('a compaction between tasks does not take the last task\'s changed files', 
   expect(argvs.filter(a => a.includes('status')).every(a => a.includes('--no-optional-locks'))).toBe(true)
 })
 
-test('two chats finishing tasks keep each other\'s Recent tasks', async ($, on) => {
+test("two chats finishing tasks keep each other's Recent tasks; each shows only its own, ten of them", async ($, on) => {
   const store = new Map<string, unknown>()
   engine(on, [], store)
   on('tool.call', () => ({ result: {} }) as never)
+  on('session.id', () => ({ value: 'chat-1' }) as never)
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
-  // Another chat finished a task after this one started.
-  store.set('recent', [{ title: 'Other chat task', startedAt: 5, endedAt: 9, files: 0, agents: 0, tokens: 0, unresolved: 0, fixed: 0, used: [] }])
+  // Another chat finished twelve tasks after this one started; this chat had eleven.
+  const old = (chat: string, n: number, at: number) =>
+    Array.from({ length: n }, (_, i) => ({ title: `${chat} task ${i}`, startedAt: at - i * 10, endedAt: at - i * 10 + 5, files: 0, agents: 0, tokens: 0, unresolved: 0, fixed: 0, used: [], chat }))
+  store.set('recent', [...old('chat-2', 12, 1000), ...old('chat-1', 11, 500)])
   await $.turn.start({ text: 'This chat task', turnId: 't1' })
   await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'b1' })
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
-  const titles = ((store.get('recent') ?? []) as { title: string }[]).map(r => r.title)
-  expect(titles).toEqual(['This chat task', 'Other chat task'])
+  const saved = (store.get('recent') ?? []) as { title: string; chat: string }[]
+  expect(saved[0]?.title).toBe('This chat task')
+  expect(saved.filter(r => r.chat === 'chat-2').length).toBe(10) // ten kept for each chat
+  expect(saved.filter(r => r.chat === 'chat-1').length).toBe(10)
+  expect(saved.some(r => r.title === 'chat-1 task 9')).toBe(false) // this chat's oldest went
+
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await withRecent(ui)
+  expect(all).toContain('This chat task')
+  expect(all).toContain('chat-1 task 8')
+  expect(all).not.toContain('chat-2 task')
+  await ui.unmount()
 })
 
 test('a helper that leaves the agent list unseen is marked done, so the task can finish', async ($, on) => {
@@ -2742,7 +2758,7 @@ test("each agent shows its own new tokens; the task's line adds them up, the 5-h
   await openTask(ui)
   const opened = await textOf(ui)
   expect(opened).toContain('Used | ~5.9k tokens · 12% of your 5-hour limit') // the share, in the details
-  expect(opened).toMatch(/When \| Today \d+:\d\d [AP]M · this chat \| Model \| Opus/)
+  expect(opened).toMatch(/When \| Today \d+:\d\d [AP]M \| Model \| Opus/)
   await ui.unmount()
 })
 

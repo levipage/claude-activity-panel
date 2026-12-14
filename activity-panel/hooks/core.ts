@@ -704,10 +704,10 @@ const row = (label: string, text: string): DetailRow => ({ label, parts: [{ text
 // its helpers, skills and connectors. A task saved before these details existed shows
 // what it has. `overlapped`: another chat's task ran at the same time (its use is in the
 // 5-hour share).
-export const taskDetail = (r: Summary, ctx: { now: number; chat?: string; overlapped: boolean }): DetailRow[] => {
+export const taskDetail = (r: Summary, ctx: { now: number; overlapped: boolean }): DetailRow[] => {
   const rows: DetailRow[] = []
-  const where = r.chat === undefined ? '' : r.chat === ctx.chat ? 'this chat' : 'another chat'
-  rows.push(row('When', [whenText(r.startedAt, ctx.now), where].filter(Boolean).join(' · ')))
+  // No "this chat": each chat lists only its own tasks.
+  rows.push(row('When', whenText(r.startedAt, ctx.now)))
   const model = modelName(r.model).split(' ')[0] ?? ''
   const modelText = [model, r.effort ? `${r.effort} effort` : ''].filter(Boolean).join(' · ')
   if (modelText) rows.push(row('Model', modelText))

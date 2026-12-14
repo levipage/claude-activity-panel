@@ -12,7 +12,7 @@ Runs in the Claude desktop app (Code tab). See [Install](#install).
 
 ### See what every task costs
 
-Each task's tokens and its share of your 5-hour limit, split by agent. Recent tasks keeps the history: open one for when it ran, the model and effort, its files, checks and helpers.
+Each task's tokens and its share of your 5-hour limit, split by agent. Recent tasks keeps the chat's history: open one for when it ran, the model and effort, its files, checks and helpers.
 
 <img src="docs/screenshots/recent-tasks.png" width="590" alt="Recent tasks with one opened: 212k tokens, 6% of the 5-hour limit, files, checks, helpers">
 
@@ -80,7 +80,7 @@ Then reload plugins, or start a new session.
 
 - `/activity` opens the panel; closing its tab hides it until you open it again.
 - Sections you open or fold stay that way across tasks and sessions; `/activity reset` puts them all back to their defaults.
-- `/activity clear` empties Recent tasks.
+- `/activity clear` empties this chat's Recent tasks.
 - `/activity-demo` shows sample data with several agents; `/activity-demo single` one agent; `/activity-demo done` a finished task. Run `/activity-demo` again to clear it.
 
 ## What it runs and keeps

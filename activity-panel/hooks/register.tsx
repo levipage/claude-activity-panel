@@ -601,12 +601,24 @@ type EndReason = NonNullable<Snap['endReason']>
 // automated message, which isn't a task of its own).
 let mainTurnAt = 0
 
-// The person's last finished tasks: this chat's newest one merged into the list every
-// chat shares (read now, not at session start), so another chat's tasks are kept.
+// The person's finished tasks: this chat's newest one merged into the list every chat
+// shares (read now, not at session start), so another chat's tasks are kept. Each chat
+// shows only its own (RECENT_PER_CHAT of them); the others' stay for telling when tasks
+// overlapped. The oldest go past RECENT_KEPT in all.
+const RECENT_PER_CHAT = 10
+const RECENT_KEPT = 200
 async function saveRecent($: EngineInterface, one: Summary) {
   const stored = (await $.store.get('recent').catch(() => undefined)) as Summary[] | undefined
   const base = Array.isArray(stored) ? stored : await read($, recent)
-  const list = [one, ...base.filter(r => !(r.startedAt === one.startedAt && r.title === one.title))].slice(0, 10)
+  const perChat = new Map<string, number>()
+  const list = [one, ...base.filter(r => !(r.startedAt === one.startedAt && r.title === one.title))]
+    .filter(r => {
+      const n = (perChat.get(r.chat ?? '') ?? 0) + 1
+      perChat.set(r.chat ?? '', n)
+
+      return n <= RECENT_PER_CHAT
+    })
+    .slice(0, RECENT_KEPT)
   await $.store.set('recent', list).catch(() => undefined)
   await update($, recent, () => list)
 }
@@ -1222,10 +1234,12 @@ export const register: Register = on => {
       return { text: 'Activity panel sections are back to their defaults.' }
     }
     if (arg === 'clear') {
-      // Forget the finished tasks Recent tasks keeps, for every chat: other open chats
-      // still show theirs until they restart, but only add their next task to the store.
-      await $.store.set('recent', []).catch(() => undefined)
-      await update($, recent, () => [])
+      // Forget this chat's finished tasks; other chats keep theirs.
+      const chat = await $.session.id().catch(() => undefined)
+      const stored = (await $.store.get('recent').catch(() => undefined)) as Summary[] | undefined
+      const kept = (Array.isArray(stored) ? stored : await read($, recent)).filter(r => r.chat !== chat)
+      await $.store.set('recent', kept).catch(() => undefined)
+      await update($, recent, () => kept)
       await openPane($)
 
       return { text: 'Recent tasks cleared.' }
@@ -2887,14 +2901,17 @@ export const register: Register = on => {
       </Box>
     )
 
-    const recentList = await read($, recent)
+    // Only this chat's own tasks (a subchat is a chat of its own, with its own list).
+    const thisChat = await $.session.id().catch(() => undefined)
+    const allRecent = await read($, recent)
+    const recentList = allRecent.filter(r => thisChat === undefined || r.chat === thisChat).slice(0, RECENT_PER_CHAT)
     // Each row: a small arrow (▸ ▾: rows sit a level below the sections' ⯈ ⯆), ✓ or ✗,
     // the title, its tokens and its duration, in fixed columns so every row lines up.
     // Opened, the details below the title (taskDetail). Which rows are open is this chat's
     // alone and never saved: opening a task is a quick look, not a preference. The token
     // column goes below 44 columns, so titles stay readable; the details still have it.
-    const thisChat = await $.session.id().catch(() => undefined)
-    const overlapped = (r: Summary) => recentList.some(o => o.startedAt !== r.startedAt && o.startedAt < r.endedAt && o.endedAt > r.startedAt)
+    // Another chat's task that ran at the same time counts too.
+    const overlapped = (r: Summary) => allRecent.some(o => o.startedAt !== r.startedAt && o.startedAt < r.endedAt && o.endedAt > r.startedAt)
     const showTaskTokens = cols >= 44
     const taskTokW = Math.max(0, ...recentList.map(r => (r.tokens ? agentTokensText(r.tokens).length : 0)))
     const taskTimeW = Math.max(4, ...recentList.map(r => fmt(r.endedAt - r.startedAt).length))
@@ -2951,7 +2968,7 @@ export const register: Register = on => {
                         this task's longest label), the value in the text colour; only a
                         check's result has a colour (sage passed, red failed). */}
                     {(() => {
-                      const rows = taskDetail(r, { now: t, chat: thisChat, overlapped: overlapped(r) })
+                      const rows = taskDetail(r, { now: t, overlapped: overlapped(r) })
                       const labelW = Math.max(...rows.map(x => x.label.length)) + 2
 
                       return rows.map((x, j) => (

@@ -16,7 +16,7 @@ It also runs read-only `git` commands in the chat's folder to see which files ch
 
 In Claude Code's own plugin storage on your computer:
 
-- your last 10 finished tasks, for Recent tasks: the first line of your message as the task's name, when it ran, the model and effort, token use and share of your usage limit, the first few changed file names, check results, helpers, skills and connectors;
+- each chat's last 10 finished tasks, for Recent tasks: which chat it was, the first line of your message as the task's name, when it ran, the model and effort, token use and share of your usage limit, the first few changed file names, check results, helpers, skills and connectors;
 - which panel sections you opened or folded;
 - how long commands usually take, to show progress;
 - your last usage limits, so a new chat shows them right away;
@@ -24,7 +24,7 @@ In Claude Code's own plugin storage on your computer:
 
 None of this is used to build a profile of you or to change how Claude behaves.
 
-Recent tasks keeps only the newest 10; older ones are replaced. `/activity clear` deletes them all. `/activity reset` clears the section choices. Uninstalling the plugin stops all of it.
+Recent tasks keeps only each chat's newest 10, and 200 in all; older ones are replaced. `/activity clear` deletes the current chat's. `/activity reset` clears the section choices. Uninstalling the plugin stops all of it.
 
 Debug files are written only if you create a folder named `debug` inside the plugin folder yourself; without it, nothing else is written.
 

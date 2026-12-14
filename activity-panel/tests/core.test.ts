@@ -246,11 +246,11 @@ test('taskDetail: a label and value per row for a full task, failures marked, em
       helpers: '3 Explore, Reviewer',
       skills: ['mod-lessons'],
     }),
-    { now: new Date(2026, 11, 12, 15, 0).getTime(), chat: 'c1', overlapped: false },
+    { now: new Date(2026, 11, 12, 15, 0).getTime(), overlapped: false },
   )
   const text = rows.map(r => [r.label, r.parts.map(p => p.text).join('')])
   expect(text.map(([l]) => l)).toEqual(['When', 'Model', 'Used', 'Files', 'Checks', 'Helpers', 'Skill'])
-  expect(text[0]?.[1]).toMatch(/^Today 2:14\sPM · this chat$/)
+  expect(text[0]?.[1]).toMatch(/^Today 2:14\sPM$/) // no "this chat": each chat lists only its own
   expect(text[1]?.[1]).toBe('Opus · max effort')
   expect(text[2]?.[1]).toBe('~388k tokens · 9% of your 5-hour limit')
   expect(text[3]?.[1]).toBe('6 changed: hooks/register.tsx, tests/panel.test.tsx, SPEC.md +3 more')
@@ -263,14 +263,13 @@ test('taskDetail: a label and value per row for a full task, failures marked, em
   expect(text[6]?.[1]).toBe('mod-lessons')
 })
 
-test('taskDetail: an older task shows what it has; another chat; "~" only on the 5-hour share', () => {
-  const rows = taskDetail(task({ chat: 'c2', tokens: 1_240_000, files: 2, limitPct: 0.3, limitKind: 'five_hour' }), {
+test('taskDetail: an older task shows what it has; "~" only on the 5-hour share', () => {
+  const rows = taskDetail(task({ tokens: 1_240_000, files: 2, limitPct: 0.3, limitKind: 'five_hour' }), {
     now: new Date(2026, 11, 13, 10, 0).getTime(),
-    chat: 'c1',
     overlapped: true,
   })
   const text = rows.map(r => `${r.label}: ${r.parts.map(p => p.text).join('')}`)
-  expect(text).toEqual([expect.stringMatching(/^When: Yesterday 2:14\sPM · another chat$/), 'Used: ~1.2M tokens · ~under 1% of your 5-hour limit', 'Files: 2 changed'])
+  expect(text).toEqual([expect.stringMatching(/^When: Yesterday 2:14\sPM$/), 'Used: ~1.2M tokens · ~under 1% of your 5-hour limit', 'Files: 2 changed'])
 })
 
 test("isMachine: a message from another chat isn't the person's task", () => {
