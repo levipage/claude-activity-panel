@@ -401,6 +401,19 @@ export const testCounts = (out: string): { passed?: number; failed?: number } =>
   return { ...(passed !== undefined ? { passed } : {}), ...(failed !== undefined ? { failed } : {}) }
 }
 
+// A path in the system's temp folder inside a command reads as "…/Temp/" and its file
+// name: 'node "C:/Users/me/AppData/Local/Temp/claude/s/3499/sim.js"' becomes
+// 'node "…/Temp/sim.js"', so a line shows what runs, not a long scratch folder.
+export const shortTempPaths = (cmd: string): string =>
+  cmd.replace(
+    /(?:[A-Za-z]:|[\\/][A-Za-z](?=[\\/]Users))?[\\/](?:Users[\\/][^\\/\s"']+[\\/]AppData[\\/]Local[\\/]Temp|(?:private[\\/])?var[\\/]folders[\\/][^\\/\s"']+[\\/][^\\/\s"']+[\\/]T)((?:[\\/][^\\/\s"']+)*)[\\/]?/gi,
+    (_, rest: string) => {
+      const last = rest.split(/[\\/]/).filter(Boolean).pop()
+
+      return last ? `…/Temp/${last}` : '…/Temp'
+    },
+  )
+
 // A file in the system's temp folder (a scratch script), not the task's work.
 export const isTempPath = (path: string): boolean =>
   /(^|\/)(AppData\/Local\/Temp|tmp)\//i.test(path.replace(/\\/g, '/')) || /^\/(private\/)?var\/folders\//.test(path.replace(/\\/g, '/'))
@@ -422,7 +435,7 @@ export const describeCall = (
     case 'PowerShell': {
       const cmd = str(input.command)
 
-      return { icon: '›', label: firstLine(stripCd(cmd), 120), key: `sh:${commandKey(cmd)}` }
+      return { icon: '›', label: firstLine(shortTempPaths(stripCd(cmd)), 120), key: `sh:${commandKey(cmd)}` }
     }
     case 'Read':
       return { icon: '◦', label: `Read ${file}`, key: `read:${full}` }

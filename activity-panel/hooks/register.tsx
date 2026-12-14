@@ -65,6 +65,7 @@ import {
   stoppedLabel,
   str,
   stripCd,
+  shortTempPaths,
   taskCost,
   testCounts,
   tickOff,
@@ -2753,7 +2754,7 @@ export const register: Register = on => {
             <Box key={`bg-${b.id}`} gap={2} justifyContent="space-between">
               <Box flexShrink={1} minWidth={0}>
                 <Text color={x?.ended ? DONE.text : C.text} wrap="truncate-end">
-                  {stripCd(b.label)}
+                  {shortTempPaths(stripCd(b.label))}
                 </Text>
               </Box>
               <Box flexShrink={0}>

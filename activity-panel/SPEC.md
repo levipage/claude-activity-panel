@@ -235,6 +235,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - A helper's last action is remembered across tasks (a task's own action list starts empty), so one still at work from an earlier message shows the last action in gray ("…").
 - An agent with no name of its own and no telling type takes its whole assignment as its name (the width trims it), and line 1 doesn't repeat it.
 - Background rows show a command without its leading `cd …&&`, as All actions does.
+- In every command shown (All actions, an agent's action line, Background), a path in the system's temp folder reads as `…/Temp/` and its file name (`node "…/Temp/sim.js"`), so the line shows what runs rather than a long scratch folder. Only the label: the key that tells commands apart keeps the whole path. Commands recorded before this change keep their long paths.
 - Background rows have the Agents' status and time columns. The time runs from the command that sent the job to the background (its result "Command running in background with ID: X" gives the job's id) until the app's `<task-notification>` for that id: then the row reads Done (sage), Failed or Stopped (red), with the fixed duration and the label gray, until the next reply's list drops it. A job the panel didn't see start (an earlier chat, or before a reload) has no time, never a guessed one. Times are kept per job id (`bgTimes`), carried over like the list, and dropped with the job.
 
 ## Long lists and fold clicks

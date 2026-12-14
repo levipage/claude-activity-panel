@@ -2,6 +2,8 @@ import { expect, test } from 'claude-code/testing'
 
 import type { Action, AgentRow, Limit, Snap, Summary } from '../types'
 import {
+  describeCall,
+  shortTempPaths,
   isMachine,
   fileLabel,
   fiveHourShare,
@@ -293,4 +295,18 @@ test('footerLimits: 5-hour then Weekly; Spend only once a window is full, last; 
   expect(kinds([spend(12)])).toEqual(['spend_limit'])
   // A full window past its reset reads as 0%: Spend goes again.
   expect(footerLimits([spend(12), five(100, new Date(1_000).toISOString()), week(20)], 2_000).map(l => l.kind)).toEqual(['five_hour', 'seven_day'])
+})
+
+test('shortTempPaths: a temp-folder path in a command reads as …/Temp/ and its file name', () => {
+  expect(shortTempPaths('L="C:/Users/Levi/AppData/Local/Temp/claude/s/349941970248/sim.js" node run')).toBe('L="…/Temp/sim.js" node run')
+  expect(shortTempPaths('python C:\\Users\\me\\AppData\\Local\\Temp\\x\\lever.py --runs 20')).toBe('python …/Temp/lever.py --runs 20')
+  expect(shortTempPaths('cat /c/Users/me/AppData/Local/Temp/out.txt')).toBe('cat …/Temp/out.txt')
+  expect(shortTempPaths('node /var/folders/ab/cd123/T/tmp.js')).toBe('node …/Temp/tmp.js')
+  expect(shortTempPaths('ls C:/Users/me/AppData/Local/Temp/')).toBe('ls …/Temp')
+  expect(shortTempPaths('npm test -- src/temp/a.ts')).toBe('npm test -- src/temp/a.ts') // not the system's temp folder
+  // The label is short; the key keeps the whole command, so two scripts stay apart.
+  const a = describeCall('Bash', { command: 'node C:/Users/me/AppData/Local/Temp/a/sim.js' }, '/repo')
+  const b = describeCall('Bash', { command: 'node C:/Users/me/AppData/Local/Temp/b/sim.js' }, '/repo')
+  expect(a.label).toBe('node …/Temp/sim.js')
+  expect(a.key).not.toBe(b.key)
 })
