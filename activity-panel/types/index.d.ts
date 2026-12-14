@@ -223,6 +223,8 @@ export type Subchat = {
   startedAt: number
   /** The opening of its brief, so the subchat can recognise itself. */
   brief?: string
+  /** Found in this chat's conversation, which holds no times: no time is shown. */
+  isUntimed?: true
   state?: SubchatState
 }
 

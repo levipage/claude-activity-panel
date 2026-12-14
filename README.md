@@ -32,7 +32,7 @@ The plan with a progress bar and time left, what Claude is doing right now, and 
 
 Every helper in its own colour, with its model, time, tokens and the first line of its report, and which plan step it's working on.
 
-<img src="docs/screenshots/several-agents.png" width="590" alt="A task with five agents, a task plan, and verification with lint failed">
+<img src="docs/screenshots/several-agents.png" width="590" alt="A task with five agents, three subchats, a task plan, and verification with lint failed">
 
 ### Every action, as it happens
 
@@ -42,7 +42,7 @@ Each command, search and edit with how long it took and how it went. A failure t
 
 ### Subchats
 
-When a chat starts other chats to work alongside it, the panel lists them under Agents: what each is doing, when one is waiting on you, and each one's report once it finishes. Open a subchat in the sidebar to answer it.
+When a chat starts other chats to work alongside it, the panel lists them under Agents (see the picture above): what each is doing, when one is waiting on you, and each one's report once it finishes. Open a subchat in the sidebar to answer it.
 
 ### Your limits, always in view
 
@@ -80,6 +80,7 @@ Then reload plugins, or start a new session.
 
 - `/activity` opens the panel; closing its tab hides it until you open it again.
 - Sections you open or fold stay that way across tasks and sessions; `/activity reset` puts them all back to their defaults.
+- `/activity clear` empties Recent tasks.
 - `/activity-demo` shows sample data with several agents; `/activity-demo single` one agent; `/activity-demo done` a finished task. Run `/activity-demo` again to clear it.
 
 ## What it runs and keeps
@@ -88,7 +89,7 @@ Everything stays on your computer. The panel sends nothing over the network and 
 
 - **Reads:** what Claude Code tells it about the current chat (the task, its plan, tool calls, helpers, token use and your usage limits), to draw the panel. Passwords, tokens and keys in commands are masked before they're shown.
 - **Runs:** read-only `git` commands (`rev-parse`, `status`, `hash-object`) in the chat's folder, to spot files that changed. Without git, or outside a repository, it skips this.
-- **Keeps,** in Claude Code's local plugin storage: your last 10 finished tasks for Recent tasks (the first line of your message as the name, when it ran, the model, token use, the first few changed file names, check results, helpers, skills and connectors), which sections you opened or folded, typical command run times, and your last usage limits. When a chat starts other chats (subchats), it also keeps the opening of each one's instructions, and each subchat keeps its current state there for the chat that started it; both are dropped after two days.
+- **Keeps,** in Claude Code's local plugin storage: your last 10 finished tasks for Recent tasks (the first line of your message as the name, when it ran, the model, token use, the first few changed file names, check results, helpers, skills and connectors; `/activity clear` deletes them), which sections you opened or folded, typical command run times, and your last usage limits. When a chat starts other chats (subchats), it also keeps the opening of each one's instructions, and each subchat keeps its current state there for the chat that started it; both are dropped after two days.
 - **Debug files:** only if you create a folder named `debug` inside the plugin folder; then it also saves each chat's panel data there, for troubleshooting. Without that folder it writes nothing.
 
 See [PRIVACY.md](PRIVACY.md) for more.

@@ -8,7 +8,7 @@
 //    the panel couldn't recognise).
 // Pure functions only; register.tsx does the reading and writing.
 
-import type { Snap, SubchatState } from '../types'
+import type { Snap, Subchat, SubchatState } from '../types'
 import { firstLine, modelName, redact } from './core'
 
 export const START_TOOL = 'mcp__ccd_session__start_session'
@@ -53,6 +53,39 @@ export const parseNotes = (text: string, now: number): { id: string; title: stri
 
   return out
 }
+
+// The rows of this chat's own conversation, as far as this file reads them.
+export type HistoryRow = { role: string; text: string; toolUses?: { tool: string; input?: Record<string, unknown>; text?: string }[] }
+
+// Subchats this chat started before the panel was watching (an older version, or before a
+// reload), from its own conversation: each start_session result, then the app's later
+// notes about it. The conversation holds no times, so none are known: `isUntimed`, and
+// startedAt only orders them (oldest lowest), far below any real time.
+export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
+  const found = new Map<string, Subchat>()
+  let order = 0
+  for (const row of rows) {
+    for (const use of row.toolUses ?? []) {
+      if (use.tool !== START_TOOL || !use.text) continue
+      const started = parseStarted(use.text)
+      if (!started || found.has(started.id)) continue
+      order += 1
+      found.set(started.id, { id: started.id, title: started.title || str(use.input?.title) || 'Subchat', startedAt: order, isUntimed: true })
+    }
+    if (row.role !== 'user' || !row.text) continue
+    for (const n of parseNotes(row.text, 0)) {
+      const c = found.get(n.id)
+      order += 1
+      // A note can be the first word of a subchat started further back than the rows reach.
+      const base = c ?? { id: n.id, title: n.title || 'Subchat', startedAt: order, isUntimed: true as const }
+      found.set(n.id, { ...base, state: { ...n.state, since: 0, endedAt: 0 } })
+    }
+  }
+
+  return [...found.values()]
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
 // This chat's state, for the main chat that started it.
 export const stateOf = (s: Snap, report: string, now: number): SubchatState | undefined => {

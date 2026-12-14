@@ -70,7 +70,7 @@ import {
   withContext,
 } from './core'
 import type { VerifyKind } from './core'
-import { briefKey, parseNotes, parseStarted, prune, findSelf, START_TOOL, stateOf } from './subchats'
+import { briefKey, fromHistory, parseNotes, parseStarted, prune, findSelf, START_TOOL, stateOf } from './subchats'
 import type { Briefs, States } from './subchats'
 
 // Observe-only by design: every tool call goes ahead first and is recorded
@@ -812,6 +812,28 @@ async function recordStarted($: EngineInterface, input: Record<string, unknown>,
   await $.store.set('subchat-briefs', { ...briefs, [started.id]: { brief, at: t } }).catch(() => undefined)
 }
 
+// At session start: subchats this chat started before the panel watched it (an older
+// version, or before a reload), from its own conversation. Only ones the panel doesn't
+// list yet are added, and a state only where it has none: what it saw live is newer.
+async function subchatsFromHistory($: EngineInterface) {
+  const rows = await $.session.messages()
+  if (!Array.isArray(rows)) return
+  const found = fromHistory(rows)
+  if (!found.length) return
+  await update($, subchatsAtom, l => {
+    const known = new Map(l.map(c => [c.id, c]))
+    const next = l.map(c => {
+      const h = found.find(x => x.id === c.id)
+
+      return h?.state && !c.state ? { ...c, state: h.state } : c
+    })
+    const added = found.filter(h => !known.has(h.id))
+    const changed = added.length > 0 || next.some((c, i) => c !== l[i])
+
+    return changed ? [...next, ...added] : l
+  })
+}
+
 // Each message Main gets: the app's notes about subchats ending a turn; and, until this
 // chat knows, whether it is itself a subchat (its message holds a brief).
 async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
@@ -822,7 +844,8 @@ async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
       for (const n of notes) {
         const c = next.find(x => x.id === n.id)
         if (c?.state && c.state.at >= n.state.at) continue
-        const since = c?.state?.since ?? c?.startedAt ?? t
+        // One found in the conversation has no start time (since 0: no time shown).
+        const since = c?.state?.since ?? (c?.isUntimed ? 0 : c?.startedAt) ?? t
         const state: SubchatState = { ...(c?.state ?? {}), ...n.state, since, endedAt: t }
         next = c ? next.map(x => (x.id === n.id ? { ...x, state } : x)) : [...next, { id: n.id, title: n.title || 'Subchat', startedAt: t, state }]
       }
@@ -1065,8 +1088,8 @@ export const register: Register = on => {
     try {
       await $.command.register({
         name: 'activity',
-        description: 'Open the activity panel; "reset" puts every section back to its default open or folded state',
-        argumentHint: '[reset]',
+        description: 'Open the activity panel; "reset" puts every section back to its default open or folded state; "clear" forgets Recent tasks',
+        argumentHint: '[reset | clear]',
       })
       await $.command.register({
         name: 'activity-demo',
@@ -1104,6 +1127,8 @@ export const register: Register = on => {
       await refreshUsage($)
       // After a reload, find agents already running instead of waiting for a message.
       await pollAgents($).catch(() => undefined)
+      // Subchats started before the panel watched this chat.
+      await subchatsFromHistory($).catch(() => undefined)
     } catch {
       // the panel is optional; never get in the session's way
     }
@@ -1147,7 +1172,16 @@ export const register: Register = on => {
 
       return { text: 'Activity panel sections are back to their defaults.' }
     }
-    if (arg) return { text: `Unknown option "${arg}". Use /activity, or /activity reset.` }
+    if (arg === 'clear') {
+      // Forget the finished tasks Recent tasks keeps, for every chat: other open chats
+      // still show theirs until they restart, but only add their next task to the store.
+      await $.store.set('recent', []).catch(() => undefined)
+      await update($, recent, () => [])
+      await openPane($)
+
+      return { text: 'Recent tasks cleared.' }
+    }
+    if (arg) return { text: `Unknown option "${arg}". Use /activity, /activity reset or /activity clear.` }
     await openPane($)
 
     return { text: 'Activity panel opened.' }
@@ -2437,7 +2471,10 @@ export const register: Register = on => {
       }
     }
     const chatSince = (c: Subchat) => c.state?.since ?? c.startedAt
-    const chatTimeW = Math.max(agentTimeW, ...chats.map(c => fmt((c.state?.endedAt ?? t) - chatSince(c)).length + 1))
+    // One found in the conversation has no time until it publishes its own state.
+    const chatTimed = (c: Subchat) => !c.isUntimed || (c.state?.since ?? 0) > 0
+    const chatTime = (c: Subchat) => (chatTimed(c) ? fmt((c.state?.endedAt ?? t) - chatSince(c)) : '')
+    const chatTimeW = Math.max(agentTimeW, ...chats.map(c => chatTime(c).length + 1))
     const chatTokW = Math.max(4, ...chats.map(c => (c.state?.tokens ? agentTokensText(c.state.tokens).length : 0)))
     const chatEntry = (c: Subchat, isLast: boolean) => {
       const st = chatStatus(c)
@@ -2462,9 +2499,11 @@ export const register: Register = on => {
                 <Text color={st.color}>{st.text}</Text>
               </Box>
               <Box width={chatTimeW} flexShrink={0} justifyContent="flex-end">
-                {ended ? (
+                {!chatTimed(c) ? (
+                  ''
+                ) : ended ? (
                   <Text mono color={C.sub}>
-                    {fmt((c.state?.endedAt ?? t) - chatSince(c))}
+                    {chatTime(c)}
                   </Text>
                 ) : (
                   clock(`sc-${c.id}`, chatSince(c), undefined, { color: C.sub })
@@ -2505,7 +2544,7 @@ export const register: Register = on => {
           .map((c, i, shown) => chatEntry(c, i === shown.length - 1 && !foldChatsEnded))}
         {foldChatsEnded && (
           <Button key="chats-fold" plain dimColor onPress={setPrefs(x => ({ ...x, showDoneChats: true }))}>
-            {shutArrow} {plural(chatsEnded.length, 'finished subchat')}: {chatsEnded.map(c => `${c.title} ${fmt((c.state?.endedAt ?? t) - chatSince(c))}`).join(', ')}
+            {shutArrow} {plural(chatsEnded.length, 'finished subchat')}: {chatsEnded.map(c => (chatTimed(c) ? `${c.title} ${chatTime(c)}` : c.title)).join(', ')}
           </Button>
         )}
       </Box>
@@ -3038,7 +3077,11 @@ export const register: Register = on => {
     // ---- assemble per state (Working / Done / Idle) ----
     const sections =
       s.startedAt === undefined
-        ? [fold('recent', 'Recent tasks', String(recentList.length), true, recentBody)]
+        ? [
+            // Idle (a chat just reloaded): the chats it started, then Recent tasks.
+            chats.length ? fold('subchats', 'Subchats', chatsSummary, chatsActive > 0, chatsBody, undefined, false, chatsActive > 0 ? 'subchats-active' : 'subchats') : '',
+            fold('recent', 'Recent tasks', String(recentList.length), true, recentBody),
+          ]
         : [
             s.steps.length ? fold('plan', 'Task plan', planSummary, isRunning, planBody, undefined, isRunning) : '',
             // Agents repeats the plan only when Main works alone and there is a plan: folded
