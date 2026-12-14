@@ -188,6 +188,8 @@ export type Snap = {
    * the Agents list shows them.
    */
   background?: BgTask[]
+  /** Background jobs' times, by job id (see BgTime). Carried over like `background`. */
+  bgTimes?: Record<string, BgTime>
 }
 
 export type BgTask = {
@@ -196,6 +198,13 @@ export type BgTask = {
   type: string
   label: string
 }
+
+/**
+ * A background job's times, by its id: when the command that started it ran (seen by
+ * the panel), and when the app reported it ended, with how ('completed', 'failed',
+ * 'killed', 'stopped'). A job started where the panel didn't see it has none.
+ */
+export type BgTime = { startedAt: number; endedAt?: number; ended?: string }
 
 /** A subchat's state as it publishes it (or as the main chat's notes report it). */
 export type SubchatState = {

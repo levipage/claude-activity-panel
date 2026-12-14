@@ -5,6 +5,7 @@ import type {
   Action,
   AgentRow,
   BgTask,
+  BgTime,
   FileTouch,
   InPlay,
   Limit,
@@ -25,6 +26,8 @@ import {
   activeHelpersIn,
   agentTokensText,
   applyPlan,
+  bgEnded,
+  bgStartedId,
   checkPart,
   connectorName,
   currentStep,
@@ -936,6 +939,7 @@ async function startCompaction($: EngineInterface) {
       ctxStaleAbove: s.ctxStaleAbove,
       // Background work outlives a compaction, as it does a message.
       background: s.isDemo ? undefined : s.background,
+      bgTimes: s.isDemo ? undefined : s.bgTimes,
     }
   })
   await update($, nowAtom, () => t)
@@ -1276,6 +1280,23 @@ export const register: Register = on => {
       mainTurnAt = t
       // Notes about subchats come as the app's own messages, so before those are left out.
       await subchatsOnTurn($, e.text, t).catch(() => undefined)
+      // The app's message that background jobs ended stops their clocks (only jobs the
+      // panel saw start have one).
+      const ended = bgEnded(e.text)
+      if (ended.length) {
+        await update($, snap, s => {
+          const times = { ...(s.bgTimes ?? {}) }
+          let isChanged = false
+          for (const x of ended) {
+            const b = times[x.id]
+            if (!b || b.endedAt !== undefined) continue
+            times[x.id] = { ...b, endedAt: t, ended: x.status }
+            isChanged = true
+          }
+
+          return isChanged ? { ...s, bgTimes: times } : s
+        }).catch(() => undefined)
+      }
       const images = noted && t - imagesAt <= IMAGES_FRESH_MS ? noted : 0
       const s = await read($, snap)
       // A message the app or a background job sent (<task-notification>,
@@ -1330,6 +1351,7 @@ export const register: Register = on => {
           title: redact(firstLine(messageTitle(e.text) || (images ? `Sent ${images === 1 ? 'an image' : `${images} images`}` : 'Continuing'), 300)),
           // Background work outlives the message that started it: carry it over.
           background: s.isDemo ? undefined : s.background,
+          bgTimes: s.isDemo ? undefined : s.bgTimes,
           startedAt: t,
           mainModel: model,
           // The session's settings stay: the prompt's hook reported them just before this
@@ -1444,7 +1466,17 @@ export const register: Register = on => {
       const background: BgTask[] = tasks
         .filter(x => x.type !== 'subagent' && x.status !== 'completed' && x.status !== 'failed' && x.status !== 'killed')
         .map(x => ({ id: x.id, type: x.type, label: redact(firstLine(x.description || x.name || x.command || x.type, 100)) }))
-      await update($, snap, s => (s.isDemo ? s : { ...s, background }))
+      // Times are kept only for the jobs still listed.
+      await update($, snap, s => {
+        if (s.isDemo) return s
+        const bgTimes: Record<string, BgTime> = {}
+        for (const b of background) {
+          const x = s.bgTimes?.[b.id]
+          if (x) bgTimes[b.id] = x
+        }
+
+        return { ...s, background, bgTimes }
+      })
       debugRaw.background = tasks.map(x => ({ id: x.id, type: x.type, status: x.status, description: firstLine(x.description || x.name || x.command || '', 100) }))
       await writeDebug($, true)
     } catch {
@@ -1795,6 +1827,9 @@ export const register: Register = on => {
 
             return x
           })
+          // A command sent to the background: its job's clock starts when the command ran.
+          const jobId = isError ? undefined : bgStartedId(said)
+          const bgTimes = jobId ? { ...(s.bgTimes ?? {}), [jobId]: { startedAt: a.startedAt } } : s.bgTimes
           let files = s.files
           const rawPath = str(input.file_path) || str(input.notebook_path)
           const path = relPath(rawPath, cwd)
@@ -1815,7 +1850,7 @@ export const register: Register = on => {
             files = at >= 0 ? files.map((f, i) => (i === at ? nextF : f)) : [...files, nextF]
           }
 
-          return { ...s, actions, files }
+          return { ...s, actions, files, bgTimes }
         })
         if (!isError && key.startsWith('sh:')) {
           const s = await read($, snap)
@@ -2610,20 +2645,55 @@ export const register: Register = on => {
       ? String(chats.length)
       : [chatsActive ? `${chatsActive} running` : '', chatsReplied ? `${chatsReplied} replied` : '', chatsDone || !(chatsActive || chatsReplied) ? `${chatsDone} done` : ''].filter(Boolean).join(' · ')
     const bg = s.background ?? []
+    // A job's time runs from the command that started it until the app reports it ended;
+    // a job started where the panel didn't see it has none. Status and time sit in the
+    // Agents' columns.
+    const bgTimeOf = (b: { id: string }) => s.bgTimes?.[b.id]
+    const bgStatus = (ended?: string): { text: string; color: string } =>
+      ended === undefined
+        ? { text: 'Running', color: C.blue }
+        : ended === 'completed'
+          ? { text: 'Done', color: DONE.status }
+          : ended === 'failed'
+            ? { text: 'Failed', color: C.red }
+            : { text: 'Stopped', color: C.red }
+    const bgTimeW = Math.max(agentTimeW, ...bg.map(b => {
+      const x = bgTimeOf(b)
+
+      return x ? fmt((x.endedAt ?? t) - x.startedAt).length + 1 : 0
+    }))
     const bgBody = () => (
       <Box flexDirection="column">
-        {bg.map(b => (
-          <Box key={`bg-${b.id}`} gap={2} justifyContent="space-between">
-            <Box flexShrink={1} minWidth={0}>
-              <Text color={C.text} wrap="truncate-end">
-                {stripCd(b.label)}
-              </Text>
+        {bg.map(b => {
+          const x = bgTimeOf(b)
+          const st = bgStatus(x?.ended)
+
+          return (
+            <Box key={`bg-${b.id}`} gap={2} justifyContent="space-between">
+              <Box flexShrink={1} minWidth={0}>
+                <Text color={x?.ended ? DONE.text : C.text} wrap="truncate-end">
+                  {stripCd(b.label)}
+                </Text>
+              </Box>
+              <Box flexShrink={0}>
+                <Box width={statusW} flexShrink={0}>
+                  <Text color={st.color}>{st.text}</Text>
+                </Box>
+                <Box width={bgTimeW} flexShrink={0} justifyContent="flex-end">
+                  {!x ? (
+                    ''
+                  ) : x.endedAt !== undefined ? (
+                    <Text mono color={C.sub}>
+                      {fmt(x.endedAt - x.startedAt)}
+                    </Text>
+                  ) : (
+                    clock(`bg-${b.id}`, x.startedAt, undefined, { color: C.sub })
+                  )}
+                </Box>
+              </Box>
             </Box>
-            <Box flexShrink={0}>
-              <Text color={C.blue}>Running</Text>
-            </Box>
-          </Box>
-        ))}
+          )
+        })}
         <Text color={C.sub}>As of Claude's last reply</Text>
       </Box>
     )

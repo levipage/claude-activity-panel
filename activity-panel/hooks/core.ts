@@ -185,7 +185,8 @@ export const plural = (n: number, word: string): string => `${n} ${word}${n === 
 // commands, monitors or workflows. "1 agent · 2 commands", or '' when none.
 export const inFlightText = (s: Snap): string => {
   const agents = s.agents.filter(a => a.status === 'working' || a.status === 'waiting').length
-  const other = s.background ?? []
+  // A job the app has reported ended no longer counts, though its row stays until the next reply.
+  const other = (s.background ?? []).filter(b => s.bgTimes?.[b.id]?.endedAt === undefined)
   const commands = other.filter(b => b.type === 'shell').length
   const rest = other.length - commands
 
@@ -219,6 +220,24 @@ export const PASTED = /<\/?pasted_content\b[^>]*>/gi
 export const MACHINE_TAG =
   /^\s*<(task-notification|system-reminder|local-command-[a-z]+|command-(?:name|message|args)|agent-message|teammate-message|cross-session-message|user-prompt-submit-hook|bash-(?:input|stdout|stderr)|[a-z-]+-event)[\s>]/i
 export const isMachine = (text: string): boolean => MACHINE_TAG.test(text.replace(PASTED, ''))
+
+// A command sent to the background answers at once with its job's id ("Command running
+// in background with ID: bqj74pz4c. Output is being written to: …").
+export const bgStartedId = (said: string): string | undefined => /^\s*Command running in background with ID:\s*([A-Za-z0-9_-]+)/.exec(said)?.[1]
+
+// The app's message when background jobs end: one <task-notification> per job, with its
+// id and how it ended (completed, failed, killed, stopped). Only the app's own messages.
+export const bgEnded = (text: string): { id: string; status: string }[] => {
+  if (!isMachine(text)) return []
+  const out: { id: string; status: string }[] = []
+  for (const m of text.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+    const id = /<task-id>\s*([^<\s]+)\s*<\/task-id>/.exec(m[1] ?? '')?.[1]
+    const status = /<status>\s*([a-z_]+)\s*<\/status>/i.exec(m[1] ?? '')?.[1]?.toLowerCase()
+    if (id && status) out.push({ id, status })
+  }
+
+  return out
+}
 
 // A message's title: its first line of text, the paste's own words when it is a paste
 // (without the wrapper or a leading Markdown heading mark).

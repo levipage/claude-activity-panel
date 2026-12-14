@@ -1,5 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
+import { bgEnded, bgStartedId } from '../hooks/core'
+
 const PANE = {
   plugin: 'activity-panel',
   component: 'Pane',
@@ -2442,6 +2444,57 @@ test('background commands show without their leading cd', async ($, on) => {
   const all = await textOf(ui)
   expect(all).toMatch(/npm run dev \| Running/)
   expect(all).not.toContain('cd "C:/Users')
+  await ui.unmount()
+})
+
+test('background jobs: a clock from the command that started them, stopped by the app\'s finish message', async ($, on) => {
+  engine(on)
+  on('tool.call', (_: unknown, x: unknown) =>
+    ((x as { command?: string }).command === 'npm run dev'
+      ? { result: {}, text: 'Command running in background with ID: bqj74pz4c. Output is being written to: x' }
+      : { result: {} }) as never)
+  on('classic.Stop', () => ({}) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Start the server', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'npm run dev', run_in_background: true, tool_use_id: 'c1' } as never)
+  const listed = (status: string) => ({
+    background_tasks: [
+      { id: 'bqj74pz4c', type: 'shell', status, description: 'Dev server', command: 'npm run dev' },
+      { id: 'zzz', type: 'shell', status: 'running', description: 'Emulator from before', command: 'emulator' },
+    ],
+  })
+  await $.classic.Stop(listed('running') as never)
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  // A running clock for the job the panel saw start; none for the one it didn't.
+  expect((await ui.find({ type: 'Text', in: 'clk-bg-bqj74pz4c' }))?.text).toMatch(/^\d+:\d\d$/)
+  expect(await ui.find({ type: 'Client', key: 'clk-bg-zzz' } as never)).toBeFalsy()
+  let all = await textOf(ui)
+  expect(all).toMatch(/Dev server \| Running/)
+  expect(all).toMatch(/Emulator from before \| Running/)
+  await ui.unmount()
+
+  // The app reports it ended: Done, with a fixed time. A new task keeps the times.
+  await $.turn.start({ text: '<task-notification>\n<task-id>bqj74pz4c</task-id>\n<tool-use-id>c1</tool-use-id>\n<status>failed</status>\n<summary>Background command "npm run dev" failed</summary>\n</task-notification>', turnId: 't2' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Client', key: 'clk-bg-bqj74pz4c' } as never)).toBeFalsy()
+  all = await textOf(ui)
+  expect(all).toMatch(/Dev server \| Failed \| \d+:\d\d/)
+  expect(all).toContain('1 command') // the header counts only what is still going
+  expect(all).not.toContain('2 commands')
+  await ui.unmount()
+
+  // A person's message that only quotes such a tag stops nothing.
+  expect(bgEnded('Look: <task-notification><task-id>zzz</task-id><status>completed</status></task-notification>')).toEqual([])
+  expect(bgStartedId('Command running in background with ID: b1x. Output…')).toBe('b1x')
+  expect(bgStartedId('Done.')).toBeUndefined()
+
+  // The next reply's list drops the finished job, and its time with it.
+  await $.classic.Stop({ background_tasks: [listed('running').background_tasks[1]] } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).not.toContain('Dev server')
   await ui.unmount()
 })
 
