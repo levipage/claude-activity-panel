@@ -2824,6 +2824,8 @@ export const register: Register = on => {
             all.length
               ? fold('agents', 'Agents', agentsSummary, !agentsRepeatPlan, agentsBody, undefined, false, agentsRepeatPlan ? 'agents-solo' : 'agents-shown')
               : '',
+            // Under Agents: what the agents used.
+            used.length ? fold('skills', 'Skills & connectors', String(used.length), false, usedBody) : '',
             // Verification: folded unless it needs a look (a failure, or code changed after
             // the last passing run once the task is done). The person's fold is kept per
             // situation, so folding a passing summary never hides a failure.
@@ -2836,7 +2838,6 @@ export const register: Register = on => {
             // folded it would hide what failed. Files opens once the task is done:
             // what changed is then the thing to check.
             changed.length + readOnly.length ? fold('files', 'Files', `${changed.length} changed · ${readOnly.length} read`, isDone, filesBody) : '',
-            used.length ? fold('skills', 'Skills & connectors', String(used.length), false, usedBody) : '',
             s.actions.length ? fold('actions', 'All actions', String(s.actions.length), false, actionsBody) : '',
             isDone ? fold('recent', 'Recent tasks', String(recentList.length), false, recentBody) : '',
           ]
