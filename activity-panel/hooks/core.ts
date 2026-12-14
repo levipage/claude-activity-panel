@@ -502,7 +502,10 @@ export const applyPlan = (steps: Step[], tool: string, input: Record<string, unk
   const mark = (list: Step[], prevOf: (i: number) => Step | undefined = i => steps[i]): Step[] =>
     list.map((s, i) => {
       const prev = prevOf(i)
-      const startedAt = s.status !== 'pending' ? prev?.startedAt ?? now : undefined
+      // A step that arrives already done (a plan sent with finished work in it) was never
+      // seen running: it has no start, so it shows no time (not "0:00") and stays out
+      // of the time-left estimate.
+      const startedAt = s.status === 'pending' ? undefined : s.status === 'completed' && prev?.startedAt === undefined ? undefined : prev?.startedAt ?? now
       const endedAt = s.status === 'completed' ? prev?.endedAt ?? now : undefined
 
       return { ...s, startedAt, endedAt }

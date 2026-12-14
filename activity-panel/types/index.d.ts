@@ -197,9 +197,40 @@ export type BgTask = {
   label: string
 }
 
+/** A subchat's state as it publishes it (or as the main chat's notes report it). */
+export type SubchatState = {
+  status: 'working' | 'waiting' | 'done' | 'failed' | 'stopped'
+  /** The model's short name ("Opus"). */
+  model?: string
+  /** Its plan's progress: the step it is on (1-based) of how many. */
+  step?: { n: number; of: number }
+  /** What it is doing now, what it waits for, or (once it ended) its report. */
+  line: string
+  /** Its current task's new tokens. */
+  tokens?: number
+  /** When its current task started, and ended. */
+  since: number
+  endedAt?: number
+  /** When this state was published. */
+  at: number
+}
+
+/** A chat this chat started (the app's start_session), as the main chat keeps it. */
+export type Subchat = {
+  /** The app's session id (local_…). */
+  id: string
+  title: string
+  startedAt: number
+  /** The opening of its brief, so the subchat can recognise itself. */
+  brief?: string
+  state?: SubchatState
+}
+
 export type Prefs = {
   showEarlier: boolean
   showDone: boolean
+  /** Finished subchats shown whole, not folded into one line. */
+  showDoneChats?: boolean
   /** Long lists shown whole this task: "changed", "read", "unresolved". */
   showAll?: string[]
   toggled: number[]
@@ -226,6 +257,10 @@ declare module 'claude-code' {
       now: number
       /** Whether the Activity pane is open: set on open, cleared on any close. */
       paneOpen: boolean
+      /** The chats this chat started, with their latest state. */
+      subchats: Shaped<Subchat[]>
+      /** This chat's own app session id, once it recognised itself as a subchat. */
+      self: string
     }
   }
 }

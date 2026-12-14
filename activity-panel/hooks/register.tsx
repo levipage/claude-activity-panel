@@ -10,6 +10,8 @@ import type {
   Limit,
   Prefs,
   Snap,
+  Subchat,
+  SubchatState,
   Summary,
   Waiting,
 } from '../types'
@@ -68,6 +70,8 @@ import {
   withContext,
 } from './core'
 import type { VerifyKind } from './core'
+import { briefKey, parseNotes, parseStarted, prune, findSelf, START_TOOL, stateOf } from './subchats'
+import type { Briefs, States } from './subchats'
 
 // Observe-only by design: every tool call goes ahead first and is recorded
 // beside it. Nothing here denies, rewrites or delays what Claude does.
@@ -106,6 +110,8 @@ const recent = atom({ plugin: 'activity-panel', key: 'recent' } as const, [] as 
 })
 const nowAtom = atom({ plugin: 'activity-panel', key: 'now' } as const, 0)
 const paneOpen = atom({ plugin: 'activity-panel', key: 'paneOpen' } as const, false)
+const subchatsAtom = atom({ plugin: 'activity-panel', key: 'subchats' } as const, [] as Subchat[], { shape: 'subchats-1' })
+const selfAtom = atom({ plugin: 'activity-panel', key: 'self' } as const, '')
 
 type Durations = Record<string, { ms: number; n: number }>
 
@@ -746,6 +752,91 @@ const keepLimits = (reported: Limit[], current: Limit[]): Limit[] => {
   return [...reported, ...current.filter(c => fits(c) && !reported.some(r => r.kind === c.kind))]
 }
 
+// ---------- subchats (see subchats.ts) ----------
+
+// A subchat publishes its state when it changes, at most every 3 s, and every 30 s anyway
+// (another subchat's write may have crossed with it). The main chat reads every 3 s.
+let lastPublished = ''
+let lastPublishAt = 0
+let lastChatsRead = 0
+// Main's report at the end of its last reply (its first meaningful line).
+let mainReport = ''
+
+async function publishSelf($: EngineInterface, force = false) {
+  const self = await read($, selfAtom)
+  if (!self) return
+  const t = await $.clock.now()
+  const st = stateOf(await read($, snap), mainReport, t)
+  if (!st) return
+  const json = JSON.stringify({ ...st, at: 0 })
+  if (!force && json === lastPublished && t - lastPublishAt < 30_000) return
+  if (!force && json !== lastPublished && t - lastPublishAt < 3000) return
+  lastPublished = json
+  lastPublishAt = t
+  const stored = (await $.store.get('subchat-states').catch(() => undefined)) as States | undefined
+  const states = prune(stored && typeof stored === 'object' ? stored : {}, t)
+  await $.store.set('subchat-states', { ...states, [self]: st }).catch(() => undefined)
+}
+
+async function readSubchats($: EngineInterface) {
+  const list = await read($, subchatsAtom)
+  if (!list.length) return
+  const states = (await $.store.get('subchat-states').catch(() => undefined)) as States | undefined
+  if (!states || typeof states !== 'object') return
+  await update($, subchatsAtom, l => {
+    let changed = false
+    const next = l.map(c => {
+      const st = states[c.id]
+      if (!st || (c.state && c.state.at >= st.at)) return c
+      changed = true
+
+      return { ...c, state: st }
+    })
+
+    return changed ? next : l
+  })
+}
+
+// start_session's result: a subchat started. Its brief goes to the store, so the subchat
+// can tell it was this one (see findSelf).
+async function recordStarted($: EngineInterface, input: Record<string, unknown>, said: string) {
+  const started = parseStarted(said)
+  if (!started) return
+  const t = await $.clock.now()
+  const brief = briefKey(str(input.prompt))
+  const title = started.title || str(input.title) || 'Subchat'
+  await update($, subchatsAtom, l => [...l.filter(c => c.id !== started.id), { id: started.id, title, startedAt: t, ...(brief ? { brief } : {}) }])
+  if (!brief) return
+  const stored = (await $.store.get('subchat-briefs').catch(() => undefined)) as Briefs | undefined
+  const briefs = prune(stored && typeof stored === 'object' ? stored : {}, t)
+  await $.store.set('subchat-briefs', { ...briefs, [started.id]: { brief, at: t } }).catch(() => undefined)
+}
+
+// Each message Main gets: the app's notes about subchats ending a turn; and, until this
+// chat knows, whether it is itself a subchat (its message holds a brief).
+async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
+  const notes = parseNotes(text, t)
+  if (notes.length) {
+    await update($, subchatsAtom, l => {
+      let next = l
+      for (const n of notes) {
+        const c = next.find(x => x.id === n.id)
+        if (c?.state && c.state.at >= n.state.at) continue
+        const since = c?.state?.since ?? c?.startedAt ?? t
+        const state: SubchatState = { ...(c?.state ?? {}), ...n.state, since, endedAt: t }
+        next = c ? next.map(x => (x.id === n.id ? { ...x, state } : x)) : [...next, { id: n.id, title: n.title || 'Subchat', startedAt: t, state }]
+      }
+
+      return next
+    })
+  }
+  if (!(await read($, selfAtom)) && text) {
+    const briefs = (await $.store.get('subchat-briefs').catch(() => undefined)) as Briefs | undefined
+    const self = briefs && typeof briefs === 'object' ? findSelf(text, briefs, t) : undefined
+    if (self) await update($, selfAtom, () => self)
+  }
+}
+
 // At session start: the last limits any chat saw, if this chat has none yet.
 async function loadSavedLimits($: EngineInterface) {
   const stored = (await $.store.get('limits').catch(() => undefined)) as Limit[] | undefined
@@ -904,6 +995,12 @@ async function tick($: EngineInterface) {
     const isTaskRunning = s.startedAt !== undefined && s.endedAt === undefined && !s.isDemo
     const resetPassed = s.usage.limits.some(l => isPastReset(l, t) && !isPastReset(l, lastTick))
     lastTick = t
+    // Subchats: this chat's state out (if it is one), the ones it started in.
+    if (t - lastChatsRead >= 3000) {
+      lastChatsRead = t
+      await publishSelf($).catch(() => undefined)
+      await readSubchats($).catch(() => undefined)
+    }
     if (!isTaskRunning && (resetPassed || t - lastRefresh >= 60_000)) {
       lastRefresh = t
       await update($, nowAtom, () => t)
@@ -1098,6 +1195,8 @@ export const register: Register = on => {
     try {
       const t = await $.clock.now()
       mainTurnAt = t
+      // Notes about subchats come as the app's own messages, so before those are left out.
+      await subchatsOnTurn($, e.text, t).catch(() => undefined)
       const images = noted && t - imagesAt <= IMAGES_FRESH_MS ? noted : 0
       const s = await read($, snap)
       // A message the app or a background job sent (<task-notification>,
@@ -1286,6 +1385,8 @@ export const register: Register = on => {
       // API error or a refusal, which must not tick steps off or read as Done.)
       const why = (e as { reason?: string }).reason ?? ((e as { isAborted?: boolean }).isAborted ? 'aborted' : 'answer')
       const reason: EndReason | undefined = why === 'aborted' || why === 'error' || why === 'refusal' ? why : undefined
+      // Main's report, for the main chat if this chat is a subchat.
+      if (e.agentId === undefined) mainReport = why === 'answer' ? reportLine(e.answer ?? '') : ''
       // A helper's report: kept (its first meaningful line) for the line under it once it
       // is done, whether or not Main's reply has ended (background helpers finish later).
       // Only a normal end of its latest run; an interrupted or failed run leaves none.
@@ -1314,6 +1415,8 @@ export const register: Register = on => {
           await pollAgents($).catch(() => undefined)
           await finishAutomatedTurn($, reason).catch(() => undefined)
           await patchRecentUsage($).catch(() => undefined)
+          await publishSelf($, true).catch(() => undefined)
+          await readSubchats($).catch(() => undefined)
         }
 
         return out
@@ -1335,6 +1438,8 @@ export const register: Register = on => {
         } catch {
           // only matters for a headless run's exit
         }
+        await publishSelf($, true).catch(() => undefined)
+        await readSubchats($).catch(() => undefined)
       }
     } catch {
       // ignore
@@ -1567,6 +1672,11 @@ export const register: Register = on => {
     }
 
     const result = await ran
+    // Main started a subchat: note it (a helper's would be its own business).
+    if (String(e.tool) === START_TOOL && e.agentId === undefined && !('deny' in result && result.deny !== undefined)) {
+      const said = 'text' in result ? str(result.text) : ''
+      await recordStarted($, e as unknown as Record<string, unknown>, said).catch(() => undefined)
+    }
     try {
       const id = e.tool_use_id
       const started = id ? startedById.get(id) : undefined
@@ -1639,6 +1749,8 @@ export const register: Register = on => {
           }
         }
       }
+      // A subchat's new action reaches the main chat (at most every 3 s).
+      await publishSelf($).catch(() => undefined)
     } catch {
       // ignore
     }
@@ -1662,6 +1774,7 @@ export const register: Register = on => {
     const Svg = e.surface !== 'terminal' ? $.ui.resolve(e as typeof e & { surface: 'desktop' }).Svg : undefined
     const s = await read($, snap)
     const p = await read($, prefs)
+    const chatsKept = await read($, subchatsAtom)
     await read($, nowAtom) // redraw on the slow refresh, for "ago" and time-left texts
     const t = Math.max(await $.clock.now(), s.endedAt ?? 0, s.startedAt ?? 0)
     const placement = (e.props as { placement?: string }).placement
@@ -2202,14 +2315,16 @@ export const register: Register = on => {
     // Each agent's new tokens in this task (Main's included), as counted per request.
     const tokensOf = (a: AgentRow): number | undefined => s.usage.agentTokens?.[a.id] ?? (a.id === 'main' && s.usage.mainTokens ? s.usage.mainTokens : undefined)
     const agentTokW = Math.max(4, ...all.map(a => (tokensOf(a) !== undefined ? agentTokensText(tokensOf(a) ?? 0).length : 0)))
-    const agentEntry = (a: AgentRow) => {
+    // A blank line separates rows; the last row has none, so the next heading follows as
+    // closely as after any other section.
+    const agentEntry = (a: AgentRow, isLast: boolean) => {
       const st = statusOfAgent(a)
       const ended = a.status === 'done' || a.status === 'failed'
       const model = modelName(a.model).split(' ')[0]
       const work = workOf(a)
 
       return (
-        <Box key={`ag-${a.id}`} flexDirection="column" paddingBottom={1}>
+        <Box key={`ag-${a.id}`} flexDirection="column" paddingBottom={isLast ? 0 : 1}>
           <Box justifyContent="space-between" gap={2} alignItems="center">
             <Box flexShrink={1} minWidth={0}>
               <Text wrap="truncate-end">
@@ -2274,7 +2389,9 @@ export const register: Register = on => {
     const foldFinished = finished.length > 3 && !p.showDone
     const agentsBody = () => (
       <Box flexDirection="column">
-        {ordered.filter(a => rank(a) < 2 || !foldFinished).map(agentEntry)}
+        {ordered
+          .filter(a => rank(a) < 2 || !foldFinished)
+          .map((a, i, shown) => agentEntry(a, i === shown.length - 1 && !foldFinished))}
         {foldFinished && (
           <Button key="done-fold" plain dimColor onPress={setPrefs(x => ({ ...x, showDone: true }))}>
             {shutArrow} {plural(finished.length, 'finished agent')}: {finished.map(a => `${a.name} ${fmt((a.endedAt ?? t) - a.startedAt)}`).join(', ')}
@@ -2287,6 +2404,114 @@ export const register: Register = on => {
     // Helpers still at work after Main's reply ended (background agents).
     const stillRunning = s.agents.filter(a => a.status === 'working' || a.status === 'waiting').length
     const agentsSummary = isRunning ? String(all.length) : stillRunning ? `${stillRunning} running · ${finished.length} done` : `${finished.length} done`
+
+    // ---- Subchats: chats this chat started, drawn exactly as agent rows ----
+    // The several-agents demo shows samples; a real chat, the ones it started.
+    const ago = (sec: number) => t - sec * 1000
+    const chats: Subchat[] =
+      s.isDemo && s.agents.length >= 2
+        ? [
+            { id: 'demo-c1', title: 'Fix checkout flow', startedAt: ago(761), state: { status: 'waiting', model: 'Opus', step: { n: 3, of: 5 }, line: 'Awaiting approval for npm run e2e', tokens: 48_000, since: ago(761), at: t } },
+            { id: 'demo-c2', title: 'Write API docs', startedAt: ago(362), state: { status: 'working', model: 'Sonnet', step: { n: 2, of: 4 }, line: 'Editing docs/api/orders.md', tokens: 21_000, since: ago(362), at: t } },
+            { id: 'demo-c3', title: 'Migrate settings store', startedAt: ago(1400), state: { status: 'done', model: 'Opus', line: 'Moved settings to the new store; tests pass.', tokens: 63_000, since: ago(1400), endedAt: ago(820), at: t } },
+          ]
+        : s.isDemo
+          ? []
+          : chatsKept
+    // No word from it yet (just started, or a chat that publishes nothing): shown as started.
+    const chatActive = (c: Subchat) => !c.state || c.state.status === 'working' || c.state.status === 'waiting'
+    const chatStatus = (c: Subchat): { text: string; color: string } => {
+      switch (c.state?.status) {
+        case undefined:
+          return { text: 'Started', color: C.sub }
+        case 'waiting':
+          return { text: 'Waiting', color: C.amber }
+        case 'working':
+          return { text: 'Working', color: C.blue }
+        case 'failed':
+          return { text: 'Failed', color: C.red }
+        case 'stopped':
+          return { text: 'Stopped', color: C.red }
+        default:
+          return { text: 'Done', color: DONE.status }
+      }
+    }
+    const chatSince = (c: Subchat) => c.state?.since ?? c.startedAt
+    const chatTimeW = Math.max(agentTimeW, ...chats.map(c => fmt((c.state?.endedAt ?? t) - chatSince(c)).length + 1))
+    const chatTokW = Math.max(4, ...chats.map(c => (c.state?.tokens ? agentTokensText(c.state.tokens).length : 0)))
+    const chatEntry = (c: Subchat, isLast: boolean) => {
+      const st = chatStatus(c)
+      const ended = !chatActive(c)
+      const line = c.state?.line || (c.state ? '' : 'No update from it yet')
+
+      return (
+        <Box key={`sc-${c.id}`} flexDirection="column" paddingBottom={isLast ? 0 : 1}>
+          <Box justifyContent="space-between" gap={2} alignItems="center">
+            <Box flexShrink={1} minWidth={0}>
+              <Text wrap="truncate-end">
+                {/* White like Main (each is the main agent of its own chat); gray once ended. */}
+                <Text weight="semibold" bold color={ended ? DONE.text : C.text}>
+                  {c.title}
+                </Text>
+                {c.state?.step && !ended ? <Text color={C.sub}> · Step {c.state.step.n} of {c.state.step.of}</Text> : ''}
+                {c.state?.model ? <Text color={C.sub}> · {c.state.model}</Text> : ''}
+              </Text>
+            </Box>
+            <Box flexShrink={0}>
+              <Box width={statusW} flexShrink={0}>
+                <Text color={st.color}>{st.text}</Text>
+              </Box>
+              <Box width={chatTimeW} flexShrink={0} justifyContent="flex-end">
+                {ended ? (
+                  <Text mono color={C.sub}>
+                    {fmt((c.state?.endedAt ?? t) - chatSince(c))}
+                  </Text>
+                ) : (
+                  clock(`sc-${c.id}`, chatSince(c), undefined, { color: C.sub })
+                )}
+              </Box>
+            </Box>
+          </Box>
+          <Box justifyContent="space-between" gap={2}>
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
+              <Text color={ended ? DONE.result : c.state ? C.text : C.sub} wrap="truncate-end">
+                {line}
+              </Text>
+            </Box>
+            <Box flexShrink={0} justifyContent="flex-end">
+              <Box width={chatTokW} flexShrink={0} justifyContent="flex-end">
+                {c.state?.tokens ? (
+                  <Text mono color={C.sub}>
+                    {agentTokensText(c.state.tokens)}
+                  </Text>
+                ) : (
+                  ''
+                )}
+              </Box>
+            </Box>
+          </Box>
+        </Box>
+      )
+    }
+    // As Agents: waiting first, then working, then finished; newest first within each.
+    const chatRank = (c: Subchat) => (c.state?.status === 'waiting' ? 0 : chatActive(c) ? 1 : 2)
+    const chatsOrdered = chats.slice().sort((a, b) => chatRank(a) - chatRank(b) || b.startedAt - a.startedAt)
+    const chatsEnded = chatsOrdered.filter(c => chatRank(c) === 2)
+    const foldChatsEnded = chatsEnded.length > 3 && !p.showDoneChats
+    const chatsBody = () => (
+      <Box flexDirection="column">
+        {chatsOrdered
+          .filter(c => chatRank(c) < 2 || !foldChatsEnded)
+          .map((c, i, shown) => chatEntry(c, i === shown.length - 1 && !foldChatsEnded))}
+        {foldChatsEnded && (
+          <Button key="chats-fold" plain dimColor onPress={setPrefs(x => ({ ...x, showDoneChats: true }))}>
+            {shutArrow} {plural(chatsEnded.length, 'finished subchat')}: {chatsEnded.map(c => `${c.title} ${fmt((c.state?.endedAt ?? t) - chatSince(c))}`).join(', ')}
+          </Button>
+        )}
+      </Box>
+    )
+    const chatsActive = chats.filter(chatActive).length
+    const chatsSummary = isRunning ? String(chats.length) : chatsActive ? `${chatsActive} running · ${chatsEnded.length} done` : `${chatsEnded.length} done`
     const bg = s.background ?? []
     const bgBody = () => (
       <Box flexDirection="column">
@@ -2824,7 +3049,9 @@ export const register: Register = on => {
             all.length
               ? fold('agents', 'Agents', agentsSummary, !agentsRepeatPlan, agentsBody, undefined, false, agentsRepeatPlan ? 'agents-solo' : 'agents-shown')
               : '',
-            // Under Agents: background commands, monitors and workflows still running
+            // Chats this chat started: open while any is at work or waiting.
+            chats.length ? fold('subchats', 'Subchats', chatsSummary, chatsActive > 0, chatsBody, undefined, false, chatsActive > 0 ? 'subchats-active' : 'subchats') : '',
+            // Then background commands, monitors and workflows still running
             // (open while any), then what the agents used.
             bg.length ? fold('background', 'Background', String(bg.length), true, bgBody) : '',
             used.length ? fold('skills', 'Skills & connectors', String(used.length), false, usedBody) : '',

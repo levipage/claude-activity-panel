@@ -19,7 +19,8 @@ In Claude Code's own plugin storage on your computer:
 - your last 10 finished tasks, for Recent tasks: the first line of your message as the task's name, when it ran, the model and effort, token use and share of your usage limit, the first few changed file names, check results, helpers, skills and connectors;
 - which panel sections you opened or folded;
 - how long commands usually take, to show progress;
-- your last usage limits, so a new chat shows them right away.
+- your last usage limits, so a new chat shows them right away;
+- for chats that one chat starts (subchats): the opening of the instructions it gave each one, and each subchat's current state (its status, plan step, model, what it's doing or its last report line, token use), so the starting chat can show them. These are dropped after two days.
 
 None of this is used to build a profile of you or to change how Claude behaves.
 
