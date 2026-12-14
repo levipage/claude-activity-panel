@@ -1942,32 +1942,39 @@ export const register: Register = on => {
     // Muted identity colours for helpers; none reads as a status colour.
     // Twelve colours of equal lightness and chroma (OKLCH L 78%, C 0.065, about 30° of hue
     // apart; 8.5–9.1:1 on the panel), in an order that puts contrasting hues next to each
-    // other. Helpers take them in turn (Main takes none) and repeat only after twelve.
-    const HELPER = ['#89C6B9', '#DBA7B6', '#92BEDD', '#C7B688', '#BDAFDB', '#9AC4A2', '#DEA89F', '#86C3CE', '#D0A9CB', '#B2BE8F', '#A7B6E2', '#D7AE8E']
+    // other. Main takes the last, the orange; helpers take the other eleven in turn and
+    // repeat only after eleven. (Main was white, gray once finished: no hue to set it
+    // apart, so finished it read like the gray step text, and no gray balanced with the
+    // helpers' colours.)
+    const HELPER = ['#89C6B9', '#DBA7B6', '#92BEDD', '#C7B688', '#BDAFDB', '#9AC4A2', '#DEA89F', '#86C3CE', '#D0A9CB', '#B2BE8F', '#A7B6E2']
+    const MAIN_COLOR = '#D7AE8E'
     // The same order, softened for finished work as finished work was before (lightness ×0.90, chroma ×0.72).
-    const HELPER_DONE = ['#80AAA0', '#B9949E', '#85A4BA', '#AA9E7E', '#A399B8', '#8BA890', '#BB948E', '#7DA7AF', '#B195AD', '#9BA483', '#949EBD', '#B69982']
-    const identity = (a: AgentRow | undefined) => (!a || a.id === 'main' ? C.text : HELPER[(Math.max(1, a.color) - 1) % HELPER.length] ?? C.text)
-    // Finished Main fades as little as a finished helper (lightness ×0.90): it went to
-    // DONE.text gray, about a third darker, so it receded far more than the helpers did.
-    const MAIN_DONE = '#D4D3D1'
+    const HELPER_DONE = ['#80AAA0', '#B9949E', '#85A4BA', '#AA9E7E', '#A399B8', '#8BA890', '#BB948E', '#7DA7AF', '#B195AD', '#9BA483', '#949EBD']
+    const MAIN_DONE = '#B69982'
+    const identity = (a: AgentRow | undefined) => (!a || a.id === 'main' ? MAIN_COLOR : HELPER[(Math.max(1, a.color) - 1) % HELPER.length] ?? C.text)
     const identityDone = (a: AgentRow | undefined) => (!a || a.id === 'main' ? MAIN_DONE : HELPER_DONE[(Math.max(1, a.color) - 1) % HELPER_DONE.length] ?? DONE.text)
     // Finished work recedes: dimmer text and a softer sage.
     const DONE = { text: '#969696', status: '#95AA98', result: '#B4B4B4' }
 
-    // A running clock ticks by itself where the surface allows; else it is text.
-    const clock = (key: string, from: number, until?: number, opts: { color?: string; bold?: boolean; dim?: boolean; suffix?: string; mono?: boolean } = {}) =>
-      until === undefined && Client ? (
+    // A running clock ticks by itself where the surface allows; else it is text. A clock
+    // still moving reads white (C.text) where a finished time would be gray (C.sub), so
+    // live and finished times look different; other colours (a blue running action) stay.
+    const clock = (key: string, from: number, until?: number, opts: { color?: string; bold?: boolean; dim?: boolean; suffix?: string; mono?: boolean } = {}) => {
+      const color = until === undefined && opts.color === C.sub ? C.text : opts.color
+
+      return until === undefined && Client ? (
         <Client
           key={`clk-${key}`}
           module="./clock.tsx"
-          props={{ from, now: t, color: opts.color ?? null, bold: !!opts.bold, dim: !!opts.dim, suffix: opts.suffix ?? null, mono: opts.mono !== false }}
+          props={{ from, now: t, color: color ?? null, bold: !!opts.bold, dim: !!opts.dim, suffix: opts.suffix ?? null, mono: opts.mono !== false }}
         />
       ) : (
-        <Text mono={opts.mono !== false} color={opts.color} bold={opts.bold} dimColor={opts.dim}>
+        <Text mono={opts.mono !== false} color={color} bold={opts.bold} dimColor={opts.dim}>
           {fmt((until ?? t) - from)}
           {opts.suffix ?? ''}
         </Text>
       )
+    }
     // A bar sized by percentage. On the desktop (and phones): two coloured Boxes, the
     // fill and the track, each an `xs`-tall strip (padding only, no content), so the
     // colours are real and the bar is thin. A run of line glyphs there is redrawn in
@@ -2270,27 +2277,84 @@ export const register: Register = on => {
 
     const isMulti = s.agents.length > 0
     const inner = Math.max(20, cols - 6) // the room inside a section (panel padding, section indent)
-    // Agent column: one width for every row, from the longest name (and the heading),
-    // with slack for the proportional font; capped so a long name can't take over.
-    const agentNames = s.steps.map((_, i) => {
-      const h = helpersIn(i)
+    // Who did a step: its helpers, or Main. With helpers in the task, a label above each
+    // run of steps by the same agents takes the place of an Agent column: steps get the
+    // width (beside the column most wrapped to two lines) and names show in full.
+    const runKey = (i: number) => helpersIn(i).map(a => a.id).join(',') || 'main'
+    const isRunStart = (i: number) => isMulti && (i === 0 || runKey(i) !== runKey(i - 1))
+    const runLabel = (i: number) => {
+      let end = i
+      while (end + 1 < s.steps.length && runKey(end + 1) === runKey(i)) end++
+      const isAtWork = s.steps.slice(i, end + 1).some((x, k) => x.status === 'in_progress' && !isStepStopped(s, i + k))
+      const helpers = helpersIn(i)
+      // Helpers sharing a name are one entry, "3 Explore" (as Recent tasks lists them),
+      // in the first one's colour: "Explore, Explore" would say nothing. Up to two
+      // entries, then "+N more" for the helpers left.
+      const groups: { name: string; agents: AgentRow[] }[] = []
+      for (const a of helpers) {
+        const g = groups.find(x => x.name === a.name)
+        if (g) g.agents.push(a)
+        else groups.push({ name: a.name, agents: [a] })
+      }
+      const shownGroups = groups.slice(0, 2)
+      const shown = shownGroups.map(g => g.agents[0] as AgentRow)
+      const more = groups.slice(2).reduce((n, g) => n + g.agents.length, 0)
+      // Main's label is its orange while one of its steps is at work, else the softened
+      // orange (finished, or not started yet: who did it doesn't change). A helper's
+      // follows the helper. Commas and "+N more" in the secondary gray, as "· Opus" is
+      // after a name in Agents.
+      const nameColor = (a: AgentRow | undefined) =>
+        !a ? (isAtWork ? identity(undefined) : identityDone(undefined)) : a.status === 'done' || a.status === 'failed' ? identityDone(a) : identity(a)
+      const last = shown.at(-1)
 
-      return h.length > 1 ? plural(h.length, 'agent') : h[0]?.name ?? 'Main'
-    })
-    const agentColW = Math.min(18, Math.max(8, Math.ceil(Math.max(longest(agentNames), 'Agent'.length) * 1.3) + 2))
-    const showAgentCol = isMulti && inner >= 44
-    // Status + time: a fixed label area ("Working" plus about two cells), then the time.
+      return (
+        // Ends at the Status column with "…"; "+N more" stays. The "…" takes the colour
+        // and weight of the last name shown, the one it cuts.
+        <Box width={descW} gap={1}>
+          <Box flexShrink={1} minWidth={0}>
+            <Text weight="semibold" bold color={nameColor(last)} wrap="truncate-end">
+              {helpers.length === 0
+                ? 'Main'
+                : shownGroups.map((g, k) => (
+                    <Text key={`sa-${i}-${g.agents[0]?.id}`}>
+                      {k > 0 ? (
+                        <Text weight="regular" bold={false} color={C.sub}>
+                          ,{' '}
+                        </Text>
+                      ) : (
+                        ''
+                      )}
+                      <Text color={nameColor(g.agents[0])}>{g.agents.length > 1 ? `${g.agents.length} ${g.name}` : g.name}</Text>
+                    </Text>
+                  ))}
+            </Text>
+          </Box>
+          {more > 0 ? (
+            <Box flexShrink={0}>
+              <Text color={C.sub}>+{more} more</Text>
+            </Box>
+          ) : (
+            ''
+          )}
+        </Box>
+      )
+    }
+    // Status + time. The status area is as wide as the longest status word shown in the
+    // plan, Agents, Subchats and Background together (they share it, so every status
+    // lines up), plus about three cells of slack for the proportional font: narrow when
+    // all read "Done", wider for "Working" or "Not reported". Set once those sections'
+    // statuses are known (below); the bodies that use it run after.
     // (No "Done · N issue": a failed command isn't a step's problem unless Claude says so.)
-    // Wider while a step reads "Not reported" (the Agents, Subchats and Background
-    // columns follow, so all statuses stay lined up).
-    const statusW = isUnreported && s.steps.some(x => x.status === 'pending') ? 14 : 10
+    let statusW = 10
     const timeW = Math.max(5, longest(s.steps.map(x => (x.startedAt !== undefined ? fmt((x.endedAt ?? t) - x.startedAt) : '')))) + 1
-    const descW = Math.max(10, inner - (showAgentCol ? agentColW + 2 : 0) - statusW - timeW - 3)
+    let descW = Math.max(10, inner - statusW - timeW - 3)
 
     const statusGroup = (i: number) => {
       const st = s.steps[i]
       const status = stepStatus(i)
       const took = st?.startedAt !== undefined && st.status !== 'pending' ? fmt((st.endedAt ?? t) - st.startedAt) : ''
+      // A clock still moving reads white, as every running clock does; a finished time gray.
+      const isTicking = st?.status === 'in_progress' && st.endedAt === undefined
 
       return (
         <Box flexShrink={0}>
@@ -2300,7 +2364,7 @@ export const register: Register = on => {
               </Text>
             </Box>
             <Box width={timeW} flexShrink={0} justifyContent="flex-end">
-              <Text mono color={C.sub}>
+              <Text mono color={isTicking ? C.text : C.sub}>
                 {took}
               </Text>
             </Box>
@@ -2321,67 +2385,50 @@ export const register: Register = on => {
         {/* A small gap between rows, a fraction of a row (about 4 px on the desktop).
             The `xs` step came out about 10 px there: too loose. */}
         <Box flexDirection="column" rowGap={0.2}>
-        {showAgentCol && (
+        {isMulti && (
           <Box gap={2} justifyContent="space-between" paddingX={1} marginX={-1}>
             <Box width={descW} flexShrink={0}>
               <Text weight="semibold" bold color={C.sub}>Step</Text>
             </Box>
-            <Box gap={2} flexShrink={0}>
-              <Box width={agentColW} flexShrink={0}>
-                <Text weight="semibold" bold color={C.sub}>Agent</Text>
-              </Box>
-              <Box width={statusW + timeW} flexShrink={0}>
-                <Text weight="semibold" bold color={C.sub}>Status</Text>
-              </Box>
+            <Box width={statusW + timeW} flexShrink={0}>
+              <Text weight="semibold" bold color={C.sub}>Status</Text>
             </Box>
           </Box>
         )}
         {s.steps.map((st, i) => {
           const isCurrent = st.status === 'in_progress' && !isStepStopped(s, i)
-          const helpers = helpersIn(i)
           const descColor = isCurrent ? C.text : st.status === 'completed' ? DONE.text : st.status === 'pending' ? C.sub : C.text
+          const hasLabel = isRunStart(i)
 
           return (
             // Every row runs one cell past the text on each side (padding inside, a
             // matching negative margin outside), so a working row's background reaches
-            // past its text while every row's columns stay exactly where they were.
+            // past its text while every row's columns stay exactly where they were. A
+            // run's label sits inside its first step's row, so it shares the highlight.
             <Box
               key={`step-${i}`}
-              gap={2}
-              alignItems="flex-start"
-              justifyContent="space-between"
+              flexDirection="column"
               paddingX={1}
               marginX={-1}
+              {...(hasLabel && i > 0 ? { marginTop: 0.3 } : {})}
               {...(isCurrent && !stepWaiting(i) ? { backgroundColor: C.activeRow } : {})}
             >
-              <Box width={descW} flexShrink={0}>
-                <Text bold={isCurrent} color={descColor} wrap="wrap" maxLines={2}>
-                  {st.title}
-                </Text>
-              </Box>
-              <Box gap={2} flexShrink={0} alignItems="flex-start">
-              {showAgentCol && (
-                <Box width={agentColW} flexShrink={0}>
-                  <Text wrap="truncate-end">
-                    {/* Several helpers in one step: their count, in gray (a list of names
-                        would be cut to "code-reviewer, code…"). One keeps its name and colour. */}
-                    {helpers.length > 1 ? (
-                      <Text color={C.sub}>{plural(helpers.length, 'agent')}</Text>
-                    ) : helpers.length ? (
-                      helpers.map(a => (
-                        <Text key={`sa-${a.id}`} color={st.status === 'completed' ? identityDone(a) : identity(a)}>
-                          {a.name}
-                        </Text>
-                      ))
-                    ) : (
-                      // Main follows its row: receded when done, gray when pending, bright
-                      // only on a step at work, so the eye goes to the step, not to who.
-                      <Text color={st.status === 'completed' ? DONE.text : st.status === 'pending' ? C.sub : C.text}>Main</Text>
-                    )}
-                  </Text>
+              {hasLabel && runLabel(i)}
+              <Box gap={2} alignItems="flex-start" justifyContent="space-between">
+                <Box width={descW} flexShrink={0}>
+                  {/* One line with "…", so the plan scans evenly; the step at work may
+                      wrap to two, as it is the one read. */}
+                  {isCurrent ? (
+                    <Text bold color={descColor} wrap="wrap" maxLines={2}>
+                      {st.title}
+                    </Text>
+                  ) : (
+                    <Text color={descColor} wrap="truncate-end">
+                      {st.title}
+                    </Text>
+                  )}
                 </Box>
-              )}
-              {statusGroup(i)}
+                {statusGroup(i)}
               </Box>
             </Box>
           )
@@ -2787,7 +2834,7 @@ export const register: Register = on => {
                     {editors.map((a, k) => (
                       <Text key={`ed-${f.path}-${a.id}`}>
                         {k === 0 ? '' : k === editors.length - 1 ? ' and ' : ', '}
-                        <Text color={a.id === 'main' ? C.sub : a.status === 'done' || a.status === 'failed' ? identityDone(a) : identity(a)}>{a.name}</Text>
+                        <Text color={a.status === 'done' || a.status === 'failed' ? identityDone(a) : identity(a)}>{a.name}</Text>
                       </Text>
                     ))}
                   </Text>
@@ -3010,14 +3057,16 @@ export const register: Register = on => {
 
     // ---- 7. session footer: settings, then three metric groups ----
     const settings = [modelName(s.mainModel), s.mainEffort, s.permissionMode ? modeName(s.permissionMode) : ''].filter(Boolean).join(' · ')
-    // The footer is for passive monitoring, so it stays quiet: soft grays, and later
-    // thresholds than the status bar (which is the at-a-glance surface).
-    //   < 90 neutral · 90–94 muted amber % · 95–99 amber % and bar · ≥ 100 red % and bar
+    // The footer is for passive monitoring, so it stays quiet: soft grays, and the same
+    // thresholds as Claude and the status bar's Context:
+    //   < 75 neutral · 75–89 soft orange % and bar · ≥ 90 red % and bar
     // "Balanced Blue": two rows per metric, a miniature meter after each percentage
     // like Claude's own context indicator. The blue is quieter than Working's.
     const F = { label: '#D0D0D0', pct: '#CCCCCC', fill: '#6A94C1', track: '#424242', detail: '#979797', settings: '#929292', divider: '#404040', mutedAmber: '#D9A75A' }
-    const footPct = (pct: number) => (pct >= 100 ? C.red : pct >= 95 ? C.amber : pct >= 90 ? F.mutedAmber : F.pct)
-    const footBar = (pct: number) => (pct >= 100 ? C.red : pct >= 95 ? C.amber : F.fill)
+    // Claude's own two ranges for usage: orange from 75%, red from 90% (its usage meters'
+    // "warning" and "critical"). Number and bar take the same colour.
+    const footPct = (pct: number) => (pct >= 90 ? C.red : pct >= 75 ? F.mutedAmber : F.pct)
+    const footBar = (pct: number) => (pct >= 90 ? C.red : pct >= 75 ? F.mutedAmber : F.fill)
     // The miniature meter: 32 × 12 px, a rounded dark track with a 2 px inset fill (up
     // to 28 × 8, radius 2), drawn as SVG where the surface has it. Never stretched.
     // At least 2 px of fill above 0%, so a low figure stays visible. The terminal
@@ -3226,6 +3275,17 @@ export const register: Register = on => {
       </Box>
     )
 
+    // The shared status width (see statusW): the longest status word shown in the plan,
+    // Agents, Subchats and Background, plus three cells of slack.
+    const statusWords = [
+      ...s.steps.map((_, i) => stepStatus(i).text),
+      ...(all.length ? all.map(a => statusOfAgent(a).text) : []),
+      ...chats.map(c => chatStatus(c).text),
+      ...bg.map(b => bgStatus(bgTimeOf(b)?.ended).text),
+    ]
+    statusW = Math.max(7, longest(statusWords) + 3)
+    descW = Math.max(10, inner - statusW - timeW - 3)
+
     // Recent tasks shows in every state (working, done, idle), last; folded until the
     // person opens it, and one choice for all three.
     const recentFold = () => fold('recent', 'Recent tasks', String(recentList.length), false, recentBody)
@@ -3353,7 +3413,9 @@ export const register: Register = on => {
     const stepTitle = stepAt >= 0 ? s.steps[stepAt]?.title : undefined
     const changed = s.files.filter(f => f.isChanged && !isTempPath(f.path)).length
     const ctx = s.usage.contextPct
-    const ctxColor = ctx === undefined ? B.muted : ctx >= 90 ? B.red : ctx >= 75 ? B.attention : B.muted
+    // The same two ranges and colours as the footer's meters (Claude's): soft orange from
+    // 75%, red from 90%. (B.attention, the brighter orange, is for requests.)
+    const ctxColor = ctx === undefined ? B.muted : ctx >= 90 ? B.red : ctx >= 75 ? '#D9A75A' : B.muted
 
     // Narrow: drop the description first, then compact the step progress.
     const showDescription = cols >= 60

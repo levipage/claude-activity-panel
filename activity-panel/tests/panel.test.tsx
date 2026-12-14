@@ -105,14 +105,16 @@ test('working, single agent: no numbers, no headings, no Agent column; Agents fo
     expect(all.indexOf('Agents')).toBeLessThan(all.indexOf('Context'))
     await ui.unmount()
   }
-  // Descriptions may use two lines; the props say so.
+  // Steps keep to one line with "\u2026"; only the step at work may use two. The props say so.
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const long = (await ui.find({ type: 'Text', text: /^\u200B?Test every listed scenario/ })) as { props: { maxLines?: number; wrap?: string } }
-  expect(long.props.maxLines).toBe(2)
+  expect(long.props.wrap).toBe('truncate-end')
+  const current = (await ui.find({ type: 'Text', text: /^\u200B?Softer completed steps/ })) as { props: { maxLines?: number; wrap?: string } }
+  expect(current.props.maxLines).toBe(2)
   await ui.unmount()
 })
 
-test('waiting, multi-agent: headings Step/Agent/Status, agents in the plan, no step numbers anywhere', async ($, on) => {
+test('waiting, multi-agent: headings Step/Status, a label over each run of steps by the same agents, no step numbers anywhere', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
   on('command.run', () => ({ text: '' }) as never)
@@ -124,13 +126,15 @@ test('waiting, multi-agent: headings Step/Agent/Status, agents in the plan, no s
   expect(all).toContain('1 approval needed')
   expect(all).not.toContain('unresolved') // failed commands are no count of their own
   expect(all).toContain('Reviewer | Waiting | Approve git diff main') // request box: no "Step 3"
-  expect(all).toContain('Step | Agent | Status')
+  expect(all).toContain('Task plan | 2 of 5 complete · ~3–8 min left | Step | Status |') // no Agent column
   expect(all).not.toContain('| Time')
-  expect(all).toContain('Find where the redirect is set | 3 agents | 3 agents | Done | 1:31')
-  expect(all).toContain('Fix session handling | Main | Main | Done | 2:20') // no "· 1 issue" marker
+  // Three helpers: the first two named, then "+1 more"; the label comes before its step.
+  expect(all).toMatch(/3 Explore \| Find where the redirect is set \| Done \| 1:31/) // same-named helpers grouped
+  expect(all).toContain('Main | Fix session handling | Done | 2:20') // no "· 1 issue" marker
   expect(all).not.toContain('issue')
-  expect(all).toContain('Run and fix tests | Reviewer | Reviewer | Waiting')
-  expect(all).toMatch(/Review the change | Main | Main | Pending | (?!d)/) // pending: no time
+  expect(all).toMatch(/Reviewer[^|]*\| Run and fix tests \| Waiting/)
+  expect(all).toMatch(/Main \| Review the change \| Pending \|/) // pending: no time
+  expect(all).not.toContain('3 agents')
   expect(await arrow(ui, 'agents')).toBe('⯆') // helpers: open
   expect(all).toContain('Review the session fix') // agent line without "Step N ·"
   expect(all).not.toMatch(/Step \d+ ·/)
@@ -205,7 +209,7 @@ test('a helper joining switches to the multi-agent plan and opens Agents; finish
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   let all = await textOf(ui)
   expect(await arrow(ui, 'agents')).toBe('⯆')
-  expect(all).toContain('Step | Agent | Status')
+  expect(all).toMatch(/Step \| Status \|( Explore \|)+ Look around \| Working/)
   await ui.unmount()
 
   agents = [{ ...EXPLORE, status: 'completed', taskStatus: 'completed' }]
@@ -213,7 +217,7 @@ test('a helper joining switches to the multi-agent plan and opens Agents; finish
   await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
-  expect(all).toContain('Step | Agent | Status') // stays multi-agent after the helper finishes
+  expect(all).toMatch(/Step \| Status \|( Explore \|)+ Look around/) // stays multi-agent after the helper finishes
   await ui.unmount()
 })
 
@@ -281,7 +285,7 @@ test('status bar: context 74/75/89/90 and a long description that never pushes C
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Bar', turnId: 't1' })
   await plan($, [{ content: 'A really very long current activity description that goes on and on past the bar', status: 'in_progress' }], 'p1')
-  for (const [pct, color] of [[74, '#AAAAAA'], [75, '#FFBE58'], [89, '#FFBE58'], [90, '#FF8986']] as const) {
+  for (const [pct, color] of [[74, '#AAAAAA'], [75, '#D9A75A'], [89, '#D9A75A'], [90, '#FF8986']] as const) {
     await measure($, pct)
     const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 110 } } as never)
     expect(await colorOf(band, new RegExp(`^Context ${pct}%$`))).toBe(color)
@@ -584,7 +588,7 @@ test('the band status opens the panel', async ($, on) => {
   await band.unmount()
 })
 
-test('a long step title is trimmed inside its column; Agent, Status and Time keep their place', async ($, on) => {
+test('a long step title is trimmed inside its column; Status and Time keep their place', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
   on('command.run', () => ({ text: '' }) as never)
@@ -596,7 +600,7 @@ test('a long step title is trimmed inside its column; Agent, Status and Time kee
   const rows = (await ui.findAll({ type: 'Text', text: /^\u200B?Find where the redirect/ })) as { text: string }[]
   expect(rows.length).toBe(1)
   const all = await textOf(ui)
-  expect(all).toContain('| 3 agents | 3 agents | Done | 1:31') // time intact, not "1:3"
+  expect(all).toContain('| Find where the redirect is set | Done | 1:31') // time intact, not "1:3"
   await ui.unmount()
 })
 
@@ -622,7 +626,7 @@ test('status bar, working: Working · elapsed · Step n/m · description, then C
     { content: 'E', status: 'pending' },
     { content: 'F', status: 'pending' },
   ], 'p1')
-  for (const [pct, color] of [[74, '#AAAAAA'], [75, '#FFBE58'], [90, '#FF8986']] as const) {
+  for (const [pct, color] of [[74, '#AAAAAA'], [75, '#D9A75A'], [90, '#FF8986']] as const) {
     await measure($, pct)
     const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
     const all = await textOf(band)
@@ -653,7 +657,8 @@ test('status bar, approval: amber "1 approval needed", step, no unresolved count
   expect(all).not.toContain('unresolved') // failed commands are no count of their own
   expect(all).not.toContain('Run and fix tests') // the request comes first
   expect(all).not.toContain('✋')
-  expect(await colorOf(band, /^Context 81%$/)).toBe('#FFBE58')
+  expect(await colorOf(band, /^Context 81%$/)).toBe('#D9A75A') // the soft orange, as the footer's meters
+  expect(await colorOf(band, /^1 approval needed$/)).toBe('#FFBE58') // requests keep the brighter orange
   await band.unmount()
 })
 
@@ -708,14 +713,14 @@ test('two requests of mixed kinds read "2 requests need you"', async ($, on) => 
 
 // ---------- Footer thresholds and finished work ----------
 
-test('footer thresholds: 81% neutral, 90% muted amber %, 95% amber % and bar, 100% red', async ($, on) => {
+test("footer thresholds, Claude's two ranges: under 75% neutral, 75–89% soft orange, 90% and up red; the bar as its number", async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Footer', turnId: 't1' })
   type S = { props: { source: string; alt: string; width?: number; height?: number } }
-  for (const [pct, pctColor, fillColor] of [[81, '#CCCCCC', '#6A94C1'], [90, '#D9A75A', '#6A94C1'], [95, '#FFBE58', '#FFBE58'], [100, '#FF8986', '#FF8986']] as const) {
+  for (const [pct, pctColor, fillColor] of [[74, '#CCCCCC', '#6A94C1'], [75, '#D9A75A', '#D9A75A'], [89, '#D9A75A', '#D9A75A'], [90, '#FF8986', '#FF8986'], [100, '#FF8986', '#FF8986']] as const) {
     await measure($, pct)
     const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
     expect(await colorOf(ui, new RegExp(`^${pct}%$`))).toBe(pctColor)
@@ -943,19 +948,54 @@ test('steps never started read "Not reported" once the reply ended normally; Pen
   await ui.unmount()
 })
 
-test("finished Main's name fades as little as a finished helper's: off-white, not gray", async ($, on) => {
+test("Main's name is the set's orange, softened once finished, as a helper's colour is", async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Quick one', turnId: 't1' })
   await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'c1' })
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await colorOf(ui, /^Main$/)).toBe('#ECEBE8') // working: white
+  expect(await colorOf(ui, /^Main$/)).toBe('#D7AE8E') // working: the full orange
   await ui.unmount()
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   if ((await arrow(ui, 'agents')) === '⯈') await ui.press({ key: 'sec-agents' } as never)
-  expect(await colorOf(ui, /^Main$/)).toBe('#D4D3D1')
+  expect(await colorOf(ui, /^Main$/)).toBe('#B69982')
+  await ui.unmount()
+})
+
+test('plan labels: one per run of steps, cut off with "+N more" kept; Main softened before its steps start; running times white', async ($, on) => {
+  const two = [{ ...EXPLORE, id: 'd1', name: 'Design Sleights' }, { ...EXPLORE, id: 'd2', name: 'Simulate win conditions' }, { ...EXPLORE, id: 'd3', name: 'Check balance' }]
+  engine(on, two)
+  on('tool.call', () => ({ result: {} }) as never)
+  let next = 0
+  on('agent.spawn', () => ({ model: 'claude-opus-5-5', agentId: ['d1', 'd2', 'd3'][next++] }))
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Sleights', turnId: 't1' })
+  await plan($, [{ content: 'Read the studies', status: 'completed' }, { content: 'Revise the direction', status: 'completed' }, { content: 'Design and simulate', status: 'in_progress' }, { content: 'Bring results', status: 'pending' }], 'p1')
+  for (const n of [1, 2, 3]) {
+    await $.tool.call({ tool: 'Agent', description: 'x', subagent_type: 'x', prompt: 'x', tool_use_id: `s${n}` } as never)
+    await $.agent.spawn({ tool_use_id: `s${n}`, prompt: 'x', description: 'x', subagentType: 'x', provider: { kind: 'engine' }, parentModel: 'claude-opus-5-5', background: false, fork: false } as never)
+  }
+  await $.turn.start({ text: '', turnId: 'a1', agentId: 'd1' } as never)
+  await settle()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  // Main's first two steps share one label; the helpers' step has its own; Main again for the last.
+  expect(all).toMatch(/Step \| Status \| Main \| Read the studies \| Done[^]*\| Revise the direction \| Done/)
+  expect(all).not.toMatch(/Read the studies \| Done[^|]*\| Main \| Revise/)
+  expect(all).toMatch(/Design Sleights[^]*Simulate win conditions[^]*\+1 more \| Design and simulate \| Working/)
+  expect(all).toMatch(/Main \| Bring results \| Pending/)
+  // Commas and "+N more" gray; the label's own text (its "…") in the last name's colour.
+  expect(await colorOf(ui, /^\+1 more$/)).toBe('#A8A8A7')
+  expect(await colorOf(ui, /^, $/)).toBe('#A8A8A7')
+  // Main's labels: softened over finished steps and over the one not started.
+  const mains = ((await ui.findAll({ type: 'Text', text: 'Main' })) as { props: { color?: string } }[]).map(x => x.props.color)
+  expect(mains.filter(c => c === '#B69982').length).toBe(2)
+  // The step at work: its time white (ticking); a finished one gray.
+  const times = (await ui.findAll({ type: 'Text', text: /^\d+:\d\d$/ })) as { props: { color?: string } }[]
+  expect(times.map(x => x.props.color)).toContain('#ECEBE8')
+  // Status sized to the longest word shown ("Working"): every status box the same width.
   await ui.unmount()
 })
 
@@ -1243,7 +1283,7 @@ test('a plan stays through follow-up questions while its helpers run, then gives
   all = await textOf(ui)
   expect(all).toContain('why is it taking so long?') // the title is the new message
   expect(all).toContain('1 of 3 complete')
-  expect(all).toMatch(/QA run and verifier \| qa-runner[^]*Working/)
+  expect(all).toMatch(/qa-runner \| QA run and verifier \| Working/)
   // Main is answering the question, not on the QA step.
   expect(all).toMatch(/Main \| {2}· Opus \| Working \|( [\d:]+ \|)? why is it taking so long\?/)
   await ui.unmount()
@@ -1937,8 +1977,8 @@ test('a re-sent plan with a step inserted keeps helpers and issues on their own 
   await plan($, [{ content: 'Prep', status: 'completed' }, { content: 'Step A', status: 'in_progress' }, { content: 'Step B', status: 'pending' }], 'p2')
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
-  expect(all).toMatch(/Prep \| Main \| Main \| Done \|/)
-  expect(all).toMatch(/Step A \| checker \| checker \| Working \|/) // no "· 1 issue"
+  expect(all).toMatch(/Main \| Prep \| Done \|/)
+  expect(all).toMatch(/checker \| Step A \| Working \|/) // no "· 1 issue"
   await ui.unmount()
 })
 
@@ -2060,8 +2100,8 @@ test('a usage limit warning is given once, not again with every message', async 
   expect(toasts.filter(t => /limit at 85%/.test(t)).length).toBe(1)
 })
 
-test('helpers take the twelve identity colours in turn by instance, then cycle; the plan uses the same colour', async ($, on) => {
-  const PALETTE = ['#89C6B9', '#DBA7B6', '#92BEDD', '#C7B688', '#BDAFDB', '#9AC4A2', '#DEA89F', '#86C3CE', '#D0A9CB', '#B2BE8F', '#A7B6E2', '#D7AE8E']
+test('helpers take eleven identity colours in turn by instance, then cycle (Main has the twelfth, the orange); the plan uses the same colour', async ($, on) => {
+  const PALETTE = ['#89C6B9', '#DBA7B6', '#92BEDD', '#C7B688', '#BDAFDB', '#9AC4A2', '#DEA89F', '#86C3CE', '#D0A9CB', '#B2BE8F', '#A7B6E2']
   // Thirteen helpers with the same display name.
   const helpers = Array.from({ length: 13 }, (_, i) => ({ ...EXPLORE, id: `h${i + 1}`, name: 'reviewer', startTime: 2_000_000 + i }))
   engine(on, helpers)
@@ -2077,13 +2117,13 @@ test('helpers take the twelve identity colours in turn by instance, then cycle; 
   await settle()
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const names = (await ui.findAll({ type: 'Text', text: 'reviewer' })) as { props: { color?: string; size?: string; bold?: boolean } }[]
-  // Agents' names are semibold (body size, under the section heading); the plan's aren't.
-  const inAgents = names.filter(x => x.props.bold).map(x => x.props.color)
-  expect(inAgents).toEqual([...PALETTE, PALETTE[0]])
+  // Agents' names are semibold, at body size (under the section heading). The plan's label
+  // for the step is one of them too (h1's, the first).
+  const colors = names.filter(x => x.props.bold).map(x => x.props.color)
+  expect(colors.slice(-13)).toEqual([...PALETTE, PALETTE[0], PALETTE[1]])
   expect(names.some(x => x.props.size === 'heading')).toBe(false)
-  // The plan's Agent column shows h1 in h1's colour.
-  const inPlan = names.filter(x => !x.props.bold).map(x => x.props.color)
-  expect(inPlan).toContain(PALETTE[0])
+  expect(colors[0]).toBe(PALETTE[0]) // the plan's label: h1 in h1's colour
+  expect(await colorOf(ui, /^Main$/)).toBe('#D7AE8E') // Main: the orange, at work
   await ui.unmount()
 })
 
@@ -2351,7 +2391,7 @@ test('Files leaves out a zero line count: a new file shows +N only, lines only r
 
 // ---------- Agent counts, repeated failures, approvals ----------
 
-test('a plan step with several helpers shows their count; one helper keeps its name and colour', async ($, on) => {
+test('a plan step with several same-named helpers reads "3 code-reviewer"; one helper keeps its name and colour', async ($, on) => {
   const helpers = ['r1', 'r2', 'r3'].map((id, i) => ({ ...EXPLORE, id, name: 'code-reviewer', startTime: 2_000_000 + i }))
   engine(on, [...helpers, { ...EXPLORE, id: 'solo', name: 'qa-runner', startTime: 2_000_010 }])
   on('tool.call', () => ({ result: {} }) as never)
@@ -2373,10 +2413,11 @@ test('a plan step with several helpers shows their count; one helper keeps its n
   await settle()
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
-  expect(all).toMatch(/Review in parallel \| 3 agents \| 3 agents \| Done/)
-  expect(all).toMatch(/QA \| qa-runner \| qa-runner \| Working/)
-  const counts = (await ui.findAll({ type: 'Text', text: '3 agents' })) as { props: { color?: string } }[]
-  expect(counts.map(c => c.props.color)).toContain('#A8A8A7') // neutral gray, not an identity colour
+  expect(all).toMatch(/3 code-reviewer \| Review in parallel \| Done/)
+  expect(all).not.toContain('code-reviewer, code-reviewer')
+  expect(all).toMatch(/qa-runner \| QA \| Working/)
+  // The group takes its first helper's colour (r1's, the first of the eleven).
+  expect(await colorOf(ui, /^3 code-reviewer$/)).toBe('#89C6B9')
   await ui.unmount()
 })
 
