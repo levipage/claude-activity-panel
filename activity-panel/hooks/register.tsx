@@ -80,11 +80,6 @@ import type { Briefs, Scan, States } from './subchats'
 // beside it. Nothing here denies, rewrites or delays what Claude does.
 
 const PANE = 'activity'
-// A blank that is never dropped (a non-breaking space). Drawn as its own Text at a
-// larger size, it may make its row taller: a "strut" for extra vertical room on the
-// desktop, which only allows whole blank rows otherwise. (The terminal ignores sizes.)
-// Inside a line it does nothing: the desktop fixes each line's height.
-const STRUT = ' '
 const TITLE = 'Activity'
 
 const EMPTY: Snap = {
@@ -3411,13 +3406,8 @@ export const register: Register = on => {
           ) : (
             ''
           )}
-          {/* The strut: a title-size blank that makes the bar taller, the content
-              centred in it. It sits at the end of this stretching group, where its
-              width comes out of spare room (at the far right it widened the right-hand
-              gap); its own gap is cancelled, so nothing visible moves. */}
-          <Box key="band-strut" flexShrink={0} marginLeft={-inGroup}>
-            <Text size="title">{STRUT}</Text>
-          </Box>
+          {/* No strut: the app's own bar became tall enough (Claude Code 2.1.345); a
+              title-size blank here made it taller still. */}
         </Box>
         <Box gap={inGroup} flexShrink={0}>
           {ctx !== undefined && <Text color={ctxColor}>Context {Math.round(ctx)}%</Text>}

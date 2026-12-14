@@ -912,7 +912,7 @@ test('the status bar panel icon opens the panel, never closes it; dim while it i
   await ui.unmount()
 })
 
-test('a title-size blank in the status bar makes the bar taller, without widening either end; plan rows carry none', async ($, on) => {
+test('no height strut: neither the status bar nor plan rows carry a blank, and nothing pads the right end', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
 
@@ -924,12 +924,9 @@ test('a title-size blank in the status bar makes the bar taller, without widenin
   const struts = async (ui: any) => ((await ui.findAll({ type: 'Text' })) as T[]).filter(x => x.text === ' ' || x.text === '​')
 
   const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
-  const b = await struts(band)
-  expect(b.length).toBe(1)
-  expect(b[0]?.props.size).toBe('title')
-  // In the stretching middle group, its gap cancelled; nothing pads the right end.
+  // The app's own bar is tall enough since Claude Code 2.1.345; a title-size blank made it taller still.
+  expect((await struts(band)).length).toBe(0)
   type Bx = { key?: string; props: { marginLeft?: number; paddingRight?: number } }
-  expect(((await band.find({ type: 'Box', key: 'band-strut' } as never)) as Bx | undefined)?.props.marginLeft).toBe(-2)
   expect(((await band.findAll({ type: 'Box' })) as unknown as Bx[]).some(x => (x.props.paddingRight ?? 0) > 0)).toBe(false)
   await band.unmount()
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
