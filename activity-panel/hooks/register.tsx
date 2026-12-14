@@ -2306,7 +2306,7 @@ export const register: Register = on => {
       </Box>
     )
 
-    // ---- 6. Files, Skills & connectors, All actions, Recent tasks ----
+    // ---- 6. Files, Skills & connectors, All actions, Recent tasks (bodies; the order is set where the sections are listed) ----
     // Each agent (by instance) whose edit of this file succeeded, in the order they first
     // edited it. Only from recorded edits; a file found changed by Git alone has none.
     const editorsOf = (path: string): AgentRow[] => {
@@ -2824,7 +2824,9 @@ export const register: Register = on => {
             all.length
               ? fold('agents', 'Agents', agentsSummary, !agentsRepeatPlan, agentsBody, undefined, false, agentsRepeatPlan ? 'agents-solo' : 'agents-shown')
               : '',
-            // Under Agents: what the agents used.
+            // Under Agents: background commands, monitors and workflows still running
+            // (open while any), then what the agents used.
+            bg.length ? fold('background', 'Background', String(bg.length), true, bgBody) : '',
             used.length ? fold('skills', 'Skills & connectors', String(used.length), false, usedBody) : '',
             // Verification: folded unless it needs a look (a failure, or code changed after
             // the last passing run once the task is done). The person's fold is kept per
@@ -2832,8 +2834,6 @@ export const register: Register = on => {
             verification
               ? fold('verification', 'Verification', verification.text, verification.isAlert, verifyBody, undefined, false, verification.isAlert ? 'verification-alert' : 'verification', verification.color)
               : '',
-            // Background commands, monitors and workflows still running: open while any.
-            bg.length ? fold('background', 'Background', String(bg.length), true, bgBody) : '',
             // Unresolved opens by default: it shows only when something failed, and
             // folded it would hide what failed. Files opens once the task is done:
             // what changed is then the thing to check.
