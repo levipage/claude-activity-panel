@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { bgEnded, bgStartedId } from '../hooks/core'
+import { bgEnded, bgStartedId, workEndedAt } from '../hooks/core'
 
 const PANE = {
   plugin: 'activity-panel',
@@ -1451,8 +1451,9 @@ test('work still in flight after a reply shows in a Background section and the s
   const bar = await textOf(band)
   expect(bar.startsWith('Running in background')).toBe(true) // not "✓ Done" while work remains
   expect(bar).toContain('1 agent · 1 command')
-  expect(bar.startsWith('Running in background | 1 agent · 1 command')).toBe(true) // no time: it would be Main's finished reply
-  expect(await band.find({ type: 'Client', key: 'clk-band' } as never)).toBeFalsy()
+  // The task's time keeps ticking while its work runs in the background.
+  // (The ticking clock is a Client, which the text here leaves out.)
+  expect(await band.find({ type: 'Client', key: 'clk-band' } as never)).toBeTruthy()
   await band.unmount()
 
   // The panel's header says the same, with what is still going on its right.
@@ -2100,8 +2101,8 @@ test('a usage limit warning is given once, not again with every message', async 
   expect(toasts.filter(t => /limit at 85%/.test(t)).length).toBe(1)
 })
 
-test('helpers take eleven identity colours in turn by instance, then cycle (Main has the twelfth, the orange); the plan uses the same colour', async ($, on) => {
-  const PALETTE = ['#89C6B9', '#DBA7B6', '#92BEDD', '#C7B688', '#BDAFDB', '#9AC4A2', '#DEA89F', '#86C3CE', '#D0A9CB', '#B2BE8F', '#A7B6E2']
+test('names are coloured by kind: every agent, Main and helpers, in the one orange; the plan uses it too', async ($, on) => {
+  const ORANGE = '#D7AE8E'
   // Thirteen helpers with the same display name.
   const helpers = Array.from({ length: 13 }, (_, i) => ({ ...EXPLORE, id: `h${i + 1}`, name: 'reviewer', startTime: 2_000_000 + i }))
   engine(on, helpers)
@@ -2120,10 +2121,10 @@ test('helpers take eleven identity colours in turn by instance, then cycle (Main
   // Agents' names are semibold, at body size (under the section heading). The plan's label
   // for the step is one of them too (h1's, the first).
   const colors = names.filter(x => x.props.bold).map(x => x.props.color)
-  expect(colors.slice(-13)).toEqual([...PALETTE, PALETTE[0], PALETTE[1]])
+  expect(colors.slice(-13)).toEqual(Array(13).fill(ORANGE))
   expect(names.some(x => x.props.size === 'heading')).toBe(false)
-  expect(colors[0]).toBe(PALETTE[0]) // the plan's label: h1 in h1's colour
-  expect(await colorOf(ui, /^Main$/)).toBe('#D7AE8E') // Main: the orange, at work
+  expect(colors[0]).toBe(ORANGE) // the plan's label
+  expect(await colorOf(ui, /^Main$/)).toBe(ORANGE) // Main: the same orange, at work
   await ui.unmount()
 })
 
@@ -2391,7 +2392,7 @@ test('Files leaves out a zero line count: a new file shows +N only, lines only r
 
 // ---------- Agent counts, repeated failures, approvals ----------
 
-test('a plan step with several same-named helpers reads "3 code-reviewer"; one helper keeps its name and colour', async ($, on) => {
+test('a plan step with several same-named helpers reads "3 code-reviewer"; one helper keeps its name', async ($, on) => {
   const helpers = ['r1', 'r2', 'r3'].map((id, i) => ({ ...EXPLORE, id, name: 'code-reviewer', startTime: 2_000_000 + i }))
   engine(on, [...helpers, { ...EXPLORE, id: 'solo', name: 'qa-runner', startTime: 2_000_010 }])
   on('tool.call', () => ({ result: {} }) as never)
@@ -2416,8 +2417,8 @@ test('a plan step with several same-named helpers reads "3 code-reviewer"; one h
   expect(all).toMatch(/3 code-reviewer \| Review in parallel \| Done/)
   expect(all).not.toContain('code-reviewer, code-reviewer')
   expect(all).toMatch(/qa-runner \| QA \| Working/)
-  // The group takes its first helper's colour (r1's, the first of the eleven).
-  expect(await colorOf(ui, /^3 code-reviewer$/)).toBe('#89C6B9')
+  // The group in the agents' orange.
+  expect(await colorOf(ui, /^3 code-reviewer$/)).toBe('#D7AE8E')
   await ui.unmount()
 })
 
@@ -2591,6 +2592,8 @@ test('background jobs: a clock from the command that started them, stopped by th
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   // A running clock for the job the panel saw start; none for the one it didn't.
   expect((await ui.find({ type: 'Text', in: 'clk-bg-bqj74pz4c' }))?.text).toMatch(/^\d+:\d\d$/)
+  // The header's task clock keeps ticking while work runs in the background.
+  expect((await ui.find({ type: 'Text', in: 'clk-task-bg' }))?.text).toMatch(/^\d+:\d\d$/)
   expect(await ui.find({ type: 'Client', key: 'clk-bg-zzz' } as never)).toBeFalsy()
   let all = await textOf(ui)
   expect(all).toMatch(/Dev server \| Running/)
@@ -2618,6 +2621,35 @@ test('background jobs: a clock from the command that started them, stopped by th
   all = await textOf(ui)
   expect(all).not.toContain('Dev server')
   await ui.unmount()
+})
+
+test('actions outside the plan: an italic note under the steps', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Tidy up', turnId: 't1' })
+  await plan($, [{ content: 'Tidy', status: 'pending' }], 'p1')
+  await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts', tool_use_id: 'r1' } as never)
+  await $.tool.call({ tool: 'Read', file_path: '/repo/b.ts', tool_use_id: 'r2' } as never)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const note = ((await ui.findAll({ type: 'Text' })) as { text: string; props: { italic?: boolean; color?: string } }[]).find(x => /2 actions outside the plan/.test(x.text))
+  expect(note?.props.italic).toBe(true)
+  expect(note?.props.color).toBe('#A8A8A7')
+  await ui.unmount()
+})
+
+test("the task's time runs until its last background job ends, in the header and the status bar", () => {
+  const base = { startedAt: 1_000, endedAt: 5_000, agents: [], background: [{ id: 'b1', type: 'shell', status: 'running', label: 'sim' }] }
+  // Still running: no end yet.
+  expect(workEndedAt({ ...base, bgTimes: { b1: { startedAt: 2_000 } } } as never)).toBeUndefined()
+  // Ended after Main's reply: the task ends with it.
+  expect(workEndedAt({ ...base, bgTimes: { b1: { startedAt: 2_000, endedAt: 9_000, ended: 'completed' } } } as never)).toBe(9_000)
+  // A helper that finished later counts too; a job from an earlier task doesn't.
+  expect(
+    workEndedAt({ ...base, background: [], agents: [{ id: 'h', status: 'done', startedAt: 1_500, endedAt: 7_000 }], bgTimes: { old: { startedAt: 500, endedAt: 8_000, ended: 'completed' } } } as never),
+  ).toBe(7_000)
+  // Nothing after the reply: Main's own end.
+  expect(workEndedAt({ ...base, background: [] } as never)).toBe(5_000)
 })
 
 // ---------- Finished helpers' reports ----------
@@ -3116,6 +3148,8 @@ test('Subchats: a chat this one started shows under Agents, then its own publish
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
   expect(all).toMatch(/Write API docs[^]*Step 2 of 4[^]*Sonnet[^]*Working[^]*Editing docs\/api\/orders\.md[^]*21k/)
+  // Every subchat's name in lavender (the softened lavender once it ends).
+  expect(await colorOf(ui, /^Write API docs$/)).toBe('#BDAFDB')
   expect(all.indexOf('Subchats')).toBeGreaterThan(all.indexOf('Agents') === -1 ? -1 : all.indexOf('Agents'))
   await ui.unmount()
 })

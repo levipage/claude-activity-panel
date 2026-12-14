@@ -193,6 +193,19 @@ export const inFlightText = (s: Snap): string => {
   return [agents ? plural(agents, 'agent') : '', commands ? plural(commands, 'command') : '', rest ? plural(rest, 'task') : ''].filter(Boolean).join(' · ')
 }
 
+// When the task's work ended: Main's reply, or later the last helper or background job
+// it started. Undefined while any of it is still going.
+export const workEndedAt = (s: Snap): number | undefined => {
+  if (s.startedAt === undefined || s.endedAt === undefined || inFlightText(s)) return undefined
+  const from = s.startedAt
+  const listed = new Set((s.background ?? []).map(b => b.id))
+  const helperEnds = s.agents.map(a => a.endedAt ?? 0)
+  // Only this task's jobs: times carried over from an earlier task don't count.
+  const jobEnds = Object.entries(s.bgTimes ?? {}).filter(([id, x]) => listed.has(id) || x.startedAt >= from).map(([, x]) => x.endedAt ?? 0)
+
+  return Math.max(s.endedAt, ...helperEnds, ...jobEnds)
+}
+
 // Paths keep their file name: home becomes ~, and long ones keep their last two parts.
 export const shortPath = (path: string): string => {
   const p = path

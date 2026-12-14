@@ -30,7 +30,7 @@ The plan with a progress bar and time left, what Claude is doing right now, and 
 
 ### Several agents at once
 
-Every helper in its own colour, with its model, time, tokens and the first line of its report, and which plan step it's working on.
+Every helper with its job, model, time, tokens and the first line of its report, and which plan step it's working on. Agents' names are orange and subchats' lavender, so you can tell the two apart at a glance.
 
 <img src="docs/screenshots/several-agents.png" width="590" alt="A task with five agents, three subchats, a task plan, and verification with lint failed">
 

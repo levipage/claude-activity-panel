@@ -39,6 +39,7 @@ import {
   hasFiveHour,
   iconFor,
   inFlightText,
+  workEndedAt,
   isCodePath,
   isHelperActive,
   isMachine,
@@ -1939,20 +1940,19 @@ export const register: Register = on => {
       track: '#3B3B3B',
       divider: '#404040',
     }
-    // Muted identity colours for helpers; none reads as a status colour.
-    // Twelve colours of equal lightness and chroma (OKLCH L 78%, C 0.065, about 30° of hue
-    // apart; 8.5–9.1:1 on the panel), in an order that puts contrasting hues next to each
-    // other. Main takes the last, the orange; helpers take the other eleven in turn and
-    // repeat only after eleven. (Main was white, gray once finished: no hue to set it
-    // apart, so finished it read like the gray step text, and no gray balanced with the
-    // helpers' colours.)
-    const HELPER = ['#89C6B9', '#DBA7B6', '#92BEDD', '#C7B688', '#BDAFDB', '#9AC4A2', '#DEA89F', '#86C3CE', '#D0A9CB', '#B2BE8F', '#A7B6E2']
-    const MAIN_COLOR = '#D7AE8E'
-    // The same order, softened for finished work as finished work was before (lightness ×0.90, chroma ×0.72).
-    const HELPER_DONE = ['#80AAA0', '#B9949E', '#85A4BA', '#AA9E7E', '#A399B8', '#8BA890', '#BB948E', '#7DA7AF', '#B195AD', '#9BA483', '#949EBD']
-    const MAIN_DONE = '#B69982'
-    const identity = (a: AgentRow | undefined) => (!a || a.id === 'main' ? MAIN_COLOR : HELPER[(Math.max(1, a.color) - 1) % HELPER.length] ?? C.text)
-    const identityDone = (a: AgentRow | undefined) => (!a || a.id === 'main' ? MAIN_DONE : HELPER_DONE[(Math.max(1, a.color) - 1) % HELPER_DONE.length] ?? DONE.text)
+    // Names are coloured by what they are, not one colour per agent: every agent (Main and
+    // helpers) orange, every subchat lavender. The name and the job beside it tell agents
+    // apart; a colour per helper ran out of hues far enough from Main's orange (a coral
+    // helper read as Main). Both from one set of equal lightness and chroma (OKLCH L 78%,
+    // C 0.065; 8.5–9.1:1 on the panel), far from the green of Done and the blue of
+    // Working. Finished work in the softened shade (lightness ×0.90, chroma ×0.72).
+    const AGENT_COLOR = '#D7AE8E'
+    const AGENT_DONE = '#B69982'
+    const CHAT_COLOR = '#BDAFDB'
+    const CHAT_DONE = '#A399B8'
+    // The agent is kept in the signature: callers pass the agent the name belongs to.
+    const identity = (_a?: AgentRow) => AGENT_COLOR
+    const identityDone = (_a?: AgentRow) => AGENT_DONE
     // Finished work recedes: dimmer text and a softer sage.
     const DONE = { text: '#969696', status: '#95AA98', result: '#B4B4B4' }
 
@@ -2143,15 +2143,19 @@ export const register: Register = on => {
             </Text>
           </Box>
           <Box gap={2} flexShrink={1} minWidth={0} alignItems="center">
-            {/* In the background, what is still going matters more than Main's time. */}
+            {/* In the background, what is still going, then the task's clock, still
+                ticking: the task runs until its last helper or background job ends. */}
             {isBackground ? (
-              <Box flexShrink={1} minWidth={0}>
-                <Text color={C.sub} wrap="truncate-end">
-                  {inFlight}
-                </Text>
+              <Box flexShrink={1} minWidth={0} gap={2}>
+                <Box flexShrink={1} minWidth={0}>
+                  <Text color={C.sub} wrap="truncate-end">
+                    {inFlight}
+                  </Text>
+                </Box>
+                <Box flexShrink={0}>{clock('task-bg', s.startedAt ?? t, undefined, { color: C.sub })}</Box>
               </Box>
             ) : s.startedAt !== undefined ? (
-              clock(isDone ? 'task-done' : 'task', s.startedAt, s.endedAt, { color: C.sub, suffix: ' elapsed' })
+              clock(isDone ? 'task-done' : 'task', s.startedAt, isDone ? workEndedAt(s) ?? s.endedAt : undefined, { color: C.sub, suffix: ' elapsed' })
             ) : (
               ''
             )}
@@ -2346,7 +2350,9 @@ export const register: Register = on => {
     // statuses are known (below); the bodies that use it run after.
     // (No "Done · N issue": a failed command isn't a step's problem unless Claude says so.)
     let statusW = 10
-    const timeW = Math.max(5, longest(s.steps.map(x => (x.startedAt !== undefined ? fmt((x.endedAt ?? t) - x.startedAt) : '')))) + 1
+    // The time area: first the plan's own; once Agents, Subchats and Background are known
+    // (below), the longest time in any of them, so every section's times share one column.
+    let timeW =Math.max(5, longest(s.steps.map(x => (x.startedAt !== undefined ? fmt((x.endedAt ?? t) - x.startedAt) : '')))) + 1
     let descW = Math.max(10, inner - statusW - timeW - 3)
 
     const statusGroup = (i: number) => {
@@ -2434,7 +2440,14 @@ export const register: Register = on => {
           )
         })}
         </Box>
-        {s.actions.some(a => a.step === -1) && <Text color={C.sub}>{plural(s.actions.filter(a => a.step === -1).length, 'action')} outside the plan</Text>}
+        {/* Italic, a little apart: a note on the plan, not one more step. */}
+        {s.actions.some(a => a.step === -1) && (
+          <Box marginTop={0.3}>
+            <Text italic color={C.sub}>
+              {plural(s.actions.filter(a => a.step === -1).length, 'action')} outside the plan
+            </Text>
+          </Box>
+        )}
       </Box>
     )
 
@@ -2525,7 +2538,7 @@ export const register: Register = on => {
               <Box width={statusW} flexShrink={0}>
                 <Text color={st.color}>{st.text}</Text>
               </Box>
-              <Box width={agentTimeW} flexShrink={0} justifyContent="flex-end">
+              <Box width={timeW} flexShrink={0} justifyContent="flex-end">
                 {ended ? (
                   <Text mono color={C.sub}>
                     {fmt((a.endedAt ?? t) - a.startedAt)}
@@ -2637,8 +2650,8 @@ export const register: Register = on => {
           <Box justifyContent="space-between" gap={2} alignItems="center">
             <Box flexShrink={1} minWidth={0}>
               <Text wrap="truncate-end">
-                {/* White like Main (each is the main agent of its own chat); gray once ended. */}
-                <Text weight="semibold" bold color={ended ? DONE.text : C.text}>
+                {/* Lavender, every subchat; the softened lavender once ended. */}
+                <Text weight="semibold" bold color={ended ? CHAT_DONE : CHAT_COLOR}>
                   {c.title}
                 </Text>
                 {c.state?.step && !ended ? <Text color={C.sub}> · Step {c.state.step.n} of {c.state.step.of}</Text> : ''}
@@ -2649,7 +2662,7 @@ export const register: Register = on => {
               <Box width={statusW} flexShrink={0}>
                 <Text color={st.color}>{st.text}</Text>
               </Box>
-              <Box width={chatTimeW} flexShrink={0} justifyContent="flex-end">
+              <Box width={timeW} flexShrink={0} justifyContent="flex-end">
                 {!chatTimed(c) ? (
                   ''
                 ) : ended ? (
@@ -2747,7 +2760,7 @@ export const register: Register = on => {
                 <Box width={statusW} flexShrink={0}>
                   <Text color={st.color}>{st.text}</Text>
                 </Box>
-                <Box width={bgTimeW} flexShrink={0} justifyContent="flex-end">
+                <Box width={timeW} flexShrink={0} justifyContent="flex-end">
                   {!x ? (
                     ''
                   ) : x.endedAt !== undefined ? (
@@ -3284,7 +3297,9 @@ export const register: Register = on => {
       ...bg.map(b => bgStatus(bgTimeOf(b)?.ended).text),
     ]
     statusW = Math.max(7, longest(statusWords) + 3)
-    descW = Math.max(10, inner - statusW - timeW - 3)
+    // One time width for all four (each already counts the plan's and Agents').
+    timeW = Math.max(agentTimeW, chatTimeW, bgTimeW)
+    descW =Math.max(10, inner - statusW - timeW - 3)
 
     // Recent tasks shows in every state (working, done, idle), last; folded until the
     // person opens it, and one choice for all three.
@@ -3430,12 +3445,14 @@ export const register: Register = on => {
           : isRunning
             ? stepTitle ?? s.title ?? ''
             : bandInFlight || `${plural(changed, 'file')} changed`
+    // The task's time ticks while Main works and while its helpers or background jobs
+    // still run; once all have ended, it stops at the last one's end.
     const elapsed =
-      isRunning && Client ? (
+      (isRunning || bandInFlight) && Client ? (
         <Client key="clk-band" module="./clock.tsx" props={{ from: s.startedAt, now: t, color: B.elapsed, bold: false, dim: false, suffix: null }} />
       ) : (
         <Text mono color={B.elapsed}>
-          {fmt((s.endedAt ?? t) - s.startedAt)}
+          {fmt((isRunning || bandInFlight ? t : workEndedAt(s) ?? s.endedAt ?? t) - s.startedAt)}
         </Text>
       )
 
@@ -3459,9 +3476,9 @@ export const register: Register = on => {
               {status.text}
             </Text>
           </Button>
-          {/* No time while running in background: it would be Main's finished reply,
-              not the work still going (whose agents have their own times in the panel). */}
-          {bandInFlight ? '' : <Box flexShrink={0}>{elapsed}</Box>}
+          {/* While running in background the task's time keeps ticking: the task runs
+              until the last helper or background job it started ends. */}
+          <Box flexShrink={0}>{elapsed}</Box>
         </Box>
         <Box gap={inGroup} flexShrink={1} flexGrow={1} minWidth={0} overflow="hidden">
           {isRunning && showStep && s.steps.length > 0 && (
