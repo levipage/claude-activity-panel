@@ -943,6 +943,22 @@ test('steps never started read "Not reported" once the reply ended normally; Pen
   await ui.unmount()
 })
 
+test("finished Main's name fades as little as a finished helper's: off-white, not gray", async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Quick one', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'c1' })
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await colorOf(ui, /^Main$/)).toBe('#ECEBE8') // working: white
+  await ui.unmount()
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'agents')) === '⯈') await ui.press({ key: 'sec-agents' } as never)
+  expect(await colorOf(ui, /^Main$/)).toBe('#D4D3D1')
+  await ui.unmount()
+})
+
 test('no height strut: neither the status bar nor plan rows carry a blank, and nothing pads the right end', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)

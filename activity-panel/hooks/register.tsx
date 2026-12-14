@@ -1947,7 +1947,10 @@ export const register: Register = on => {
     // The same order, softened for finished work as finished work was before (lightness ×0.90, chroma ×0.72).
     const HELPER_DONE = ['#80AAA0', '#B9949E', '#85A4BA', '#AA9E7E', '#A399B8', '#8BA890', '#BB948E', '#7DA7AF', '#B195AD', '#9BA483', '#949EBD', '#B69982']
     const identity = (a: AgentRow | undefined) => (!a || a.id === 'main' ? C.text : HELPER[(Math.max(1, a.color) - 1) % HELPER.length] ?? C.text)
-    const identityDone = (a: AgentRow | undefined) => (!a || a.id === 'main' ? DONE.text : HELPER_DONE[(Math.max(1, a.color) - 1) % HELPER_DONE.length] ?? DONE.text)
+    // Finished Main fades as little as a finished helper (lightness ×0.90): it went to
+    // DONE.text gray, about a third darker, so it receded far more than the helpers did.
+    const MAIN_DONE = '#D4D3D1'
+    const identityDone = (a: AgentRow | undefined) => (!a || a.id === 'main' ? MAIN_DONE : HELPER_DONE[(Math.max(1, a.color) - 1) % HELPER_DONE.length] ?? DONE.text)
     // Finished work recedes: dimmer text and a softer sage.
     const DONE = { text: '#969696', status: '#95AA98', result: '#B4B4B4' }
 

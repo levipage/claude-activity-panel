@@ -39,7 +39,7 @@ Three groups, about 2 cells apart inside and 4 between (2 when narrow):
 
 ## Finished work
 
-Done steps and agents recede: text #969696, Done #95AA98, identity colours softened (lightness ×0.90, chroma ×0.72 in OKLCH; e.g. lavender #A399B8). Active, waiting and failed items keep full strength.
+Done steps and agents recede: text #969696, Done #95AA98, identity colours softened (lightness ×0.90, chroma ×0.72 in OKLCH; e.g. lavender #A399B8). Main's name, which has no colour, fades by the same lightness to #D4D3D1 (it used the #969696 gray, about a third darker, so finished Main receded far more than finished helpers). Active, waiting and failed items keep full strength.
 
 ## Defaults by state
 
