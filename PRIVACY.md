@@ -10,7 +10,7 @@ Nothing. The panel makes no network requests, calls no outside service, and has 
 
 What Claude Code reports about the chat the panel is open in: the task you gave, Claude's plan, the tools it calls (commands and file paths), helpers it starts, token use and your usage limits. It uses these only to draw the panel. Passwords, tokens and keys that appear in commands are masked before they're shown or kept.
 
-It also runs read-only `git` commands in the chat's folder to see which files changed.
+It also runs read-only `git` commands in the chat's folder to see which files changed, and when a chat starts it reads that chat's own transcript file (the last 64 MB at most, then only what's new) to find the subchats it started earlier. Only those subchats' names, start times and the app's short notes about them are taken from it.
 
 ## What it keeps
 
@@ -20,7 +20,7 @@ In Claude Code's own plugin storage on your computer:
 - which panel sections you opened or folded;
 - how long commands usually take, to show progress;
 - your last usage limits, so a new chat shows them right away;
-- for chats that one chat starts (subchats): the opening of the instructions it gave each one, and each subchat's current state (its status, plan step, model, what it's doing or its last report line, token use), so the starting chat can show them. These are dropped after two days.
+- for chats that one chat starts (subchats): the opening of the instructions it gave each one, and each subchat's current state (its status, plan step, model, what it's doing or its last report line, token use), so the starting chat can show them; and, per chat, the subchats found in its transcript and how far it was read. These are dropped after two days.
 
 None of this is used to build a profile of you or to change how Claude behaves.
 

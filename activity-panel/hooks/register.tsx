@@ -70,8 +70,8 @@ import {
   withContext,
 } from './core'
 import type { VerifyKind } from './core'
-import { briefKey, fromHistory, parseNotes, parseStarted, prune, findSelf, START_TOOL, stateOf } from './subchats'
-import type { Briefs, States } from './subchats'
+import { briefKey, fromHistory, fromTranscript, mergeFound, parseNotes, parseStarted, prune, findSelf, START_TOOL, stateOf, utf8Length } from './subchats'
+import type { Briefs, Scan, States } from './subchats'
 
 // Observe-only by design: every tool call goes ahead first and is recorded
 // beside it. Nothing here denies, rewrites or delays what Claude does.
@@ -819,19 +819,60 @@ async function subchatsFromHistory($: EngineInterface) {
   const rows = await $.session.messages()
   if (!Array.isArray(rows)) return
   const found = fromHistory(rows)
-  if (!found.length) return
-  await update($, subchatsAtom, l => {
-    const known = new Map(l.map(c => [c.id, c]))
-    const next = l.map(c => {
-      const h = found.find(x => x.id === c.id)
+  if (found.length) await update($, subchatsAtom, l => mergeFound(l, found))
+}
 
-      return h?.state && !c.state ? { ...c, state: h.state } : c
-    })
-    const added = found.filter(h => !known.has(h.id))
-    const changed = added.length > 0 || next.some((c, i) => c !== l[i])
+// The engine's rows stop at the last compaction; the transcript file goes further back,
+// with times. Read in the background, 4 MiB at a time (the most one read gives), and at
+// most the last 64 MiB (a long chat's file runs to hundreds), from where the last read of
+// this chat stopped (store `subchat-scans`, by chat), so a chat is read through once.
+const SCAN_CHUNK = 4 * 1024 * 1024
+const SCAN_MAX = 64 * 1024 * 1024
 
-    return changed ? [...next, ...added] : l
-  })
+async function subchatsFromTranscript($: EngineInterface) {
+  const { transcriptPath } = await $.session.info()
+  if (!transcriptPath) return
+  const chat = await $.session.id()
+  const { size } = await $.fs.stat(transcriptPath)
+  const t = await $.clock.now()
+  const stored = (await $.store.get('subchat-scans').catch(() => undefined)) as Record<string, Scan> | undefined
+  const scans = stored && typeof stored === 'object' ? stored : {}
+  const prev = scans[chat]
+  // A file shorter than where the last read stopped was rewritten: read it again.
+  let scan: Scan = prev && prev.offset <= size ? prev : { offset: 0, startIds: [], chats: [], at: t }
+  if (scan.offset >= size) return
+  // The first byte of the line after the one `from` is in, by bytes (a text read's
+  // offsets can be off where it cuts a character); the end of the file if none.
+  const nextLine = async (from: number): Promise<number> => {
+    for (let at = from; at < size; at += 1024 * 1024) {
+      const { base64 } = await $.fs.read(transcriptPath, { as: 'bytes', offset: at, length: Math.min(1024 * 1024, size - at) })
+      const i = atob(base64).indexOf('\n')
+      if (i >= 0) return at + i + 1
+    }
+
+    return size
+  }
+  let offset = Math.max(scan.offset, size - SCAN_MAX)
+  // Starting mid-file, the first line is cut: skip to the next line's first byte.
+  if (offset > scan.offset) offset = await nextLine(offset)
+  while (offset < size) {
+    const text = await $.fs.read(transcriptPath, { offset, length: Math.min(SCAN_CHUNK, size - offset) })
+    const end = text.lastIndexOf('\n')
+    // The end of the file without a line break: a line still being written, left for the
+    // next read. One line longer than a read (a huge tool result) is passed over.
+    if (end < 0 && offset + SCAN_CHUNK >= size) break
+    if (end < 0) {
+      offset = await nextLine(offset + SCAN_CHUNK)
+      continue
+    }
+    const whole = text.slice(0, end + 1)
+    scan = { ...scan, ...fromTranscript(whole.split('\n'), scan) }
+    offset += utf8Length(whole)
+  }
+  scan = { ...scan, offset, at: t }
+  const latest = (await $.store.get('subchat-scans').catch(() => undefined)) as Record<string, Scan> | undefined
+  await $.store.set('subchat-scans', { ...prune(latest && typeof latest === 'object' ? latest : {}, t), [chat]: scan }).catch(() => undefined)
+  if (scan.chats.length) await update($, subchatsAtom, l => mergeFound(l, scan.chats))
 }
 
 // Each message Main gets: the app's notes about subchats ending a turn; and, until this
@@ -1129,6 +1170,8 @@ export const register: Register = on => {
       await pollAgents($).catch(() => undefined)
       // Subchats started before the panel watched this chat.
       await subchatsFromHistory($).catch(() => undefined)
+      // And further back, from the transcript file, without holding the session's start.
+      void subchatsFromTranscript($).catch(() => undefined)
     } catch {
       // the panel is optional; never get in the session's way
     }

@@ -57,32 +57,155 @@ export const parseNotes = (text: string, now: number): { id: string; title: stri
 // The rows of this chat's own conversation, as far as this file reads them.
 export type HistoryRow = { role: string; text: string; toolUses?: { tool: string; input?: Record<string, unknown>; text?: string }[] }
 
-// Subchats this chat started before the panel was watching (an older version, or before a
-// reload), from its own conversation: each start_session result, then the app's later
-// notes about it. The conversation holds no times, so none are known: `isUntimed`, and
-// startedAt only orders them (oldest lowest), far below any real time.
-export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
-  const found = new Map<string, Subchat>()
-  let order = 0
-  for (const row of rows) {
-    for (const use of row.toolUses ?? []) {
-      if (use.tool !== START_TOOL || !use.text) continue
-      const started = parseStarted(use.text)
-      if (!started || found.has(started.id)) continue
-      order += 1
-      found.set(started.id, { id: started.id, title: started.title || str(use.input?.title) || 'Subchat', startedAt: order, isUntimed: true })
-    }
-    if (row.role !== 'user' || !row.text) continue
-    for (const n of parseNotes(row.text, 0)) {
-      const c = found.get(n.id)
-      order += 1
-      // A note can be the first word of a subchat started further back than the rows reach.
-      const base = c ?? { id: n.id, title: n.title || 'Subchat', startedAt: order, isUntimed: true as const }
-      found.set(n.id, { ...base, state: { ...n.state, since: 0, endedAt: 0 } })
+// Subchats being gathered from what this chat said earlier, by id. A known time (`at`) is
+// kept; without one (the engine's rows hold none) the subchat is `isUntimed`, and
+// startedAt only orders it (oldest lowest, far below any real time).
+class Found {
+  readonly byId = new Map<string, Subchat>()
+  private order = 0
+
+  constructor(seed: Subchat[] = []) {
+    for (const c of seed) this.byId.set(c.id, c)
+    this.order = seed.filter(c => c.isUntimed).reduce((m, c) => Math.max(m, c.startedAt), 0)
+  }
+
+  private stamp(at?: number) {
+    this.order += 1
+
+    return at === undefined ? { startedAt: this.order, isUntimed: true as const } : { startedAt: at }
+  }
+
+  started(said: string, at?: number) {
+    const s = parseStarted(said)
+    if (!s || this.byId.has(s.id)) return
+    this.byId.set(s.id, { id: s.id, title: s.title || 'Subchat', ...this.stamp(at) })
+  }
+
+  // The app's notes in one message; the latest note of each subchat wins.
+  notes(text: string, at?: number) {
+    for (const n of parseNotes(text, at ?? 0)) {
+      // A note can be the first word of a subchat started further back than what was read:
+      // its start time is unknown, whatever the note's.
+      const c = this.byId.get(n.id) ?? { id: n.id, title: n.title || 'Subchat', ...this.stamp() }
+      const timed = at !== undefined && !c.isUntimed
+      this.byId.set(n.id, { ...c, state: { ...n.state, since: timed ? c.startedAt : 0, endedAt: at ?? 0 } })
     }
   }
 
-  return [...found.values()]
+  list(): Subchat[] {
+    return [...this.byId.values()]
+  }
+}
+
+// Subchats this chat started before the panel was watching (an older version, or before a
+// reload), from its own conversation as the engine gives it: each start_session result,
+// then the app's later notes about it. These rows hold no times. Only since the last
+// compaction: fromTranscript reads further back.
+export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
+  const found = new Found()
+  for (const row of rows) {
+    for (const use of row.toolUses ?? []) if (use.tool === START_TOOL && use.text) found.started(use.text)
+    if (row.role === 'user' && row.text) found.notes(row.text)
+  }
+
+  return found.list()
+}
+
+// Where a read of the transcript file got to: the next byte to read, start_session calls
+// whose result hasn't been read yet, and the subchats found so far.
+export type Scan = { offset: number; startIds: string[]; chats: Subchat[]; at: number }
+
+// Lines of the transcript file (JSONL) worth parsing: a start_session call, its result,
+// or one of the app's notes. A cheap test before JSON.parse.
+export const isScanLine = (line: string): boolean =>
+  line.includes(START_TOOL) || line.includes('Started session') || line.includes('you started (local_')
+
+const blockText = (b: unknown): string => {
+  if (typeof b === 'string') return b
+  if (Array.isArray(b)) return b.map(blockText).join('\n')
+  const o = b as { type?: string; text?: unknown; content?: unknown } | null
+
+  return o && typeof o === 'object' ? (o.type === 'text' ? str(o.text) : o.type === 'tool_result' ? blockText(o.content) : '') : ''
+}
+
+// The transcript's lines, with their times (subchats started before a compaction, which
+// the engine's rows no longer reach). A start counts only as the result of a real
+// start_session call (a file or a message quoting one is not); notes only in the app's
+// own messages, not in tool results.
+export const fromTranscript = (lines: string[], prev: Pick<Scan, 'startIds' | 'chats'>): Pick<Scan, 'startIds' | 'chats'> => {
+  const found = new Found(prev.chats)
+  const startIds = new Set(prev.startIds)
+  for (const line of lines) {
+    if (!isScanLine(line)) continue
+    let row: { isSidechain?: boolean; timestamp?: string; message?: { role?: string; content?: unknown } }
+    try {
+      row = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (row.isSidechain || !row.message) continue
+    const parsed = Date.parse(str(row.timestamp))
+    const at = Number.isFinite(parsed) ? parsed : undefined
+    const content = row.message.content
+    const blocks: unknown[] = Array.isArray(content) ? content : [content]
+    if (row.message.role === 'assistant') {
+      for (const b of blocks) {
+        const u = b as { type?: string; name?: string; id?: string }
+        if (u?.type === 'tool_use' && u.name === START_TOOL && u.id) startIds.add(u.id)
+      }
+      continue
+    }
+    if (row.message.role !== 'user') continue
+    for (const b of blocks) {
+      const r = b as { type?: string; tool_use_id?: string }
+      if (r && typeof r === 'object' && r.type === 'tool_result') {
+        if (r.tool_use_id && startIds.delete(r.tool_use_id)) found.started(blockText(r), at)
+      } else found.notes(blockText(b), at)
+    }
+  }
+
+  // A call that only proposed a chat has no start in its result, so its id is never
+  // taken off: only the latest few are kept.
+  return { startIds: [...startIds].slice(-20), chats: found.list() }
+}
+
+// Found subchats into the list the panel keeps: new ones added; a known one takes a real
+// start time where it had none, and a found state only when newer than its own (what it
+// saw live, or a subchat published, is usually newer). The same list when nothing changed.
+export const mergeFound = (list: Subchat[], found: Subchat[]): Subchat[] => {
+  let changed = false
+  const next = list.map(c => {
+    const h = found.find(x => x.id === c.id)
+    if (!h) return c
+    let out = c
+    if (c.isUntimed && !h.isUntimed) {
+      const { isUntimed: _, ...rest } = out
+      out = { ...rest, startedAt: h.startedAt }
+    }
+    if (h.state && (!c.state || h.state.at > c.state.at)) out = { ...out, state: h.state }
+    if (out !== c) changed = true
+
+    return out
+  })
+  const added = found.filter(h => !list.some(c => c.id === h.id))
+
+  return changed || added.length ? [...next, ...added] : list
+}
+
+// The UTF-8 length of a text, to move a byte offset past the lines read.
+export const utf8Length = (text: string): number => {
+  let n = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c < 0x80) n += 1
+    else if (c < 0x800) n += 2
+    else if (c >= 0xd800 && c <= 0xdbff) {
+      n += 4
+      i += 1
+    } else n += 3
+  }
+
+  return n
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
