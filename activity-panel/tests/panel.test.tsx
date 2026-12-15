@@ -2101,8 +2101,8 @@ test('a usage limit warning is given once, not again with every message', async 
   expect(toasts.filter(t => /limit at 85%/.test(t)).length).toBe(1)
 })
 
-test('names are coloured by kind: every agent, Main and helpers, in the one orange; the plan uses it too', async ($, on) => {
-  const ORANGE = '#D7AE8E'
+test('helpers take ten identity colours in turn by instance, then cycle (Main has the orange, coral is unused); the plan uses the same colour', async ($, on) => {
+  const PALETTE = ['#89C6B9', '#DBA7B6', '#92BEDD', '#C7B688', '#BDAFDB', '#9AC4A2', '#86C3CE', '#D0A9CB', '#B2BE8F', '#A7B6E2']
   // Thirteen helpers with the same display name.
   const helpers = Array.from({ length: 13 }, (_, i) => ({ ...EXPLORE, id: `h${i + 1}`, name: 'reviewer', startTime: 2_000_000 + i }))
   engine(on, helpers)
@@ -2121,10 +2121,11 @@ test('names are coloured by kind: every agent, Main and helpers, in the one oran
   // Agents' names are semibold, at body size (under the section heading). The plan's label
   // for the step is one of them too (h1's, the first).
   const colors = names.filter(x => x.props.bold).map(x => x.props.color)
-  expect(colors.slice(-13)).toEqual(Array(13).fill(ORANGE))
+  expect(colors.slice(-13)).toEqual([...PALETTE, PALETTE[0], PALETTE[1], PALETTE[2]])
+  expect(colors).not.toContain('#DEA89F') // soft coral read as Main's orange
   expect(names.some(x => x.props.size === 'heading')).toBe(false)
-  expect(colors[0]).toBe(ORANGE) // the plan's label
-  expect(await colorOf(ui, /^Main$/)).toBe(ORANGE) // Main: the same orange, at work
+  expect(colors[0]).toBe(PALETTE[0]) // the plan's label: h1 in h1's colour
+  expect(await colorOf(ui, /^Main$/)).toBe('#D7AE8E') // Main: the orange, at work
   await ui.unmount()
 })
 
@@ -2392,7 +2393,7 @@ test('Files leaves out a zero line count: a new file shows +N only, lines only r
 
 // ---------- Agent counts, repeated failures, approvals ----------
 
-test('a plan step with several same-named helpers reads "3 code-reviewer"; one helper keeps its name', async ($, on) => {
+test('a plan step with several same-named helpers reads "3 code-reviewer"; one helper keeps its name and colour', async ($, on) => {
   const helpers = ['r1', 'r2', 'r3'].map((id, i) => ({ ...EXPLORE, id, name: 'code-reviewer', startTime: 2_000_000 + i }))
   engine(on, [...helpers, { ...EXPLORE, id: 'solo', name: 'qa-runner', startTime: 2_000_010 }])
   on('tool.call', () => ({ result: {} }) as never)
@@ -2417,8 +2418,8 @@ test('a plan step with several same-named helpers reads "3 code-reviewer"; one h
   expect(all).toMatch(/3 code-reviewer \| Review in parallel \| Done/)
   expect(all).not.toContain('code-reviewer, code-reviewer')
   expect(all).toMatch(/qa-runner \| QA \| Working/)
-  // The group in the agents' orange.
-  expect(await colorOf(ui, /^3 code-reviewer$/)).toBe('#D7AE8E')
+  // The group takes its first helper's colour (r1's, the first of the ten).
+  expect(await colorOf(ui, /^3 code-reviewer$/)).toBe('#89C6B9')
   await ui.unmount()
 })
 
@@ -3148,8 +3149,8 @@ test('Subchats: a chat this one started shows under Agents, then its own publish
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
   expect(all).toMatch(/Write API docs[^]*Step 2 of 4[^]*Sonnet[^]*Working[^]*Editing docs\/api\/orders\.md[^]*21k/)
-  // Every subchat's name in lavender (the softened lavender once it ends).
-  expect(await colorOf(ui, /^Write API docs$/)).toBe('#BDAFDB')
+  // A subchat's name is white, like Main's own chat (gray once it ends).
+  expect(await colorOf(ui, /^Write API docs$/)).toBe('#ECEBE8')
   expect(all.indexOf('Subchats')).toBeGreaterThan(all.indexOf('Agents') === -1 ? -1 : all.indexOf('Agents'))
   await ui.unmount()
 })

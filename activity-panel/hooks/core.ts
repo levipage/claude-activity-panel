@@ -414,6 +414,13 @@ export const shortTempPaths = (cmd: string): string =>
     },
   )
 
+// Applied when the panel draws, not when an action is recorded, so commands recorded
+// before (or by an older version) read short too.
+export const withShortCommands = (s: Snap): Snap => ({
+  ...s,
+  actions: s.actions.map(a => (a.tool === 'Bash' || a.tool === 'PowerShell' ? { ...a, label: shortTempPaths(a.label) } : a)),
+})
+
 // A file in the system's temp folder (a scratch script), not the task's work.
 export const isTempPath = (path: string): boolean =>
   /(^|\/)(AppData\/Local\/Temp|tmp)\//i.test(path.replace(/\\/g, '/')) || /^\/(private\/)?var\/folders\//.test(path.replace(/\\/g, '/'))

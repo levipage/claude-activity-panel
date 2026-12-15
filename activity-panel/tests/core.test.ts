@@ -4,6 +4,7 @@ import type { Action, AgentRow, Limit, Snap, Summary } from '../types'
 import {
   describeCall,
   shortTempPaths,
+  withShortCommands,
   isMachine,
   fileLabel,
   fiveHourShare,
@@ -309,4 +310,13 @@ test('shortTempPaths: a temp-folder path in a command reads as …/Temp/ and its
   const b = describeCall('Bash', { command: 'node C:/Users/me/AppData/Local/Temp/b/sim.js' }, '/repo')
   expect(a.label).toBe('node …/Temp/sim.js')
   expect(a.key).not.toBe(b.key)
+})
+
+test('withShortCommands: commands recorded with a long temp path read short when drawn', () => {
+  const long = 'L="C:/Users/me/AppData/Local/Temp/claude/s/3499/scratchpad"; cat $L/s3.log'
+  const s = { actions: [{ tool: 'Bash', label: long }, { tool: 'Read', label: 'Read …/Temp/x.ts' }] } as unknown as Snap
+  const out = withShortCommands(s)
+  expect(out.actions[0]?.label).toBe('L="…/Temp/scratchpad"; cat $L/s3.log')
+  expect(out.actions[1]?.label).toBe('Read …/Temp/x.ts')
+  expect(s.actions[0]?.label).toBe(long) // what is stored stays as it was
 })

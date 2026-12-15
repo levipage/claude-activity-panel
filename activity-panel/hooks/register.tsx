@@ -66,6 +66,7 @@ import {
   str,
   stripCd,
   shortTempPaths,
+  withShortCommands,
   taskCost,
   testCounts,
   tickOff,
@@ -1897,7 +1898,8 @@ export const register: Register = on => {
       e.surface === 'desktop' || e.surface === 'terminal' ? $.ui.resolve(e as typeof e & { surface: 'desktop' }).Client : undefined
     // Vector drawings: every surface but the terminal.
     const Svg = e.surface !== 'terminal' ? $.ui.resolve(e as typeof e & { surface: 'desktop' }).Svg : undefined
-    const s = await read($, snap)
+    // Commands' temp paths shortened as drawn, whenever they were recorded.
+    const s = withShortCommands(await read($, snap))
     const p = await read($, prefs)
     const chatsKept = await read($, subchatsAtom)
     await read($, nowAtom) // redraw on the slow refresh, for "ago" and time-left texts
@@ -1941,19 +1943,19 @@ export const register: Register = on => {
       track: '#3B3B3B',
       divider: '#404040',
     }
-    // Names are coloured by what they are, not one colour per agent: every agent (Main and
-    // helpers) orange, every subchat lavender. The name and the job beside it tell agents
-    // apart; a colour per helper ran out of hues far enough from Main's orange (a coral
-    // helper read as Main). Both from one set of equal lightness and chroma (OKLCH L 78%,
-    // C 0.065; 8.5–9.1:1 on the panel), far from the green of Done and the blue of
-    // Working. Finished work in the softened shade (lightness ×0.90, chroma ×0.72).
-    const AGENT_COLOR = '#D7AE8E'
-    const AGENT_DONE = '#B69982'
-    const CHAT_COLOR = '#BDAFDB'
-    const CHAT_DONE = '#A399B8'
-    // The agent is kept in the signature: callers pass the agent the name belongs to.
-    const identity = (_a?: AgentRow) => AGENT_COLOR
-    const identityDone = (_a?: AgentRow) => AGENT_DONE
+    // Muted identity colours, one per helper; none reads as a status colour. Colours of
+    // equal lightness and chroma (OKLCH L 78%, C 0.065, about 30° of hue apart; 8.5–9.1:1
+    // on the panel), in an order that puts contrasting hues next to each other. Main has
+    // the orange; helpers take the other ten in turn and repeat only after ten. (Soft
+    // coral #DEA89F was dropped: it read as Main's orange. Coloured by kind instead, every
+    // agent orange, lost the helpers' personality.)
+    const HELPER = ['#89C6B9', '#DBA7B6', '#92BEDD', '#C7B688', '#BDAFDB', '#9AC4A2', '#86C3CE', '#D0A9CB', '#B2BE8F', '#A7B6E2']
+    const MAIN_COLOR = '#D7AE8E'
+    // The same order, softened for finished work (lightness ×0.90, chroma ×0.72).
+    const HELPER_DONE = ['#80AAA0', '#B9949E', '#85A4BA', '#AA9E7E', '#A399B8', '#8BA890', '#7DA7AF', '#B195AD', '#9BA483', '#949EBD']
+    const MAIN_DONE = '#B69982'
+    const identity = (a: AgentRow | undefined) => (!a || a.id === 'main' ? MAIN_COLOR : HELPER[(Math.max(1, a.color) - 1) % HELPER.length] ?? C.text)
+    const identityDone = (a: AgentRow | undefined) => (!a || a.id === 'main' ? MAIN_DONE : HELPER_DONE[(Math.max(1, a.color) - 1) % HELPER_DONE.length] ?? DONE.text)
     // Finished work recedes: dimmer text and a softer sage.
     const DONE = { text: '#969696', status: '#95AA98', result: '#B4B4B4' }
 
@@ -2186,7 +2188,7 @@ export const register: Register = on => {
                   {clock(`ask-${i}`, w.since, undefined, { color: C.sub })}
                 </Box>
                 <Text color={C.text} wrap="truncate-end">
-                  {w.what.charAt(0).toUpperCase() + w.what.slice(1)}
+                  {shortTempPaths(w.what.charAt(0).toUpperCase() + w.what.slice(1))}
                 </Text>
               </Box>
               {w.agentId ? (
@@ -2490,7 +2492,7 @@ export const register: Register = on => {
       // Its last action, in this task or (for a helper still at work from earlier) the last
       // one this chat saw it take. Main too: falling back to its step (or the task's title)
       // between commands made the line flip on every command.
-      const last = mine.at(-1)?.label ?? (a.id === 'main' ? undefined : lastActionOf.get(a.id))
+      const last = mine.at(-1)?.label ?? (a.id === 'main' ? undefined : shortTempPaths(lastActionOf.get(a.id) ?? '') || undefined)
       if (last) return { text: last, isPast: true }
       // Main before its first action: its current step, else the task's title.
       if (a.id === 'main') {
@@ -2651,8 +2653,8 @@ export const register: Register = on => {
           <Box justifyContent="space-between" gap={2} alignItems="center">
             <Box flexShrink={1} minWidth={0}>
               <Text wrap="truncate-end">
-                {/* Lavender, every subchat; the softened lavender once ended. */}
-                <Text weight="semibold" bold color={ended ? CHAT_DONE : CHAT_COLOR}>
+                {/* White (each is the main agent of its own chat); gray once ended. */}
+                <Text weight="semibold" bold color={ended ? DONE.text : C.text}>
                   {c.title}
                 </Text>
                 {c.state?.step && !ended ? <Text color={C.sub}> · Step {c.state.step.n} of {c.state.step.of}</Text> : ''}
