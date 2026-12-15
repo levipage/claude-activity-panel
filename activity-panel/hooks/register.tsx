@@ -1957,7 +1957,12 @@ export const register: Register = on => {
     const identity = (a: AgentRow | undefined) => (!a || a.id === 'main' ? MAIN_COLOR : HELPER[(Math.max(1, a.color) - 1) % HELPER.length] ?? C.text)
     const identityDone = (a: AgentRow | undefined) => (!a || a.id === 'main' ? MAIN_DONE : HELPER_DONE[(Math.max(1, a.color) - 1) % HELPER_DONE.length] ?? DONE.text)
     // Finished work recedes: dimmer text and a softer sage.
-    const DONE = { text: '#969696', status: '#95AA98', result: '#B4B4B4' }
+    const DONE = { text: '#969696', status: '#95AA98' }
+    // The line under an agent's (or subchat's) name follows its state, three even steps
+    // of lightness (OKLCH about 94, 83, 72): running now white; at work between commands
+    // (its last action) a light gray; finished, report or last action alike, one gray.
+    // (By kind of text, a working helper between commands was dimmer than finished ones.)
+    const LINE = { live: C.text, between: '#C8C8C8', finished: '#A8A8A8' }
 
     // A running clock ticks by itself where the surface allows; else it is text. A clock
     // still moving reads white (C.text) where a finished time would be gray (C.sub), so
@@ -2424,7 +2429,9 @@ export const register: Register = on => {
             >
               {hasLabel && runLabel(i)}
               <Box gap={2} alignItems="flex-start" justifyContent="space-between">
-                <Box width={descW} flexShrink={0}>
+                {/* With labels, the steps sit two cells in from them, so a label reads as
+                    the heading of the steps under it (no lines: they made it busy). */}
+                <Box width={descW} flexShrink={0} paddingLeft={isMulti ? 2 : 0}>
                   {/* One line with "…", so the plan scans evenly; the step at work may
                       wrap to two, as it is the one read. */}
                   {isCurrent ? (
@@ -2556,8 +2563,8 @@ export const register: Register = on => {
               only the count's width is kept on the right. */}
           <Box justifyContent="space-between" gap={2}>
             <Box flexGrow={1} flexShrink={1} minWidth={0}>
-              {/* A report reads a shade brighter than a past action, still below active agents. */}
-              <Text color={resultOf(a) ? DONE.result : ended || work.isPast ? DONE.text : C.text} wrap="truncate-end">
+              {/* By the agent's state, not the kind of text (see LINE). */}
+              <Text color={ended ? LINE.finished : work.isPast ? LINE.between : LINE.live} wrap="truncate-end">
                 {work.text}
               </Text>
             </Box>
@@ -2680,7 +2687,7 @@ export const register: Register = on => {
           </Box>
           <Box justifyContent="space-between" gap={2}>
             <Box flexGrow={1} flexShrink={1} minWidth={0}>
-              <Text color={ended ? DONE.result : c.state ? C.text : C.sub} wrap="truncate-end">
+              <Text color={ended ? LINE.finished : c.state ? LINE.live : C.sub} wrap="truncate-end">
                 {line}
               </Text>
             </Box>

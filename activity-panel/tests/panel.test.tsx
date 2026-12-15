@@ -134,6 +134,9 @@ test('waiting, multi-agent: headings Step/Status, a label over each run of steps
   expect(all).not.toContain('issue')
   expect(all).toMatch(/Reviewer[^|]*\| Run and fix tests \| Waiting/)
   expect(all).toMatch(/Main \| Review the change \| Pending \|/) // pending: no time
+  // The steps sit two cells in from their labels: one indented box per step.
+  const indented = ((await ui.findAll({ type: 'Box' })) as { props: { paddingLeft?: number } }[]).filter(b => b.props.paddingLeft === 2)
+  expect(indented.length).toBeGreaterThanOrEqual(5)
   expect(all).not.toContain('3 agents')
   expect(await arrow(ui, 'agents')).toBe('⯆') // helpers: open
   expect(all).toContain('Review the session fix') // agent line without "Step N ·"
@@ -168,7 +171,12 @@ test("Main's second line keeps its last action between commands, not the task's 
   const all = await textOf(ui)
   expect(all).toMatch(/Main · Opus[^]*\| npm test/)
   expect(all).not.toContain('Last action')
-  expect(await colorOf(ui, /^npm test$/)).toBe('#969696') // past: gray, the live action is white
+  expect(await colorOf(ui, /^npm test$/)).toBe('#C8C8C8') // at work between commands: light gray; a live action is white
+  await ui.unmount()
+  // Once the reply ends, the same line takes the finished gray every finished agent has.
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await colorOf(ui, /^npm test$/)).toBe('#A8A8A8')
   expect(all.split('Fix the login page').length - 1).toBe(1) // the top only
   await ui.unmount()
 })
@@ -2683,7 +2691,7 @@ test("a finished helper shows its report's first meaningful line, markdown remov
   expect(all).toMatch(/Explore · Look around[^]*Done[^]*Found 4 callers\. Two omit returnUrl, so users land on \/home\./)
   expect(all).not.toContain('Search "redirectTo("')
   expect(all).not.toContain('Summary')
-  expect(await colorOf(ui, /^Found 4 callers/)).toBe('#B4B4B4') // a shade above a past action's gray, below active agents
+  expect(await colorOf(ui, /^Found 4 callers/)).toBe('#A8A8A8') // the finished gray, as for any finished agent's line
   await ui.unmount()
 })
 
