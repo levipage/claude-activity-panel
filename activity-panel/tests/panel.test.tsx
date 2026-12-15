@@ -114,7 +114,7 @@ test('working, single agent: no numbers, no headings, no Agent column; Agents fo
   await ui.unmount()
 })
 
-test('waiting, multi-agent: headings Step/Status, a label over each run of steps by the same agents, no step numbers anywhere', async ($, on) => {
+test('waiting, multi-agent: headings Agent step/Status, a label over each run of steps by the same agents, no step numbers anywhere', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
   on('command.run', () => ({ text: '' }) as never)
@@ -126,7 +126,7 @@ test('waiting, multi-agent: headings Step/Status, a label over each run of steps
   expect(all).toContain('1 approval needed')
   expect(all).not.toContain('unresolved') // failed commands are no count of their own
   expect(all).toContain('Reviewer | Waiting | Approve git diff main') // request box: no "Step 3"
-  expect(all).toContain('Task plan | 2 of 5 complete · ~3–8 min left | Step | Status |') // no Agent column
+  expect(all).toContain('Task plan | 2 of 5 complete · ~3–8 min left | Agent step | Status |') // no Agent column
   expect(all).not.toContain('| Time')
   // Three helpers: the first two named, then "+1 more"; the label comes before its step.
   expect(all).toMatch(/3 Explore \| Find where the redirect is set \| Done \| 1:31/) // same-named helpers grouped
@@ -217,7 +217,7 @@ test('a helper joining switches to the multi-agent plan and opens Agents; finish
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   let all = await textOf(ui)
   expect(await arrow(ui, 'agents')).toBe('⯆')
-  expect(all).toMatch(/Step \| Status \|( Explore \|)+ Look around \| Working/)
+  expect(all).toMatch(/Agent step \| Status \|( Explore \|)+ Look around \| Working/)
   await ui.unmount()
 
   agents = [{ ...EXPLORE, status: 'completed', taskStatus: 'completed' }]
@@ -225,7 +225,7 @@ test('a helper joining switches to the multi-agent plan and opens Agents; finish
   await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
-  expect(all).toMatch(/Step \| Status \|( Explore \|)+ Look around/) // stays multi-agent after the helper finishes
+  expect(all).toMatch(/Agent step \| Status \|( Explore \|)+ Look around/) // stays multi-agent after the helper finishes
   await ui.unmount()
 })
 
@@ -990,7 +990,7 @@ test('plan labels: one per run of steps, cut off with "+N more" kept; Main softe
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const all = await textOf(ui)
   // Main's first two steps share one label; the helpers' step has its own; Main again for the last.
-  expect(all).toMatch(/Step \| Status \| Main \| Read the studies \| Done[^]*\| Revise the direction \| Done/)
+  expect(all).toMatch(/Agent step \| Status \| Main \| Read the studies \| Done[^]*\| Revise the direction \| Done/)
   expect(all).not.toMatch(/Read the studies \| Done[^|]*\| Main \| Revise/)
   expect(all).toMatch(/Design Sleights[^]*Simulate win conditions[^]*\+1 more \| Design and simulate \| Working/)
   expect(all).toMatch(/Main \| Bring results \| Pending/)

@@ -2402,7 +2402,8 @@ export const register: Register = on => {
         {isMulti && (
           <Box gap={2} justifyContent="space-between" paddingX={1} marginX={-1}>
             <Box width={descW} flexShrink={0}>
-              <Text weight="semibold" bold color={C.sub}>Step</Text>
+              {/* "Agent step": each label below names the agent, the rows its steps. */}
+              <Text weight="semibold" bold color={C.sub}>Agent step</Text>
             </Box>
             <Box width={statusW + timeW} flexShrink={0}>
               <Text weight="semibold" bold color={C.sub}>Status</Text>
