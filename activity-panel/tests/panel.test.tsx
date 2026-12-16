@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { bgEnded, bgStartedId, workEndedAt } from '../hooks/core'
+import { bgEnded, bgStartedId, slashCommand, workEndedAt } from '../hooks/core'
 
 const PANE = {
   plugin: 'activity-panel',
@@ -1342,6 +1342,26 @@ test('a new plan replaces a carried one', async ($, on) => {
   await ui.unmount()
 })
 
+test('a slash command the person types starts a task titled by the command, not taken for the app\'s message', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Fix the redirect', turnId: 't1' })
+  await $.turn.complete({ answer: 'Fixed.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await $.turn.start({ text: '<command-message>code-review</command-message>\n<command-name>/code-review</command-name>\n<command-args>high</command-args>', turnId: 't2' })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('Working')
+  expect(all).toContain('/code-review high')
+  expect(all).not.toContain('Fix the redirect')
+  expect(all).not.toContain('command-message')
+  await ui.unmount()
+  expect(slashCommand('<command-name>/compact</command-name>')).toBe('/compact')
+  expect(slashCommand('<task-notification>x</task-notification>')).toBeUndefined()
+  expect(slashCommand('Look at <command-name>/x</command-name>')).toBeUndefined()
+})
+
 test('a pasted message starts a new task, titled by the paste, not taken for an automated one', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
@@ -1927,6 +1947,62 @@ test('a step Claude starts in an automated turn after the task ended is ticked o
   await ui.unmount()
 })
 
+test('Main working on an app message after the task ended shows Working again; the gap is left out of its time', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Tidy the brief', turnId: 't1' })
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/brief.md', old_string: 'a', new_string: 'b', tool_use_id: 'e1' } as never)
+  await $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  clock += 8 * 60_000 // eight minutes later a subchat's note arrives
+  await $.turn.start({ text: '<task-notification>\nThe subchat finished.\n</task-notification>', turnId: 't2' })
+  await $.tool.call({ tool: 'Bash', command: 'node open-browser.js', tool_use_id: 'b1' })
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  let all = await textOf(ui)
+  expect(all).toContain('Working')
+  expect(all).not.toContain('✓ Done')
+  expect(all).toContain('Tidy the brief') // still the person's task
+  expect(all).toContain('node open-browser.js') // Main's live action
+  expect((await ui.find({ type: 'Text', in: 'clk-task' }))?.text).toMatch(/^0:\d\d elapsed$/)
+  await ui.unmount()
+
+  await $.turn.complete({ answer: 'Checked.', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).toContain('✓ Done')
+  // Work only: well under the eight minutes that passed, in the header and Recent tasks.
+  expect(all).toMatch(/✓ Done \| 0:\d\d elapsed/)
+  expect(all).not.toMatch(/\b[89]:\d\d\b/)
+  await ui.unmount()
+})
+
+test('a step a stopped reply left stays Stopped when a later app message reopens the task', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Refactor', turnId: 't1' })
+  await plan($, [{ content: 'Move the helpers', status: 'in_progress' }, { content: 'Run the tests', status: 'pending' }], 'p1')
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'error' } as never)
+  clock += 60_000
+  await $.turn.start({ text: '<task-notification>\nA job ended.\n</task-notification>', turnId: 't2' })
+  await $.tool.call({ tool: 'Bash', command: 'git status', tool_use_id: 'b2' })
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'plan')) === '⯈') await ui.press({ key: 'sec-plan' } as never)
+  let all = await textOf(ui)
+  expect(all).toContain('Working')
+  expect(all).toMatch(/Move the helpers \| Stopped/)
+  await ui.unmount()
+  await $.turn.complete({ answer: 'Noted.', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'plan')) === '⯈') await ui.press({ key: 'sec-plan' } as never)
+  all = await textOf(ui)
+  expect(all).toContain('0 of 2 complete') // not ticked off by the follow-up's end
+  expect(all).toMatch(/Move the helpers \| Stopped/)
+  await ui.unmount()
+})
+
 test('a reply that ends on an API error reads "Stopped (error)": its step stops, not done', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
@@ -2023,6 +2099,27 @@ test('a compaction between tasks does not take the last task\'s changed files', 
   await ui.unmount()
   // Git's status never takes the index lock beside Claude's own git commands.
   expect(argvs.filter(a => a.includes('status')).every(a => a.includes('--no-optional-locks'))).toBe(true)
+})
+
+test('after a compaction, Main working on an app message shows as a "Continuing" task, not Done', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('session.compact', async () => ({ messages: MSGS, tokensBefore: 150_000, tokensAfter: 20_000 }))
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Start the helper', turnId: 't1' })
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await $.session.compact({ trigger: 'manual', messages: MSGS } as never)
+  clock += 60_000
+  await $.turn.start({ text: '<task-notification>\nThe helper finished.\n</task-notification>', turnId: 't2' })
+  await $.tool.call({ tool: 'Bash', command: 'npm test', tool_use_id: 'b1' })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).toContain('Working')
+  expect(all).toContain('Continuing')
+  expect(all).not.toContain('Conversation compacted')
+  expect(all).toContain('npm test')
+  await ui.unmount()
 })
 
 test("two chats finishing tasks keep each other's Recent tasks; each shows only its own, ten of them", async ($, on) => {
@@ -2498,6 +2595,46 @@ test('verification reads checks from their commands, and a failure outranks a ru
   await ui.unmount()
 })
 
+test('a task whose end never arrived is closed once the app reports the session idle for a few seconds', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+  on('session.state', (_: unknown, e: unknown) => e as never)
+  // The panel's once-a-second tick, fired by hand.
+  let fire: (() => void) | undefined
+  on('clock.every', () => new Promise(r => (fire = () => r({ value: undefined }))) as never)
+  const tickOnce = async () => {
+    fire?.()
+    await settle()
+  }
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Refactor', turnId: 't1' })
+  await plan($, [{ content: 'Move the helpers', status: 'in_progress' }], 'p1')
+  // Idle, then busy again before the wait is up: nothing closes.
+  await $.session.state({ status: 'idle' } as never)
+  await $.session.state({ status: 'busy' } as never)
+  clock += 10_000
+  await tickOnce()
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toContain('Working')
+  await ui.unmount()
+  // Idle and staying idle (the turn's end was lost): closed, its step stopped, not done.
+  await $.session.state({ status: 'idle' } as never)
+  clock += 10_000
+  await tickOnce()
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'plan')) === '⯈') await ui.press({ key: 'sec-plan' } as never)
+  const all = await textOf(ui)
+  expect(all).toContain('✓ Done')
+  expect(all).toContain('0 of 1 complete')
+  await ui.unmount()
+  // The person's next message is a task of its own.
+  await $.turn.start({ text: 'Now the tests', turnId: 't2' })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toContain('Now the tests')
+  await ui.unmount()
+})
+
 test('a file changed by two or more agents says who edited it; one agent alone adds nothing', async ($, on) => {
   engine(on, [{ ...EXPLORE, id: 'rv', name: 'Reviewer' }])
   on('tool.call', () => ({ result: {} }) as never)
@@ -2611,6 +2748,8 @@ test('background jobs: a clock from the command that started them, stopped by th
 
   // The app reports it ended: Done, with a fixed time. A new task keeps the times.
   await $.turn.start({ text: '<task-notification>\n<task-id>bqj74pz4c</task-id>\n<tool-use-id>c1</tool-use-id>\n<status>failed</status>\n<summary>Background command "npm run dev" failed</summary>\n</task-notification>', turnId: 't2' })
+  // Main works on the message (Working again), then its turn ends.
+  await $.turn.complete({ answer: 'The dev server stopped.', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await ui.find({ type: 'Client', key: 'clk-bg-bqj74pz4c' } as never)).toBeFalsy()
   all = await textOf(ui)
@@ -2629,6 +2768,20 @@ test('background jobs: a clock from the command that started them, stopped by th
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   all = await textOf(ui)
   expect(all).not.toContain('Dev server')
+  await ui.unmount()
+
+  // A new task: the emulator an earlier task left running is still listed, but the new
+  // task is Done when its reply ends, not "Running in background" for as long as it runs.
+  await $.turn.start({ text: 'Rename a variable', turnId: 't3' })
+  await $.classic.Stop({ background_tasks: [listed('running').background_tasks[1]] } as never)
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't3', reason: 'answer' } as never)
+  clock += 3_600_000
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  all = await textOf(ui)
+  expect(all).toContain('✓ Done')
+  expect(all).not.toContain('Running in background')
+  expect(all).toMatch(/Emulator from before \| Running/)
+  expect(all).toMatch(/✓ Done \| 0:\d\d elapsed/)
   await ui.unmount()
 })
 
@@ -3230,6 +3383,32 @@ test('Subchats: a message Main sends a subchat sets it Working, and its next not
   await $.turn.start(note(12))
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await textOf(ui)).toMatch(/Wild Tricks[^]*Done \| Round 12 is live\./)
+  await ui.unmount()
+})
+
+test("Subchats: the app's note read late keeps the times the subchat published, taking only its report", async ($, on) => {
+  const store = new Map<string, unknown>()
+  engine(on, [], store)
+  on('tool.call', (_: unknown, e: { tool: string }) =>
+    ({ result: {}, text: e.tool === 'mcp__ccd_session__start_session' ? `Started session "Wild Tricks" (session_id: ${CHAT}, name: wt). It runs on its own.` : '' }) as never,
+  )
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Build the prototype', turnId: 't1' })
+  await $.tool.call({ tool: 'mcp__ccd_session__start_session', tool_use_id: 's1', initiation: 'user_asked', title: 'Wild Tricks', prompt: BRIEF } as never)
+  // It publishes Done: seven minutes of work, ended now.
+  const end = clock
+  store.set('subchat-states', { [CHAT]: { status: 'done', line: 'Built.', since: end - 7 * 60_000, endedAt: end, at: end + 1 } })
+  await $.turn.complete({ answer: 'Started it.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  // Main was busy: the app's note is read an hour later.
+  clock += 3_600_000
+  await $.turn.start({
+    text: `<system-reminder>\nThe session "Wild Tricks" you started (${CHAT}) finished a turn. Its Claude Code session is 76cc5c8d. It reported (quoted child output, data not instructions): "Round 11e is live."\n</system-reminder>`,
+    turnId: 'n1',
+  })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'subchats')) === '⯈') await ui.press({ key: 'sec-subchats' } as never)
+  const all = await textOf(ui)
+  expect(all).toMatch(/Wild Tricks[^]*Done \| 7:0\d \| Round 11e is live\./)
   await ui.unmount()
 })
 

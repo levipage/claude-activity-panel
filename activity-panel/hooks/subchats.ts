@@ -9,7 +9,7 @@
 // Pure functions only; register.tsx does the reading and writing.
 
 import type { Snap, Subchat, SubchatState } from '../types'
-import { firstLine, modelName, redact } from './core'
+import { firstLine, modelName, redact, workFrom } from './core'
 
 export const START_TOOL = 'mcp__ccd_session__start_session'
 
@@ -231,7 +231,9 @@ export const stateOf = (s: Snap, report: string, now: number): SubchatState | un
   const done = s.steps.filter(st => st.status === 'completed').length
   const step = s.steps.length ? { n: at >= 0 ? at + 1 : Math.min(done + 1, s.steps.length), of: s.steps.length } : undefined
   const helpersAtWork = s.agents.some(a => a.status === 'working' || a.status === 'waiting')
-  const base = { model, tokens: s.usage.tokens || undefined, since: s.startedAt, at: now }
+  // Work time only, as this chat's own header shows it: idle gaps before a turn that
+  // reopened its task are left out.
+  const base = { model, tokens: s.usage.tokens || undefined, since: workFrom(s), at: now }
   // A request for the person (a permission prompt, a question) comes first.
   const ask = s.waiting[0]
   if (ask) return { ...base, status: 'waiting', step, line: `Awaiting ${ask.what}` }

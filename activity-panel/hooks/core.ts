@@ -185,8 +185,11 @@ export const plural = (n: number, word: string): string => `${n} ${word}${n === 
 // commands, monitors or workflows. "1 agent · 2 commands", or '' when none.
 export const inFlightText = (s: Snap): string => {
   const agents = s.agents.filter(a => a.status === 'working' || a.status === 'waiting').length
-  // A job the app has reported ended no longer counts, though its row stays until the next reply.
-  const other = (s.background ?? []).filter(b => s.bgTimes?.[b.id]?.endedAt === undefined)
+  // A job the app has reported ended no longer counts, though its row stays until the next
+  // reply. Nor does one an earlier task left running (a dev server): it is still listed
+  // under Background, but it doesn't keep this task open.
+  const carried = new Set(s.bgCarried ?? [])
+  const other = (s.background ?? []).filter(b => s.bgTimes?.[b.id]?.endedAt === undefined && !carried.has(b.id))
   const commands = other.filter(b => b.type === 'shell').length
   const rest = other.length - commands
 
@@ -198,12 +201,32 @@ export const inFlightText = (s: Snap): string => {
 export const workEndedAt = (s: Snap): number | undefined => {
   if (s.startedAt === undefined || s.endedAt === undefined || inFlightText(s)) return undefined
   const from = s.startedAt
-  const listed = new Set((s.background ?? []).map(b => b.id))
+  const carried = new Set(s.bgCarried ?? [])
+  const listed = new Set((s.background ?? []).map(b => b.id).filter(id => !carried.has(id)))
   const helperEnds = s.agents.map(a => a.endedAt ?? 0)
   // Only this task's jobs: times carried over from an earlier task don't count.
-  const jobEnds = Object.entries(s.bgTimes ?? {}).filter(([id, x]) => listed.has(id) || x.startedAt >= from).map(([, x]) => x.endedAt ?? 0)
+  const jobEnds = Object.entries(s.bgTimes ?? {})
+    .filter(([id, x]) => !carried.has(id) && (listed.has(id) || x.startedAt >= from))
+    .map(([, x]) => x.endedAt ?? 0)
 
   return Math.max(s.endedAt, ...helperEnds, ...jobEnds)
+}
+
+// Where the task's clocks count from: its start, moved on by the time nothing was at work
+// between its turns, so the time shown is work only.
+export const workFrom = (s: Snap): number => (s.startedAt ?? 0) + (s.idleMs ?? 0)
+
+// A turn the app started for Main after the task ended (a subchat's or helper's note):
+// Main is at work again, so the task opens again and shows it. The gap since its work last
+// ended (none while a helper or job still ran) is left out of its time.
+export const reopenTask = (s: Snap, t: number): Snap => {
+  // A compaction isn't reopened: its title and time are the compaction's own.
+  if (s.startedAt === undefined || s.endedAt === undefined || s.isDemo || s.isCompaction || s.compactingSince !== undefined) return s
+  const gap = Math.max(0, t - (workEndedAt(s) ?? t))
+
+  // Steps a stopped reply left stay Stopped (their own end marks them): only steps started
+  // from now on are ticked off when this turn ends (`reopenedAt`).
+  return { ...s, endedAt: undefined, endReason: undefined, idleMs: (s.idleMs ?? 0) + gap, reopenedAt: t }
 }
 
 // Paths keep their file name: home becomes ~, and long ones keep their last two parts.
@@ -254,6 +277,20 @@ export const bgEnded = (text: string): { id: string; status: string }[] => {
 
 // A message's title: its first line of text, the paste's own words when it is a paste
 // (without the wrapper or a leading Markdown heading mark).
+// A slash command the person typed (a skill's, /compact) reaches the turn as the app's
+// tags: <command-message>code-review</command-message><command-name>/code-review</command-name>
+// <command-args>…</command-args>. It is the person's message: "/code-review …", or
+// undefined for any other text.
+export const slashCommand = (text: string): string | undefined => {
+  const plain = text.replace(PASTED, '')
+  if (!/^\s*<command-(?:name|message|args)>/i.test(plain)) return undefined
+  const name = /<command-name>\s*([^<]*?)\s*<\/command-name>/i.exec(plain)?.[1] ?? /<command-message>\s*([^<]*?)\s*<\/command-message>/i.exec(plain)?.[1]
+  if (!name) return undefined
+  const args = /<command-args>([^<]*)<\/command-args>/i.exec(plain)?.[1]?.trim()
+
+  return [name.startsWith('/') ? name : `/${name}`, args].filter(Boolean).join(' ')
+}
+
 export const messageTitle = (text: string): string => {
   const plain = text.replace(PASTED, '')
   const line = plain.split('\n').map(l => l.trim()).find(l => l !== '') ?? ''
@@ -302,15 +339,18 @@ export const unresolvedKeys = (actions: Action[]): Set<string> => {
 
 // Main's current step: the one in progress, leaving out steps held open only by
 // helpers still running after Main's reply ended (Main has moved on from those).
+// The step at work: in progress, not held for a helper, and not one a stopped reply left
+// (that has an end; a plan update that starts it again clears it).
 export const currentStep = (steps: Step[], held: number[] = []): number =>
-  steps.findIndex((s, i) => s.status === 'in_progress' && !held.includes(i))
+  steps.findIndex((s, i) => s.status === 'in_progress' && s.endedAt === undefined && !held.includes(i))
 
 // A step left in progress by a reply that was stopped or failed: its clock stopped
-// when the reply ended (it has an end but isn't completed), and nothing runs in it.
+// when the reply ended (it has an end but isn't completed), and nothing runs in it. It
+// stays Stopped when a later turn the app started reopens the task.
 export const isStepStopped = (s: Snap, i: number): boolean => {
   const st = s.steps[i]
 
-  return st?.status === 'in_progress' && st.endedAt !== undefined && s.endedAt !== undefined && !(s.heldSteps ?? []).includes(i)
+  return st?.status === 'in_progress' && st.endedAt !== undefined && !(s.heldSteps ?? []).includes(i)
 }
 
 // "Stopped (error)" or "Stopped (refused)" for a reply that ended on an API error or a

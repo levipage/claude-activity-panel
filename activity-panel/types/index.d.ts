@@ -96,6 +96,8 @@ export type Summary = {
   used: string[]
   /** The reply ended on an API error or a refusal, not with its work done. */
   failed?: boolean
+  /** Time with nothing at work between the task's turns: left out of its time. */
+  idleMs?: number
   /**
    * How much of a limit the task used, in percentage points: the 5-hour window, else a
    * spending cap (`limitKind` as the engine names it). Absent when unknown or when the
@@ -131,6 +133,18 @@ export type Snap = {
    * API error ('error'), or a refusal ('refusal'). Absent for a normal end.
    */
   endReason?: 'aborted' | 'error' | 'refusal'
+  /**
+   * Time with nothing at work between the task's end and a turn the app started for Main
+   * later (on a subchat's or helper's note), which reopened it. Left out of its time.
+   */
+  idleMs?: number
+  /**
+   * Background jobs (ids) already running when this task started: still listed, but they
+   * don't keep this task "Running in background" or add to its time.
+   */
+  bgCarried?: string[]
+  /** When such a turn reopened the task: only steps started since are ticked off at its end. */
+  reopenedAt?: number
   steps: Step[]
   planNote?: string
   actions: Action[]
@@ -225,6 +239,8 @@ export type SubchatState = {
   endedAt?: number
   /** When this state was published. */
   at: number
+  /** Taken from the app's note in this chat, not published by the subchat itself. */
+  byNote?: true
 }
 
 /** A chat this chat started (the app's start_session), as the main chat keeps it. */

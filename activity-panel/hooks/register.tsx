@@ -40,6 +40,9 @@ import {
   iconFor,
   inFlightText,
   workEndedAt,
+  workFrom,
+  reopenTask,
+  slashCommand,
   isCodePath,
   isHelperActive,
   isMachine,
@@ -653,6 +656,7 @@ async function finishTask($: EngineInterface, reason?: EndReason) {
         title: s.title ?? 'Task',
         startedAt: s.startedAt,
         endedAt: t,
+        idleMs: s.idleMs,
         files: s.files.filter(f => f.isChanged && !isTempPath(f.path)).length,
         agents: s.agents.length,
         tokens: s.usage.tokens,
@@ -663,7 +667,8 @@ async function finishTask($: EngineInterface, reason?: EndReason) {
         unresolved,
         fixed,
         used: s.inPlay.map(p => `${p.kind} ${p.name}`),
-        failed: reason === 'error' || reason === 'refusal' || undefined,
+        // A reply that failed stays failed when a later turn reopened the task.
+        failed: reason === 'error' || reason === 'refusal' || s.summary?.failed || undefined,
         ...taskDetails(s, chat),
       }
 
@@ -679,7 +684,7 @@ async function finishTask($: EngineInterface, reason?: EndReason) {
             ),
             heldSteps: s.heldSteps,
           }
-        : tickOff(s, t)
+        : tickOff(s, t, s.reopenedAt)
 
       return {
         ...s,
@@ -915,12 +920,21 @@ async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
       for (const n of notes) {
         const c = next.find(x => x.id === n.id)
         if (c?.state && c.state.at >= n.state.at) continue
+        // The row already shows that turn finished, with its real times (the subchat
+        // published them): the app's note, read later (Main was busy), brings only its
+        // report and how it ended, never a later end or a lost start.
+        const old = c?.state
+        if (c && old && !old.byNote && old.status !== 'working' && old.status !== 'waiting' && old.since > 0 && old.endedAt !== undefined) {
+          const kept: SubchatState = { ...old, status: n.state.status, line: n.state.line || old.line, at: n.state.at }
+          next = next.map(x => (x.id === n.id ? { ...x, state: kept } : x))
+          continue
+        }
         // The turn the note ends began when Main messaged it (a working state), or, with
         // no state yet, when it was started. A turn after an earlier note whose start the
         // panel didn't see has no time (since 0), never one counted from the subchat's
         // first start, days back. One found in the conversation has none either.
         const since = !c ? t : c.isUntimed ? 0 : !c.state ? c.startedAt : c.state.status === 'working' || c.state.status === 'waiting' ? (c.state.since ?? 0) : 0
-        const state: SubchatState = { ...(c?.state ?? {}), ...n.state, since, endedAt: t }
+        const state: SubchatState = { ...(c?.state ?? {}), ...n.state, since, endedAt: t, byNote: true }
         next = c ? next.map(x => (x.id === n.id ? { ...x, state } : x)) : [...next, { id: n.id, title: n.title || 'Subchat', startedAt: t, state }]
       }
 
@@ -1085,6 +1099,10 @@ async function pollAgents($: EngineInterface) {
     await writeDebug($)
 }
 
+// When the app last said the session went idle (cleared when it is busy or waiting).
+let idleSince: number | undefined
+const IDLE_CLOSE_MS = 5000
+
 async function tick($: EngineInterface) {
     const t = await $.clock.now()
     const s = await read($, snap)
@@ -1104,6 +1122,18 @@ async function tick($: EngineInterface) {
       await update($, nowAtom, () => t)
     }
     if (s.startedAt === undefined || s.isDemo) return
+    // A backstop: the app has said the session is idle (no turn, no background agent) for
+    // a few seconds, yet the task is still open. Its end never reached the panel (a reload
+    // mid-turn, a Stop during a compaction), so it would read Working for good and take in
+    // the person's next message. Close it as stopped: its steps aren't claimed done.
+    if (s.endedAt === undefined && idleSince !== undefined && t - idleSince >= IDLE_CLOSE_MS) {
+      idleSince = undefined
+      await update($, snap, x => (x.compactingSince !== undefined ? { ...x, compactingSince: undefined } : x))
+      await finishTask($, 'aborted').catch(() => undefined)
+      await publishSelf($, true).catch(() => undefined)
+
+      return
+    }
     if (s.endedAt !== undefined) {
       // Main's reply is done, but background agents may still be at work, or start
       // (or be found after a reload): keep checking. Every 2 s while one runs, else 5 s.
@@ -1187,6 +1217,10 @@ export const register: Register = on => {
         const kept = storedRecent.filter(r => !isMachine(r.title))
         await update($, recent, () => kept)
       }
+      // A load starts idle without saying so: if the session is idle now, a task left open
+      // (a reload mid-turn) is closed by the backstop in tick.
+      const info = await $.session.info().catch(() => undefined)
+      if (info?.state?.status === 'idle') idleSince = await $.clock.now()
       $.clock.every(1000, () => {
         void tick($).catch(() => undefined)
       })
@@ -1301,6 +1335,8 @@ export const register: Register = on => {
 
       return out
     }
+    // Main is at work: an idle report from before doesn't close this task.
+    idleSince = undefined
     // A message with only an image (a screenshot) reaches turn.start with no text, as a
     // continuation does; prompt.submit noted whether the person sent one. Taken once.
     const noted = imagesOnly
@@ -1329,15 +1365,31 @@ export const register: Register = on => {
       }
       const images = noted && t - imagesAt <= IMAGES_FRESH_MS ? noted : 0
       const s = await read($, snap)
-      // A message the app or a background job sent (<task-notification>,
-      // <system-reminder>, ...) is not a task of the person's: leave it out.
-      if (isMachine(e.text)) return out
       // A compaction owns its own timing: a turn during it, or the /compact prompt
       // arriving just after it finished, is part of it, not a new task.
       if (s.compactingSince !== undefined) return out
-      if (s.isCompaction && s.endedAt !== undefined && t - s.endedAt < 15_000 && COMPACT_TITLE.test(e.text)) return out
+      // A message the app or a background job sent (<task-notification>, a subchat's
+      // note, ...) is not a new task, but Main is at work on it: the task it follows opens
+      // again, so the panel shows Main working and records what it does.
+      // After a compaction (which keeps its own title and time) it starts a task titled
+      // "Continuing" instead, so Main is still seen at work. With no task yet, or demo
+      // data, it is left out (the app sends such notes on its own, e.g. as mods load).
+      // A slash command the person typed comes in the app's tags but is theirs: a message
+      // like any other, titled by the command.
+      const command = slashCommand(e.text)
+      const text = command ?? e.text
+      const isApp = command === undefined && isMachine(e.text)
+      if (isApp) {
+        if (s.startedAt === undefined || s.isDemo) return out
+        if (!(s.isCompaction && s.endedAt !== undefined)) {
+          await update($, snap, x => reopenTask(x, t))
+
+          return out
+        }
+      }
+      if (!isApp && s.isCompaction && s.endedAt !== undefined && t - s.endedAt < 15_000 && COMPACT_TITLE.test(text)) return out
       // A new task replaces the last one, and always replaces demo data.
-      const isMessage = e.text !== '' || images > 0
+      const isMessage = isApp || text !== '' || images > 0
       if (s.startedAt === undefined || s.isDemo || (s.endedAt !== undefined && isMessage)) {
         let model: string | undefined
         try {
@@ -1378,10 +1430,12 @@ export const register: Register = on => {
           // Where the title is cut is the panel's job: it wraps to two lines at the
           // pane's current width and ends in "…" only past that. 300 characters is
           // only a safety net for a very long first message, never the visible limit.
-          title: redact(firstLine(messageTitle(e.text) || (images ? `Sent ${images === 1 ? 'an image' : `${images} images`}` : 'Continuing'), 300)),
+          title: redact(firstLine((isApp ? '' : messageTitle(text)) || (images ? `Sent ${images === 1 ? 'an image' : `${images} images`}` : 'Continuing'), 300)),
           // Background work outlives the message that started it: carry it over.
           background: s.isDemo ? undefined : s.background,
           bgTimes: s.isDemo ? undefined : s.bgTimes,
+          // ...but it doesn't keep this task open.
+          bgCarried: s.isDemo || !s.background?.length ? undefined : s.background.map(b => b.id),
           startedAt: t,
           mainModel: model,
           // The session's settings stay: the prompt's hook reported them just before this
@@ -1430,7 +1484,10 @@ export const register: Register = on => {
   // A model request: observe it and pass the stream through untouched.
   // A reply that stopped at max_tokens ran out of output room: flag that agent.
   on('turn.step', async function* ($, e, next) {
-    if (e.agentId === undefined) await noteStep($, e.model, e.effort).catch(() => undefined)
+    if (e.agentId === undefined) {
+      idleSince = undefined
+      await noteStep($, e.model, e.effort).catch(() => undefined)
+    }
     const response = yield* next(e)
     // Count tokens as each request answers, so the figures move while a task runs.
     const used = (response as { usage?: UsageCounts } | undefined)?.usage
@@ -1661,6 +1718,7 @@ export const register: Register = on => {
     try {
       const t = await $.clock.now()
       debugRaw.state = { status: e.status, waitingFor: e.status === 'waiting' ? e.waitingFor : undefined, at: new Date(t).toISOString() }
+      idleSince = e.status === 'idle' ? t : undefined
       if (e.status !== 'waiting') {
         // The session moved on, so its requests are answered. Demo data is left alone.
         await update($, snap, s => (s.waiting.length && !s.isDemo ? { ...s, waiting: [] } : s))
@@ -2100,7 +2158,8 @@ export const register: Register = on => {
             name: 'Main',
             model: s.mainModel,
             status: !isRunning ? 'done' : s.waiting.some(w => !w.agentId) ? 'waiting' : 'working',
-            startedAt: s.startedAt,
+            // Its time is work only, as the task's.
+            startedAt: workFrom(s),
             endedAt: s.endedAt,
             tokens: s.usage.mainTokens,
             color: 0,
@@ -2131,7 +2190,7 @@ export const register: Register = on => {
           <Text bold color={waiting.length ? C.amber : isRunning || isBackground ? C.blue : isDone ? C.sage : C.inactive}>
             {waiting.length ? `${waiting.length} need you` : isRunning ? 'Working' : isBackground ? 'In background' : isDone ? 'Done' : 'Idle'}
           </Text>
-          {s.startedAt !== undefined && clock('widget', s.startedAt, s.endedAt)}
+          {s.startedAt !== undefined && clock('widget', workFrom(s), s.endedAt)}
         </Box>
       )
     }
@@ -2181,10 +2240,10 @@ export const register: Register = on => {
                     {inFlight}
                   </Text>
                 </Box>
-                <Box flexShrink={0}>{clock('task-bg', s.startedAt ?? t, undefined, { color: C.sub })}</Box>
+                <Box flexShrink={0}>{clock('task-bg', s.startedAt !== undefined ? workFrom(s) : t, undefined, { color: C.sub })}</Box>
               </Box>
             ) : s.startedAt !== undefined ? (
-              clock(isDone ? 'task-done' : 'task', s.startedAt, isDone ? workEndedAt(s) ?? s.endedAt : undefined, { color: C.sub, suffix: ' elapsed' })
+              clock(isDone ? 'task-done' : 'task', workFrom(s), isDone ? workEndedAt(s) ?? s.endedAt : undefined, { color: C.sub, suffix: ' elapsed' })
             ) : (
               ''
             )}
@@ -3015,7 +3074,9 @@ export const register: Register = on => {
     const overlapped = (r: Summary) => allRecent.some(o => o.startedAt !== r.startedAt && o.startedAt < r.endedAt && o.endedAt > r.startedAt)
     const showTaskTokens = cols >= 44
     const taskTokW = Math.max(0, ...recentList.map(r => (r.tokens ? agentTokensText(r.tokens).length : 0)))
-    const taskTimeW = Math.max(4, ...recentList.map(r => fmt(r.endedAt - r.startedAt).length))
+    // A task's time is work only: gaps before a later turn the app started are left out.
+    const taskMs = (r: Summary) => r.endedAt - r.startedAt - (r.idleMs ?? 0)
+    const taskTimeW = Math.max(4, ...recentList.map(r => fmt(taskMs(r)).length))
     const openTasks = new Set(p.openTasks ?? [])
     const recentBody = () => (
       <Box flexDirection="column">
@@ -3059,7 +3120,7 @@ export const register: Register = on => {
                   ) : null}
                   <Box width={taskTimeW + 1} flexShrink={0} justifyContent="flex-end">
                     <Text mono color={C.sub} wrap="clip">
-                      {fmt(r.endedAt - r.startedAt)}
+                      {fmt(taskMs(r))}
                     </Text>
                   </Box>
                 </Box>
@@ -3483,10 +3544,10 @@ export const register: Register = on => {
     // still run; once all have ended, it stops at the last one's end.
     const elapsed =
       (isRunning || bandInFlight) && Client ? (
-        <Client key="clk-band" module="./clock.tsx" props={{ from: s.startedAt, now: t, color: B.elapsed, bold: false, dim: false, suffix: null }} />
+        <Client key="clk-band" module="./clock.tsx" props={{ from: workFrom(s), now: t, color: B.elapsed, bold: false, dim: false, suffix: null }} />
       ) : (
         <Text mono color={B.elapsed}>
-          {fmt((isRunning || bandInFlight ? t : workEndedAt(s) ?? s.endedAt ?? t) - s.startedAt)}
+          {fmt((isRunning || bandInFlight ? t : workEndedAt(s) ?? s.endedAt ?? t) - workFrom(s))}
         </Text>
       )
 
