@@ -76,7 +76,7 @@ import {
   withContext,
 } from './core'
 import type { VerifyKind } from './core'
-import { briefKey, fromHistory, fromTranscript, mergeFound, parseNotes, parseStarted, prune, findSelf, START_TOOL, stateOf, utf8Length } from './subchats'
+import { briefKey, fromHistory, fromTranscript, mergeFound, messagedId, parseNotes, parseStarted, prune, findSelf, START_TOOL, stateOf, utf8Length } from './subchats'
 import type { Briefs, Scan, States } from './subchats'
 
 // Observe-only by design: every tool call goes ahead first and is recorded
@@ -825,6 +825,21 @@ async function recordStarted($: EngineInterface, input: Record<string, unknown>,
   await $.store.set('subchat-briefs', { ...briefs, [started.id]: { brief, at: t } }).catch(() => undefined)
 }
 
+// Main sent a subchat a message (see messagedId): it is at work again, timed from now,
+// with what Main asked as its line. Without this, a subchat that doesn't publish its own
+// state kept its last "finished a turn" note (Done) until the next one arrived.
+async function recordMessaged($: EngineInterface, id: string, input: Record<string, unknown>) {
+  const t = await $.clock.now()
+  const summary = redact(firstLine(str(input.summary), 200))
+  await update($, subchatsAtom, l =>
+    l.map(c =>
+      c.id === id
+        ? { ...c, state: { ...(c.state ?? {}), status: 'working' as const, since: t, at: t, endedAt: undefined, line: summary || c.state?.line || '' } }
+        : c,
+    ),
+  )
+}
+
 // At session start: subchats this chat started before the panel watched it (an older
 // version, or before a reload), from its own conversation. Only ones the panel doesn't
 // list yet are added, and a state only where it has none: what it saw live is newer.
@@ -900,8 +915,11 @@ async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
       for (const n of notes) {
         const c = next.find(x => x.id === n.id)
         if (c?.state && c.state.at >= n.state.at) continue
-        // One found in the conversation has no start time (since 0: no time shown).
-        const since = c?.state?.since ?? (c?.isUntimed ? 0 : c?.startedAt) ?? t
+        // The turn the note ends began when Main messaged it (a working state), or, with
+        // no state yet, when it was started. A turn after an earlier note whose start the
+        // panel didn't see has no time (since 0), never one counted from the subchat's
+        // first start, days back. One found in the conversation has none either.
+        const since = !c ? t : c.isUntimed ? 0 : !c.state ? c.startedAt : c.state.status === 'working' || c.state.status === 'waiting' ? (c.state.since ?? 0) : 0
         const state: SubchatState = { ...(c?.state ?? {}), ...n.state, since, endedAt: t }
         next = c ? next.map(x => (x.id === n.id ? { ...x, state } : x)) : [...next, { id: n.id, title: n.title || 'Subchat', startedAt: t, state }]
       }
@@ -1800,6 +1818,9 @@ export const register: Register = on => {
       const said = 'text' in result ? str(result.text) : ''
       await recordStarted($, e as unknown as Record<string, unknown>, said).catch(() => undefined)
     }
+    // Main sent one of its subchats a message: it is at work again.
+    const messaged = e.agentId === undefined && !('deny' in result && result.deny !== undefined) ? messagedId(String(e.tool), e as unknown as Record<string, unknown>) : undefined
+    if (messaged) await recordMessaged($, messaged, e as unknown as Record<string, unknown>).catch(() => undefined)
     try {
       const id = e.tool_use_id
       const started = id ? startedById.get(id) : undefined
@@ -2647,7 +2668,9 @@ export const register: Register = on => {
     }
     const chatSince = (c: Subchat) => c.state?.since ?? c.startedAt
     // One found in the conversation has no time until it publishes its own state.
-    const chatTimed = (c: Subchat) => !c.isUntimed || (c.state?.since ?? 0) > 0
+    // With a state, only one whose turn start is known (since > 0): a later turn the
+    // panel didn't see begin shows no time rather than one from the subchat's first start.
+    const chatTimed = (c: Subchat) => (c.state ? (c.state.since ?? 0) > 0 : !c.isUntimed)
     const chatTime = (c: Subchat) => (chatTimed(c) ? fmt((c.state?.endedAt ?? t) - chatSince(c)) : '')
     const chatTimeW = Math.max(agentTimeW, ...chats.map(c => chatTime(c).length + 1))
     const chatTokW = Math.max(4, ...chats.map(c => (c.state?.tokens ? agentTokensText(c.state.tokens).length : 0)))

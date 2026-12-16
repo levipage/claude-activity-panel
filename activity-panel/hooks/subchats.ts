@@ -56,6 +56,15 @@ export const parseNotes = (text: string, now: number): { id: string; title: stri
   return out
 }
 
+// A message Main sends one of its subchats: SendMessage (or the app's send_message) to
+// its local_ id. Undefined for any other tool or recipient.
+export const messagedId = (tool: string, input: Record<string, unknown>): string | undefined => {
+  if (tool !== 'SendMessage' && !/send_message$/.test(tool)) return undefined
+  const to = str(input.to) || str(input.session_id) || str(input.sessionId)
+
+  return /^local_[0-9a-f-]{8,}$/i.test(to) ? to : undefined
+}
+
 // The rows of this chat's own conversation, as far as this file reads them.
 export type HistoryRow = { role: string; text: string; toolUses?: { tool: string; input?: Record<string, unknown>; text?: string }[] }
 
@@ -89,7 +98,9 @@ class Found {
       // A note can be the first word of a subchat started further back than what was read:
       // its start time is unknown, whatever the note's.
       const c = this.byId.get(n.id) ?? { id: n.id, title: n.title || 'Subchat', ...this.stamp() }
-      const timed = at !== undefined && !c.isUntimed
+      // Timed from the start only for its first turn: a later note's turn began at a
+      // message this read doesn't see, so it has no time (since 0), never days' worth.
+      const timed = at !== undefined && !c.isUntimed && !c.state
       this.byId.set(n.id, { ...c, state: { ...n.state, since: timed ? c.startedAt : 0, endedAt: at ?? 0 } })
     }
   }
