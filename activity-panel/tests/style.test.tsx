@@ -69,11 +69,20 @@ const draw = async ($: any, on: any, demo: string): Promise<Node[]> => {
 
 // The demo shows every section these rules check, Devices included.
 test('style: the demo draws Devices, its alert summary and state words', async ($, on) => {
-  const texts = await draw($, on, '')
+  engine(on)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'activity-demo', args: '' } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' } as never)
+  const texts = ((await ui.findAll({ type: 'Text' })) as Node[]).map(x => ({ ...x, text: x.text.trim() }))
   const at = texts.findIndex(x => x.text === 'Devices')
   expect(at).toBeGreaterThan(-1)
   expect(texts[at + 1]).toMatchObject({ text: '1 needs you', props: { color: '#FFBE58' } })
-  expect(texts.filter(x => x.text === 'Connected' || x.text === 'Tap Allow').map(x => `${x.text} ${x.props.color}`)).toEqual(['Connected #95AA98', 'Tap Allow #FFBE58'])
+  // Folded by default: no rows until it's opened.
+  expect(texts.some(x => x.text === 'Connected' || x.text === 'Tap Allow')).toBe(false)
+  await ui.press({ key: 'sec-devices' } as never)
+  const open = ((await ui.findAll({ type: 'Text' })) as Node[]).map(x => ({ ...x, text: x.text.trim() }))
+  expect(open.filter(x => x.text === 'Connected' || x.text === 'Tap Allow').map(x => `${x.text} ${x.props.color}`)).toEqual(['Connected #95AA98', 'Tap Allow #FFBE58'])
+  expect(open.filter(x => x.text.startsWith('Pixel 11') || x.text.startsWith('Living room TV')).map(x => x.props.color)).toEqual(['#A8A8A7', '#A8A8A7'])
 })
 
 for (const demo of scenes) {

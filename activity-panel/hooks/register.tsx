@@ -3523,8 +3523,8 @@ export const register: Register = on => {
     // Devices: what adb sees on this computer, once this chat has used adb. Each device's
     // state in the Status column: Connected (sage), Tap Allow or Offline (amber: the person
     // has to act), Dropped (finished gray, kept until the task ends). The summary is the
-    // count in gray, or "1 needs you" alone in amber; open by default, and the person's
-    // fold is kept apart while a device needs them, so folding a plain list never hides it.
+    // count in gray, or "1 needs you" alone in amber, which shows on the heading folded.
+    // Folded by default in every state; the person's choice is kept.
     const devicesFold = () => {
       if (!devices.length) return ''
       const sum = devicesSummary(devices)
@@ -3534,7 +3534,7 @@ export const register: Register = on => {
           {devices.map(d => (
             <Box key={`dev-${d.serial}`} gap={2} justifyContent="space-between">
               <Box flexShrink={1} minWidth={0}>
-                <Text color={d.state === 'gone' ? DONE.text : C.text} wrap="truncate-end">
+                <Text color={d.state === 'gone' ? DONE.text : C.sub} wrap="truncate-end">
                   {d.name}
                   {d.how !== 'Emulator' ? <Text color={C.sub}>{` · ${d.how}`}</Text> : ''}
                 </Text>
@@ -3550,7 +3550,7 @@ export const register: Register = on => {
         </Box>
       )
 
-      return fold('devices', 'Devices', sum.text, true, body, undefined, false, sum.isAlert ? 'devices-alert' : 'devices', sum.isAlert ? C.amber : undefined)
+      return fold('devices', 'Devices', sum.text, false, body, undefined, false, 'devices', sum.isAlert ? C.amber : undefined)
     }
 
     // ---- assemble per state (Working / Done / Idle) ----
