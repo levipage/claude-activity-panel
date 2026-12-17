@@ -1,0 +1,22 @@
+# Activity panel: working on it
+
+The mod lives in `activity-panel/` (the only folder the plugin installs). This file, `.claude/` and `tools/` are for working on the panel and never ship to people who install it.
+
+## Visual language
+
+Check every look change against this before any mockup, and say in the message which rules it follows and where it breaks one. Details are in `activity-panel/SPEC.md` (Colour, Type hierarchy, Rendering rules, Section headings).
+
+- **Colour means status, and only status words carry it.** Blue #7DBDFF working or running (live). Sage #95AA98 done or fine. Amber #FFBE58 waiting on the person or needs a look. Red #FF8986 failed, stopped, cut off. Gray pending or finished.
+- **Identity colours are for names only.** Main is apricot #D7AE8E; helpers take the ten muted colours in turn. Never use them for a state, and never a status colour for a name.
+- **Text:** white #ECEBE8 for what matters now; secondary gray #A8A8A7 for sub-lines and details ("· Opus", "As of Claude's last reply"); finished rows dim to #969696. Sub-labels (Status, Changed) differ by weight, never by colour.
+- **Section summaries** (right of a heading) are secondary gray. A summary takes a status colour only when the whole summary is the alert ("2 failed" red, "Changes after tests" amber); never colour a normal count, and never mix two colours in one summary.
+- **Columns:** a row's state goes in the shared Status column (left-aligned, the same place as Working, Done, Running), and times in the time column after it. Keep state words short: the Status column widens for every section to fit the longest.
+- **Type:** the app's font everywhere; monospace (Consolas) only for clocks, numbers, commands and paths. Four levels: status title, section headings (heading size, semibold), rows (body), sub-labels (body, semibold gray).
+- **Marks:** no emoji, no dots or outlines around things, fold arrows ⯈ ⯆ only on sections that expand.
+- **New colours** need a reason and go into the palette in `hooks/register.tsx` and the list in `tests/style.test.tsx`; the style tests fail on any colour not listed.
+
+## Mockups
+
+- Draw mockups with the preview tool so existing sections look exactly as they do: `node D:/Claude/Skills/skills/mod-lessons/mod-preview/preview.js tools/preview/showcase.js 1180 [view ...]`. For a section that isn't built yet, render a scratch copy of the mod with a stub section; don't hand-draw the panel in HTML.
+- Show the whole panel with the sections around the change open, so it can be compared.
+- Open the result in Chrome and wait for an OK before touching the mod's code.
