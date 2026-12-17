@@ -67,6 +67,15 @@ const draw = async ($: any, on: any, demo: string): Promise<Node[]> => {
   return ((await ui.findAll({ type: 'Text' })) as Node[]).map(x => ({ ...x, text: x.text.replace(/​/g, '').trim() }))
 }
 
+// The demo shows every section these rules check, Devices included.
+test('style: the demo draws Devices, its alert summary and state words', async ($, on) => {
+  const texts = await draw($, on, '')
+  const at = texts.findIndex(x => x.text === 'Devices')
+  expect(at).toBeGreaterThan(-1)
+  expect(texts[at + 1]).toMatchObject({ text: '1 needs you', props: { color: '#FFBE58' } })
+  expect(texts.filter(x => x.text === 'Connected' || x.text === 'Tap Allow').map(x => `${x.text} ${x.props.color}`)).toEqual(['Connected #95AA98', 'Tap Allow #FFBE58'])
+})
+
 for (const demo of scenes) {
   const name = demo || 'multi'
 

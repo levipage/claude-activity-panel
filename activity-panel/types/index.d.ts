@@ -243,6 +243,19 @@ export type SubchatState = {
   byNote?: true
 }
 
+/** A device adb sees: 'on' connected, 'ask' needs a tap on it, 'dead' offline, 'gone' dropped. */
+export type DeviceState = 'on' | 'ask' | 'dead' | 'gone'
+
+export type Device = {
+  serial: string
+  name: string
+  /** How it's connected: USB, Wi-Fi or Emulator. */
+  how: string
+  state: DeviceState
+  /** When it left adb's list (state 'gone'). */
+  goneAt?: number
+}
+
 /** A chat this chat started (the app's start_session), as the main chat keeps it. */
 export type Subchat = {
   /** The app's session id (local_…). */
@@ -291,6 +304,8 @@ declare module 'claude-code' {
       subchats: Shaped<Subchat[]>
       /** This chat's own app session id, once it recognised itself as a subchat. */
       self: string
+      /** What adb sees, once this chat has used adb. */
+      devices: Device[]
     }
   }
 }
