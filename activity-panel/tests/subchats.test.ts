@@ -72,6 +72,23 @@ test('stateOf: waiting on the person, working on a step, then done with its repo
   expect(stateOf(snapOf({}), '', 1)).toBeUndefined() // no task yet
 })
 
+test('stateOf: its reply ended but its background jobs run: Running, then Done when they end', () => {
+  const base = { startedAt: 100, endedAt: 900, mainModel: 'claude-opus-5-5', usage: { limits: [], tokens: 63_000, cachedTokens: 0, mainTokens: 0 } }
+  const jobs = [
+    { id: 'b1', type: 'shell', label: 'npm run dev' },
+    { id: 'b2', type: 'shell', label: 'adb logcat' },
+  ] as Snap['background']
+  const running = stateOf(snapOf({ ...base, background: jobs, bgTimes: { b1: { startedAt: 500 }, b2: { startedAt: 600 } } }), 'Moved the settings.', 1000)
+  expect(running).toMatchObject({ status: 'running', line: '2 commands in background', since: 100 })
+  expect(running?.endedAt).toBeUndefined()
+  // A job an earlier task left running doesn't keep it Running.
+  const carried = stateOf(snapOf({ ...base, background: jobs, bgCarried: ['b1', 'b2'] }), 'Moved the settings.', 1000)
+  expect(carried?.status).toBe('done')
+  // Both ended: Done, with its report, ended when the last job did.
+  const ended = stateOf(snapOf({ ...base, background: jobs, bgTimes: { b1: { startedAt: 500, endedAt: 1200, ended: 'completed' }, b2: { startedAt: 600, endedAt: 1500, ended: 'completed' } } }), 'Moved the settings.', 1600)
+  expect(ended).toMatchObject({ status: 'done', line: 'Moved the settings.', endedAt: 1500 })
+})
+
 test('fromHistory: earlier start_session results and the notes that followed', () => {
   const OTHER = 'local_22222222-3333-4444-5555-666666666666'
   const rows = [

@@ -224,8 +224,9 @@ export type BgTime = { startedAt: number; endedAt?: number; ended?: string }
 export type SubchatState = {
   /** waiting: something is open in it for the person (a permission prompt, a question).
    *  replied: its reply ended asking the person something (the app's note says it waits
-   *  on the user); nothing is open in it, so it isn't Waiting. */
-  status: 'working' | 'waiting' | 'replied' | 'done' | 'failed' | 'stopped'
+   *  on the user); nothing is open in it, so it isn't Waiting.
+   *  running: its reply ended, but background jobs it started are still going. */
+  status: 'working' | 'running' | 'waiting' | 'replied' | 'done' | 'failed' | 'stopped'
   /** The model's short name ("Opus"). */
   model?: string
   /** Its plan's progress: the step it is on (1-based) of how many. */

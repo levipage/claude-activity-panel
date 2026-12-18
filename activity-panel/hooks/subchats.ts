@@ -9,7 +9,7 @@
 // Pure functions only; register.tsx does the reading and writing.
 
 import type { Snap, Subchat, SubchatState } from '../types'
-import { firstLine, modelName, redact, workFrom } from './core'
+import { firstLine, inFlightText, modelName, redact, workEndedAt, workFrom } from './core'
 
 export const START_TOOL = 'mcp__ccd_session__start_session'
 
@@ -243,9 +243,14 @@ export const stateOf = (s: Snap, report: string, now: number): SubchatState | un
 
     return { ...base, status: 'working', step, line: last ?? stepTitle ?? s.title ?? '' }
   }
+  // Its reply ended, but background jobs it started run on (its own header reads "Running
+  // in background"): still at work, not Done.
+  const inFlight = inFlightText(s)
+  if (inFlight) return { ...base, status: 'running', line: `${inFlight} in background` }
   const status = s.endReason === 'aborted' ? 'stopped' : s.endReason ? 'failed' : 'done'
 
-  return { ...base, status, endedAt: s.endedAt, line: report || s.title || '' }
+  // Ended when its last background job did, if that was after the reply.
+  return { ...base, status, endedAt: workEndedAt(s) ?? s.endedAt, line: report || s.title || '' }
 }
 
 // Entries older than this are dropped whenever the store is written.

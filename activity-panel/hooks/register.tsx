@@ -925,6 +925,9 @@ async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
       for (const n of notes) {
         const c = next.find(x => x.id === n.id)
         if (c?.state && c.state.at >= n.state.at) continue
+        // Its reply ended (the note) while its background jobs run: it says so itself, and
+        // publishes Done with its report once they end. The note would read Done too soon.
+        if (c?.state?.status === 'running' && !c.state.byNote) continue
         // The row already shows that turn finished, with its real times (the subchat
         // published them): the app's note, read later (Main was busy), brings only its
         // report and how it ended, never a later end or a lost start.
@@ -938,7 +941,7 @@ async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
         // no state yet, when it was started. A turn after an earlier note whose start the
         // panel didn't see has no time (since 0), never one counted from the subchat's
         // first start, days back. One found in the conversation has none either.
-        const since = !c ? t : c.isUntimed ? 0 : !c.state ? c.startedAt : c.state.status === 'working' || c.state.status === 'waiting' ? (c.state.since ?? 0) : 0
+        const since = !c ? t : c.isUntimed ? 0 : !c.state ? c.startedAt : c.state.status === 'working' || c.state.status === 'running' || c.state.status === 'waiting' ? (c.state.since ?? 0) : 0
         const state: SubchatState = { ...(c?.state ?? {}), ...n.state, since, endedAt: t, byNote: true }
         next = c ? next.map(x => (x.id === n.id ? { ...x, state } : x)) : [...next, { id: n.id, title: n.title || 'Subchat', startedAt: t, state }]
       }
@@ -2854,7 +2857,7 @@ export const register: Register = on => {
           ? []
           : chatsKept
     // No word from it yet (just started, or a chat that publishes nothing): shown as started.
-    const chatActive = (c: Subchat) => !c.state || c.state.status === 'working' || c.state.status === 'waiting'
+    const chatActive = (c: Subchat) => !c.state || c.state.status === 'working' || c.state.status === 'running' || c.state.status === 'waiting'
     const chatStatus = (c: Subchat): { text: string; color: string } => {
       switch (c.state?.status) {
         case undefined:
@@ -2866,6 +2869,9 @@ export const register: Register = on => {
           return { text: 'Replied', color: C.text }
         case 'working':
           return { text: 'Working', color: C.blue }
+        // Its reply ended; background jobs it started still run.
+        case 'running':
+          return { text: 'Running', color: C.blue }
         case 'failed':
           return { text: 'Failed', color: C.red }
         case 'stopped':
