@@ -101,3 +101,42 @@ export const devicesSummary = (list: Device[]): { text: string; isAlert: boolean
 
   return { text: [on ? `${on} connected` : '', gone ? `${gone} dropped` : ''].filter(Boolean).join(' · '), isAlert: false }
 }
+
+// The devices one command works on: `-s <serial>` (each adb call in it), ANDROID_SERIAL
+// set in it, the address `adb connect` names (port 5555 when none), or, with no device
+// named, the only device connected (-d the only USB one, -e the only emulator). None
+// when it can't tell: never a guess between several.
+export const adbTargets = (cmd: string, devices: Device[]): string[] => {
+  const named = new Set<string>()
+  for (const m of cmd.matchAll(/(?:^|\s)-s\s+["']?([^\s"';|&]+)/g)) named.add(m[1]!)
+  for (const m of cmd.matchAll(/ANDROID_SERIAL\s*=\s*["']?([^\s"';|&]+)/g)) named.add(m[1]!)
+  for (const m of cmd.matchAll(/\badb(?:\.exe)?["']?\s+connect\s+["']?([^\s"';|&]+)/gi)) named.add(m[1]!.includes(':') ? m[1]! : `${m[1]}:5555`)
+  if (named.size) return [...named]
+  const on = devices.filter(d => d.state === 'on' || d.state === 'ask')
+  const only = (list: Device[]) => (list.length === 1 ? [list[0]!.serial] : [])
+  if (/\badb(?:\.exe)?["']?\s+-d\b/i.test(cmd)) return only(on.filter(d => d.how === 'USB'))
+  if (/\badb(?:\.exe)?["']?\s+-e\b/i.test(cmd)) return only(on.filter(d => d.how === 'Emulator'))
+
+  return only(on)
+}
+
+// What a command did to a device, as its row's second line: the adb call with its path
+// and device choice left out ("adb install app-debug.apk"), or the script that ran adb.
+export const adbLabel = (cmd: string): string => {
+  const m = cmd.match(/(?:[A-Za-z]:)?[^\s"'|;&]*?\badb(?:\.exe)?["']?((?:\s+[^|;&\n]*)?)/i)
+  if (m) {
+    const rest = (m[1] ?? '').replace(/(^|\s)-s\s+\S+/g, ' ').replace(/(^|\s)-[de](?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim()
+    return rest ? `adb ${rest}` : 'adb'
+  }
+  const script = cmd.match(/[^\s"'\\/]+\.(?:ps1|sh|js|py|bat|cmd)\b/i)
+
+  return script ? script[0] : cmd.trim().split('\n')[0]!
+}
+
+// How long ago, in the largest whole unit: "just now", "2m ago", "1h ago". No seconds:
+// outside a running task the panel redraws once a minute, so "40s ago" would go stale.
+export const agoText = (ms: number): string => {
+  const s = Math.max(0, Math.floor(ms / 1000))
+
+  return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86_400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86_400)}d ago`
+}

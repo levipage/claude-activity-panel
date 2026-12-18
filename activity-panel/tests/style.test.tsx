@@ -52,7 +52,7 @@ const PALETTE = new Set([
 // diff counts, and alerts that are a whole summary.
 const STATUS = new Set(['#7DBDFF', '#FFBE58', '#FF8986', '#95AA98'])
 const STATUS_TEXT =
-  /^(✓ )?(Working|Waiting|Done|Failed|Stopped|Cut off|Running|Pending|Compacting|Not reported|running|failed|passed|Connected|Tap Allow|Offline|✓|✗|[−+]\d+|.+ failed|\d+ failed|\d+ approvals? needed|\d+ needs? you|Changes after .+)$/
+  /^(✓ )?(Working|Waiting|Done|Failed|Stopped|Cut off|Running|Pending|Compacting|Not reported|running|failed|passed|Connected|In use|Tap Allow|Offline|✓|✗|[−+]\d+|.+ failed|\d+ failed|\d+ approvals? needed|\d+ needs? you|Changes after .+)$/
 // A summary (right of a heading) in a status colour must be wholly an alert.
 const ALERT = /^(.+ failed|\d+ failed|\d+ approvals? needed|\d+ needs? you|Changes after .+)$/
 const SUB = '#A8A8A7'
@@ -78,11 +78,13 @@ test('style: the demo draws Devices, its alert summary and state words', async (
   expect(at).toBeGreaterThan(-1)
   expect(texts[at + 1]).toMatchObject({ text: '1 needs you', props: { color: '#FFBE58' } })
   // Folded by default: no rows until it's opened.
-  expect(texts.some(x => x.text === 'Connected' || x.text === 'Tap Allow')).toBe(false)
+  expect(texts.some(x => x.text === 'In use' || x.text === 'Tap Allow')).toBe(false)
   await ui.press({ key: 'sec-devices' } as never)
   const open = ((await ui.findAll({ type: 'Text' })) as Node[]).map(x => ({ ...x, text: x.text.trim() }))
-  expect(open.filter(x => x.text === 'Connected' || x.text === 'Tap Allow').map(x => `${x.text} ${x.props.color}`)).toEqual(['Connected #95AA98', 'Tap Allow #FFBE58'])
-  expect(open.filter(x => x.text.startsWith('Pixel 11') || x.text.startsWith('Living room TV')).map(x => x.props.color)).toEqual(['#A8A8A7', '#A8A8A7'])
+  // The phone has an install running: In use, its name white, the command under it in gray.
+  expect(open.filter(x => x.text === 'In use' || x.text === 'Tap Allow').map(x => `${x.text} ${x.props.color}`)).toEqual(['In use #7DBDFF', 'Tap Allow #FFBE58'])
+  expect(open.find(x => x.text === 'adb install app-debug.apk')?.props.color).toBe('#A8A8A7')
+  expect(open.filter(x => x.text.startsWith('Pixel 11') || x.text.startsWith('Living room TV')).map(x => x.props.color)).toEqual(['#ECEBE8', '#A8A8A7'])
 })
 
 for (const demo of scenes) {

@@ -7,6 +7,7 @@ import type {
   BgTask,
   BgTime,
   Device,
+  DeviceUse,
   FileTouch,
   InPlay,
   Limit,
@@ -82,7 +83,7 @@ import {
 import type { VerifyKind } from './core'
 import { briefKey, fromHistory, fromTranscript, mergeFound, messagedId, parseNotes, parseStarted, prune, findSelf, START_TOOL, stateOf, utf8Length } from './subchats'
 import type { Briefs, Scan, States } from './subchats'
-import { adbCandidates, adbUse, applyList, DEVICE_WORD, devicesSummary, takeLists } from './devices'
+import { adbCandidates, adbLabel, adbTargets, adbUse, agoText, applyList, DEVICE_WORD, devicesSummary, takeLists } from './devices'
 
 // Observe-only by design: every tool call goes ahead first and is recorded
 // beside it. Nothing here denies, rewrites or delays what Claude does.
@@ -119,6 +120,7 @@ const paneOpen = atom({ plugin: 'activity-panel', key: 'paneOpen' } as const, fa
 const subchatsAtom = atom({ plugin: 'activity-panel', key: 'subchats' } as const, [] as Subchat[], { shape: 'subchats-2' })
 const selfAtom = atom({ plugin: 'activity-panel', key: 'self' } as const, '')
 const devicesAtom = atom({ plugin: 'activity-panel', key: 'devices' } as const, [] as Device[])
+const deviceUseAtom = atom({ plugin: 'activity-panel', key: 'deviceUse' } as const, [] as DeviceUse[])
 
 type Durations = Record<string, { ms: number; n: number }>
 
@@ -1184,6 +1186,10 @@ const demoDevices = (isDone: boolean): Device[] => [
   { serial: '192.168.1.20:5555', name: 'Pixel 11', how: 'Wi-Fi', state: 'on' },
   { serial: '192.168.1.31:5555', name: 'Living room TV', how: 'Wi-Fi', state: isDone ? 'on' : 'ask' },
 ]
+// The phone has an install running (finished once the demo task is done).
+const demoDeviceUse = (t: number, isDone: boolean): DeviceUse[] => [
+  { serial: '192.168.1.20:5555', label: 'adb install app-debug.apk', actionId: 'demo-adb', ...(isDone ? { startedAt: t - 70_000, endedAt: t - 40_000 } : { startedAt: t - 12_000 }) },
+]
 
 // A tool call that used adb starts the watch (or, polling, asks again at the next tick).
 function sawAdb($: EngineInterface, hint: string) {
@@ -1474,6 +1480,12 @@ export const register: Register = on => {
 
           return isChanged ? { ...s, bgTimes: times } : s
         }).catch(() => undefined)
+        // A device's background job ended: free from then.
+        await update($, deviceUseAtom, l =>
+          l.some(u => u.bgId && u.endedAt === undefined && ended.some(x => x.id === u.bgId))
+            ? l.map(u => (u.bgId && u.endedAt === undefined && ended.some(x => x.id === u.bgId) ? { ...u, endedAt: t } : u))
+            : l,
+        ).catch(() => undefined)
       }
       const images = noted && t - imagesAt <= IMAGES_FRESH_MS ? noted : 0
       const s = await read($, snap)
@@ -1881,7 +1893,19 @@ export const register: Register = on => {
       const id = e.tool_use_id ?? `${tool}:${t}`
       const before = await read($, snap)
       const adb = adbUse(tool, input)
-      if (adb !== undefined) sawAdb($, adb)
+      if (adb !== undefined) {
+        sawAdb($, adb)
+        // The device(s) it works on: in use from now until it ends.
+        const cmd = str(input.command)
+        const targets = adbTargets(cmd, await read($, devicesAtom))
+        if (targets.length) {
+          const label = (cmd ? adbLabel(cmd) : tool.replace(/^mcp__/, '')) + (input.run_in_background === true ? ' (in background)' : '')
+          await update($, deviceUseAtom, l => [
+            ...l.filter(u => !targets.includes(u.serial)),
+            ...targets.map((serial): DeviceUse => ({ serial, label, actionId: id, startedAt: t })),
+          ])
+        }
+      }
       // A whole list sent in a task that shows an earlier task's plan is Claude's new
       // plan: it replaces the carried one, which takes its helper links and held steps
       // with it. (Helpers still running stay listed under Agents.)
@@ -2057,6 +2081,11 @@ export const register: Register = on => {
 
           return { ...s, actions, files, bgTimes }
         })
+        // A device it worked on: free now, or in use until its background job ends.
+        const jobOf = isError ? undefined : bgStartedId(said)
+        await update($, deviceUseAtom, l =>
+          l.some(u => u.actionId === id) ? l.map(u => (u.actionId !== id ? u : jobOf ? { ...u, bgId: jobOf } : { ...u, endedAt: t })) : l,
+        ).catch(() => undefined)
         if (!isError && key.startsWith('sh:')) {
           const s = await read($, snap)
           const a = s.actions.find(x => x.id === id)
@@ -2100,6 +2129,7 @@ export const register: Register = on => {
     const devices = (s.isDemo ? demoDevices(s.endedAt !== undefined) : await read($, devicesAtom)).filter(
       d => d.state !== 'gone' || (d.goneAt ?? 0) >= (s.startedAt ?? 0),
     )
+    const uses = s.isDemo ? demoDeviceUse(await $.clock.now(), s.endedAt !== undefined) : await read($, deviceUseAtom)
     await read($, nowAtom) // redraw on the slow refresh, for "ago" and time-left texts
     const t = Math.max(await $.clock.now(), s.endedAt ?? 0, s.startedAt ?? 0)
     const placement = (e.props as { placement?: string }).placement
@@ -3502,6 +3532,24 @@ export const register: Register = on => {
       </Box>
     )
 
+    // A device's row: In use (blue, its name white, a live clock) while one of this chat's
+    // commands on it runs (or its background job does); else its state, and under it what
+    // this chat last did to it and when, in gray.
+    const deviceRow = (d: Device) => {
+      const use = uses.find(u => u.serial === d.serial)
+      const job = use?.bgId ? s.bgTimes?.[use.bgId] : undefined
+      const isLive =
+        !!use &&
+        use.endedAt === undefined &&
+        d.state === 'on' &&
+        (s.isDemo || (use.bgId ? !!job && job.endedAt === undefined : s.actions.some(a => a.id === use.actionId && a.status === 'running')))
+      const word = isLive ? 'In use' : DEVICE_WORD[d.state]
+      const color = isLive ? C.blue : { on: DONE.status, ask: C.amber, dead: C.amber, gone: DONE.text }[d.state]
+      const lastAt = use ? (use.endedAt ?? job?.endedAt ?? use.startedAt) : 0
+
+      return { use, isLive, word, color, lastAt }
+    }
+
     // The shared status width (see statusW): the longest status word shown in the plan,
     // Agents, Subchats and Background, plus three cells of slack.
     const statusWords = [
@@ -3509,7 +3557,7 @@ export const register: Register = on => {
       ...(all.length ? all.map(a => statusOfAgent(a).text) : []),
       ...chats.map(c => chatStatus(c).text),
       ...bg.map(b => bgStatus(bgTimeOf(b)?.ended).text),
-      ...(s.startedAt !== undefined ? devices.map(d => DEVICE_WORD[d.state]) : []),
+      ...(s.startedAt !== undefined ? devices.map(d => deviceRow(d).word) : []),
     ]
     statusW = Math.max(7, longest(statusWords) + 3)
     // One time width for all four (each already counts the plan's and Agents').
@@ -3528,25 +3576,39 @@ export const register: Register = on => {
     const devicesFold = () => {
       if (!devices.length) return ''
       const sum = devicesSummary(devices)
-      const stateColor = { on: DONE.status, ask: C.amber, dead: C.amber, gone: DONE.text } as const
       const body = () => (
         <Box flexDirection="column">
-          {devices.map(d => (
-            <Box key={`dev-${d.serial}`} gap={2} justifyContent="space-between">
-              <Box flexShrink={1} minWidth={0}>
-                <Text color={d.state === 'gone' ? DONE.text : C.sub} wrap="truncate-end">
-                  {d.name}
-                  {d.how !== 'Emulator' ? <Text color={C.sub}>{` · ${d.how}`}</Text> : ''}
-                </Text>
-              </Box>
-              <Box flexShrink={0}>
-                <Box width={statusW} flexShrink={0}>
-                  <Text color={stateColor[d.state]}>{DEVICE_WORD[d.state]}</Text>
+          {devices.map((d, i) => {
+            const r = deviceRow(d)
+
+            return (
+              <Box key={`dev-${d.serial}`} flexDirection="column" paddingBottom={r.use && i < devices.length - 1 ? 1 : 0}>
+                <Box gap={2} justifyContent="space-between">
+                  <Box flexShrink={1} minWidth={0}>
+                    <Text color={d.state === 'gone' ? DONE.text : r.isLive ? C.text : C.sub} wrap="truncate-end">
+                      {d.name}
+                      {d.how !== 'Emulator' ? <Text color={C.sub}>{` · ${d.how}`}</Text> : ''}
+                    </Text>
+                  </Box>
+                  <Box flexShrink={0}>
+                    <Box width={statusW} flexShrink={0}>
+                      <Text color={r.color}>{r.word}</Text>
+                    </Box>
+                    <Box width={timeW} flexShrink={0} justifyContent="flex-end">
+                      {r.isLive && r.use ? clock(`dev-${d.serial}`, r.use.startedAt, undefined, { color: C.text }) : ''}
+                    </Box>
+                  </Box>
                 </Box>
-                <Box width={timeW} flexShrink={0} />
+                {r.use ? (
+                  <Text color={d.state === 'gone' ? DONE.text : C.sub} wrap="truncate-end">
+                    {shortTempPaths(r.use.label) + (r.isLive ? '' : ` · ${agoText(t - r.lastAt)}`)}
+                  </Text>
+                ) : (
+                  ''
+                )}
               </Box>
-            </Box>
-          ))}
+            )
+          })}
         </Box>
       )
 

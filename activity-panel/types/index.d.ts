@@ -256,6 +256,19 @@ export type Device = {
   goneAt?: number
 }
 
+/** This chat's latest command on a device (one per device), for its row's activity. */
+export type DeviceUse = {
+  serial: string
+  /** What it did: "adb install app.apk", " (in background)" added for a background job. */
+  label: string
+  /** The tool call's id: it's in use while that action runs. */
+  actionId: string
+  startedAt: number
+  endedAt?: number
+  /** A command sent to the background: in use until that job ends. */
+  bgId?: string
+}
+
 /** A chat this chat started (the app's start_session), as the main chat keeps it. */
 export type Subchat = {
   /** The app's session id (local_…). */
@@ -306,6 +319,8 @@ declare module 'claude-code' {
       self: string
       /** What adb sees, once this chat has used adb. */
       devices: Device[]
+      /** This chat's latest command on each device. */
+      deviceUse: DeviceUse[]
     }
   }
 }
