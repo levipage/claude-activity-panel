@@ -6,6 +6,7 @@
 //   actions  the demo task with every action listed (plan, agents and checks folded)
 //   recent   no task running: Recent tasks with one opened
 //   band     the status bar above the message box
+//   devices  the progress task with adb in use: Devices opened, a phone installing
 'use strict'
 const base = require('./config.js')
 
@@ -81,6 +82,21 @@ const SCENE = `
     }
     }
 `
+// The devices picture: adb's list as track-devices writes it (a length, then the list),
+// then a screenshot of the TV, two minutes on, and an install on the phone still running.
+const DEVICE_LIST = [
+  '192.168.1.20:5555      device product:husky model:Pixel_11 device:husky transport_id:3',
+  '192.168.1.31:5555      device product:sabrina model:Chromecast device:sabrina transport_id:4',
+  'emulator-5554          device product:sdk_gphone64_x86_64 model:sdk_gphone64_x86_64 device:emu64xa transport_id:1',
+].join('\n') + '\n'
+const DEVICES_SCENE = `
+    if (view === 'devices') {
+      wait(3); await call({ tool: 'Bash', command: 'adb -s 192.168.1.31:5555 shell screencap -p /sdcard/tv.png', tool_use_id: 'd1' })
+      await settle()
+      wait(130); void call({ tool: 'Bash', command: 'adb -s 192.168.1.20:5555 install -r app/build/app-debug.apk', tool_use_id: 'd2' })
+      wait(12); await settle()
+    }
+`
 // Each call's output and how long it takes, by call id (the first test run fails, the
 // second passes). Calls not listed take a second or two.
 const OUTPUTS = {
@@ -96,6 +112,8 @@ const OUTPUTS = {
   b2: { text: 'Tests  48 passed (48)', ms: 12_000 },
   b3: { text: '', ms: 6_000 },
   b4: { text: 'built in 7.9s', ms: 9_000 },
+  d1: { ms: 2_000 },
+  d2: { hang: true, ms: 0 },
 }
 // Fixed reset times: a reset time that moves reads as a window that reset mid-task.
 const FIVE_RESET = new Date(T0 + 2 * 3600_000 + 14 * 60_000).toISOString()
@@ -104,7 +122,7 @@ const WEEK_RESET = new Date(T0 + 3 * 86400_000 + 12 * 3600_000).toISOString()
 module.exports = {
   ...base,
   zoom: 2,
-  views: { multi: 'Pane', shipped: 'Pane', progress: 'Pane', working: 'Pane', recent: 'Pane', band: 'AbovePrompt' },
+  views: { multi: 'Pane', shipped: 'Pane', progress: 'Pane', working: 'Pane', recent: 'Pane', band: 'AbovePrompt', devices: 'Pane' },
   testSource: args =>
     base
       .testSource(args)
@@ -118,10 +136,12 @@ module.exports = {
       .replace(
         /on\('tool\.call'.*\n/,
         // The time passes inside the call (after the panel has noted its start).
-        `on('tool.call', async (_: unknown, x: any) => { const o = (${JSON.stringify(OUTPUTS)} as any)[x.tool_use_id ?? '']; if (!o) return { result: {} }; await new Promise(r => (globalThis as any).setTimeout(r, 5)); clock += o.ms; return { result: {}, ...(o.text !== undefined ? { text: o.text } : {}), ...(o.isError ? { isError: true } : {}) } })\n`,
+        `on('tool.call', async (_: unknown, x: any) => { const o = (${JSON.stringify(OUTPUTS)} as any)[x.tool_use_id ?? '']; if (!o) return { result: {} }; if (o.hang) await new Promise(() => {}); await new Promise(r => (globalThis as any).setTimeout(r, 5)); clock += o.ms; return { result: {}, ...(o.text !== undefined ? { text: o.text } : {}), ...(o.isError ? { isError: true } : {}) } })\n`,
       )
-      .replace(/(\n\s*)await settle\(\)\n(\s*)const ui/, `$1if (view === 'shipped' || view === 'working' || view === 'progress') { const stop = view === 'shipped' ? 'end' : view === 'progress' ? 'mid' : 'checks'\n${SCENE}\n    }$1await settle()\n$2const ui`)
-      .replace("on('classic.PostToolUse', () => ({}))", "on('classic.PostToolUse', () => ({}))\n  on('classic.UserPromptSubmit', () => ({}))\n  on('session.id', () => ({ value: 'chat-1' }))")
+      .replace(/(\n\s*)await settle\(\)\n(\s*)const ui/, `$1if (view === 'shipped' || view === 'working' || view === 'progress' || view === 'devices') { const stop = view === 'shipped' ? 'end' : view === 'progress' || view === 'devices' ? 'mid' : 'checks'\n${SCENE}\n${DEVICES_SCENE}\n    }$1await settle()\n$2const ui`)
+      // adb answers its version (the panel finds it); git still fails, as in config.js.
+      .replace("on('process.run', () => ({ value: { exitCode: 1,", "on('process.run', (_: unknown, e: any) => ({ value: { exitCode: JSON.stringify(e).includes('version') ? 0 : 1,")
+      .replace("on('classic.PostToolUse', () => ({}))", `on('classic.PostToolUse', () => ({}))\n  on('classic.UserPromptSubmit', () => ({}))\n  on('session.id', () => ({ value: 'chat-1' }))\n  on('process.spawn', async function* () { const l = ${JSON.stringify(DEVICE_LIST)}; yield { stream: 'stdout', text: l.length.toString(16).padStart(4, '0') + l }; return { code: 0 } })`)
       .replace("on('store.get', () => ({ value: undefined }))", `on('store.get', (_: unknown, e: any) => ({ value: (typeof e === 'string' ? e : e?.key) === 'recent' ? ${JSON.stringify(RECENT)} : undefined }))`)
       // The footer's effort and mode, as a real session reports them (not when idle: with
       // no task the footer has no model, and "high · auto mode" alone reads oddly).
@@ -137,6 +157,7 @@ module.exports = {
         'console.log(',
         `if (view === 'working') for (const k of ['sec-plan', 'sec-actions']) await ui.press({ key: k } as never)
     if (view === 'shipped') await ui.press({ key: 'sec-verification' } as never)
+    if (view === 'devices') await ui.press({ key: 'sec-devices' } as never)
     if (view === 'recent') { await ui.press({ key: 'sec-recent' } as never); await ui.press({ key: 'rt-${RECENT[0].startedAt}' } as never) }
     console.log(`,
       ),

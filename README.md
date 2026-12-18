@@ -44,6 +44,12 @@ Each command, search and edit with how long it took and how it went. A failure t
 
 When a chat starts other chats to work alongside it, the panel lists them under Agents (see the picture above): what each is doing, when one is waiting on you, and each one's report once it finishes. Open a subchat in the sidebar to answer it.
 
+### Phones, TVs and emulators
+
+Once a chat uses adb, Devices lists what adb has connected to your computer. A device the chat is working on reads **In use** with a running clock, and under each device it has used is the last command it ran there. When a device asks you to tap Allow, or goes offline, the heading says so. Devices starts folded.
+
+<img src="docs/screenshots/devices.png" width="590" alt="Devices: a Pixel 11 in use by an adb install, a Chromecast last used for a screenshot 2 minutes ago, and an emulator connected">
+
 ### Your limits, always in view
 
 The footer keeps context, the 5-hour window and the weekly limit in sight, with when each resets.
@@ -88,8 +94,8 @@ Then reload plugins, or start a new session.
 Everything stays on your computer. The panel sends nothing over the network and calls no outside service.
 
 - **Reads:** what Claude Code tells it about the current chat (the task, its plan, tool calls, helpers, token use and your usage limits), to draw the panel. Passwords, tokens and keys in commands are masked before they're shown. When a chat starts, it also reads that chat's own transcript file (the last 64 MB at most, and only what's new after that) to find subchats it started earlier.
-- **Runs:** read-only `git` commands (`rev-parse`, `status`, `hash-object`) in the chat's folder, to spot files that changed. Without git, or outside a repository, it skips this.
-- **Keeps,** in Claude Code's local plugin storage: your last 10 finished tasks for Recent tasks (the first line of your message as the name, when it ran, the model, token use, the first few changed file names, check results, helpers, skills and connectors; `/activity clear` deletes them), which sections you opened or folded, typical command run times, and your last usage limits. When a chat starts other chats (subchats), it also keeps the opening of each one's instructions, and each subchat keeps its current state there for the chat that started it; each chat also keeps the subchats found in its transcript and how far it read; all of these are dropped after two days.
+- **Runs:** read-only `git` commands (`rev-parse`, `status`, `hash-object`) in the chat's folder, to spot files that changed. Without git, or outside a repository, it skips this. Only once a chat has run adb: `adb track-devices -l` (or, on an older adb, `adb devices -l` every 30 seconds) to list the connected devices, and `adb version` to find adb. It never runs other adb commands and never sends anything to a device.
+- **Keeps,** in Claude Code's local plugin storage: your last 10 finished tasks for Recent tasks (the first line of your message as the name, when it ran, the model, token use, the first few changed file names, check results, helpers, skills and connectors; `/activity clear` deletes them), which sections you opened or folded, typical command run times, and your last usage limits. When a chat starts other chats (subchats), it also keeps the opening of each one's instructions, and each subchat keeps its current state there for the chat that started it; each chat also keeps the subchats found in its transcript and how far it read; all of these are dropped after two days. For Devices it keeps, for that chat only, the devices adb listed (name, serial, how connected) and the last command the chat ran on each.
 - **Debug files:** only if you create a folder named `debug` inside the plugin folder; then it also saves each chat's panel data there, for troubleshooting. Without that folder it writes nothing.
 
 See [PRIVACY.md](PRIVACY.md) for more.
@@ -106,4 +112,4 @@ Report a problem or ask a question in [Issues](https://github.com/levipage/claud
 
 - `activity-panel/SPEC.md` is the design source of truth; `design-references/` holds the reference renderings.
 - Check and test from `activity-panel/`: `claude plugin validate .` and `claude plugin test .`
-- The README pictures are staged scenes in `tools/preview/showcase.js`, drawn with the app's own renderer at 2× by the mod-preview tool: `node <mod-lessons skill>/mod-preview/preview.js tools/preview/showcase.js 1180 shipped recent progress multi working`. Copy the results from `tools/preview/out/` to `docs/screenshots/` (`verification.png` is a crop of `multi`).
+- The README pictures are staged scenes in `tools/preview/showcase.js`, drawn with the app's own renderer at 2× by the mod-preview tool: `node <mod-lessons skill>/mod-preview/preview.js tools/preview/showcase.js 1180 shipped recent progress multi working devices`. Copy the results from `tools/preview/out/` to `docs/screenshots/` (`verification.png` is a crop of `multi`; `devices.png` is the Agents and Devices part of `devices`, whose scene stands in for adb's device list).
