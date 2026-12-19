@@ -46,9 +46,9 @@ When a chat starts other chats to work alongside it, the panel lists them under 
 
 ### Tools, phones, TVs and emulators
 
-Tools & devices lists the skills and connectors a task used, and the phones, TVs and emulators adb has connected to your computer, each with its state: Connected, Tap Allow, Offline or Dropped. When a device asks you to tap Allow, or goes offline, the heading says so even while folded. It starts folded.
+Tools & devices lists, one line each, the skills and connectors a task used and the phones, TVs and emulators adb has ready on your computer. It starts folded.
 
-<img src="docs/screenshots/devices.png" width="590" alt="Tools &amp; devices: a skill and a connector used by Main, then a Pixel 11, a Chromecast and an emulator, each Connected">
+<img src="docs/screenshots/devices.png" width="590" alt="Tools &amp; devices: Skills android-tv-testing; Connectors Chrome; Devices Pixel 11, Chromecast, Emulator 5554">
 
 ### Your limits, always in view
 

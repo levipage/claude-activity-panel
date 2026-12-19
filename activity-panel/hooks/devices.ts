@@ -4,10 +4,6 @@
 
 import type { Device, DeviceState } from '../types'
 
-// The state words and their meaning. Kept short: the shared Status column widens for the
-// longest word shown.
-export const DEVICE_WORD: Record<DeviceState, string> = { on: 'Connected', ask: 'Tap Allow', dead: 'Offline', gone: 'Dropped' }
-
 // Where adb usually lives when it isn't on the PATH: the Android SDK's platform-tools.
 export const adbCandidates = (hint: string, env: { home?: string; localAppData?: string; androidHome?: string; sdkRoot?: string }): string[] => {
   const sdk = [env.androidHome, env.sdkRoot, env.localAppData && `${env.localAppData}/Android/Sdk`, env.home && `${env.home}/Library/Android/sdk`, env.home && `${env.home}/Android/Sdk`]
@@ -82,15 +78,4 @@ export const applyList = (prev: Device[], list: string, t: number): Device[] => 
     .map((d): Device => (d.state === 'gone' ? d : { ...d, state: 'gone', goneAt: t }))
 
   return [...seen.values(), ...gone]
-}
-
-// The section's summary: "1 needs you" alone while any device needs the person (a tap on
-// the device, or it went offline), else the count, and how many dropped.
-export const devicesSummary = (list: Device[]): { text: string; isAlert: boolean } => {
-  const ask = list.filter(d => d.state === 'ask' || d.state === 'dead').length
-  if (ask) return { text: `${ask} ${ask === 1 ? 'needs' : 'need'} you`, isAlert: true }
-  const on = list.filter(d => d.state === 'on').length
-  const gone = list.filter(d => d.state === 'gone').length
-
-  return { text: [on ? `${on} connected` : '', gone ? `${gone} dropped` : ''].filter(Boolean).join(' · '), isAlert: false }
 }

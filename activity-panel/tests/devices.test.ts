@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { adbCandidates, applyList, devicesSummary, takeLists } from '../hooks/devices'
+import { adbCandidates, applyList, takeLists } from '../hooks/devices'
 
 test('adbCandidates: the named path, the PATH, then the SDK folders', () => {
   const c = adbCandidates('', { localAppData: 'C:/Users/x/AppData/Local' })
@@ -63,13 +63,4 @@ test('applyList: names, how connected, states, and dropped devices', () => {
   d = applyList(d, '', t + 3)
   expect(d.every(x => x.state === 'gone')).toBe(true)
   expect(d.find(x => x.name === 'Pixel 11')!.goneAt).toBe(t + 1)
-})
-
-test('devicesSummary: the count in gray, or "needs you" alone', () => {
-  const dev = (state: 'on' | 'ask' | 'dead' | 'gone') => ({ serial: state, name: state, how: 'USB', state })
-  expect(devicesSummary([dev('on'), dev('on')])).toEqual({ text: '2 connected', isAlert: false })
-  expect(devicesSummary([dev('on'), dev('gone')])).toEqual({ text: '1 connected · 1 dropped', isAlert: false })
-  expect(devicesSummary([dev('gone')])).toEqual({ text: '1 dropped', isAlert: false })
-  expect(devicesSummary([dev('on'), dev('ask'), dev('dead')])).toEqual({ text: '2 need you', isAlert: true })
-  expect(devicesSummary([dev('ask')]).text).toBe('1 needs you')
 })

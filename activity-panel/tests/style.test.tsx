@@ -52,7 +52,7 @@ const PALETTE = new Set([
 // diff counts, and alerts that are a whole summary.
 const STATUS = new Set(['#7DBDFF', '#FFBE58', '#FF8986', '#95AA98'])
 const STATUS_TEXT =
-  /^(✓ )?(Working|Waiting|Done|Failed|Stopped|Cut off|Running|Pending|Compacting|Not reported|running|failed|passed|Connected|Tap Allow|Dropped|Offline|✓|✗|[−+]\d+|.+ failed|\d+ failed|\d+ approvals? needed|\d+ needs? you|Changes after .+)$/
+  /^(✓ )?(Working|Waiting|Done|Failed|Stopped|Cut off|Running|Pending|Compacting|Not reported|running|failed|passed|✓|✗|[−+]\d+|.+ failed|\d+ failed|\d+ approvals? needed|\d+ needs? you|Changes after .+)$/
 // A summary (right of a heading) in a status colour must be wholly an alert.
 const ALERT = /^(.+ failed|\d+ failed|\d+ approvals? needed|\d+ needs? you|Changes after .+)$/
 const SUB = '#A8A8A7'
@@ -68,7 +68,7 @@ const draw = async ($: any, on: any, demo: string): Promise<Node[]> => {
 }
 
 // The demo shows every section these rules check, its devices included.
-test('style: the demo draws Tools & devices, its alert summary and state words', async ($, on) => {
+test('style: Tools & devices is one line per kind, gray sub-labels, white names, no state words', async ($, on) => {
   engine(on)
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true } as never)
   await $.command.run({ command: 'activity-demo', args: '' } as never)
@@ -76,17 +76,13 @@ test('style: the demo draws Tools & devices, its alert summary and state words',
   const texts = ((await ui.findAll({ type: 'Text' })) as Node[]).map(x => ({ ...x, text: x.text.trim() }))
   const at = texts.findIndex(x => x.text === 'Tools & devices')
   expect(at).toBeGreaterThan(-1)
-  expect(texts[at + 1]).toMatchObject({ text: '1 needs you', props: { color: '#FFBE58' } })
-  // Folded by default: no rows until it's opened.
-  expect(texts.some(x => x.text === 'Connected' || x.text === 'Tap Allow')).toBe(false)
+  // A plain count in gray, never an alert.
+  expect(texts[at + 1]?.props.color).toBe('#A8A8A7')
   await ui.press({ key: 'sec-skills' } as never)
   const open = ((await ui.findAll({ type: 'Text' })) as Node[]).map(x => ({ ...x, text: x.text.trim() }))
-  // Each device's state only (no In use: which chat uses a device isn't known), names
-  // white like the skills', "· device · Wi-Fi" in gray.
-  expect(open.filter(x => x.text === 'Connected' || x.text === 'Tap Allow').map(x => `${x.text} ${x.props.color}`)).toEqual(['Connected #95AA98', 'Tap Allow #FFBE58'])
-  expect(open.some(x => x.text === 'In use')).toBe(false)
+  expect(open.find(x => x.text === 'Devices')?.props.color).toBe('#A8A8A7')
   expect(open.filter(x => x.text.startsWith('Pixel 11') || x.text.startsWith('Living room TV')).map(x => x.props.color)).toEqual(['#ECEBE8', '#ECEBE8'])
-  expect(open.find(x => x.text === '· device · Wi-Fi')?.props.color).toBe('#A8A8A7')
+  expect(open.some(x => ['Connected', 'Tap Allow', 'Offline', 'Dropped', 'In use'].includes(x.text))).toBe(false)
 })
 
 for (const demo of scenes) {

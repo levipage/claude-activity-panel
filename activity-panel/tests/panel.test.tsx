@@ -3198,7 +3198,7 @@ test("the plan's progress bar stays once the task is done: full when completed, 
 
 // ---------- Tools & devices; opened Recent tasks ----------
 
-test('Tools & devices: one row each, everyone who used it, folded by default; none when nothing was used', async ($, on) => {
+test('Tools & devices: one line per kind, each name once, folded by default; none when nothing was used', async ($, on) => {
   let agents: unknown[] = [EXPLORE]
   engine(on, () => agents)
   on('tool.call', () => ({ result: {} }) as never)
@@ -3219,15 +3219,20 @@ test('Tools & devices: one row each, everyone who used it, folded by default; no
   let all = await textOf(ui)
   expect(all).toMatch(/Tools & devices \| 2 \|/) // a plain count, like All actions
   expect(await arrow(ui, 'skills')).toBe('⯈') // folded by default
-  expect(all).not.toContain('mod-lessons · skill')
+  // (An agent's own line may name them too: counted before opening.)
+  const count = (text: string, name: string) => text.split(name).length - 1
+  const before = { skill: count(all, 'mod-lessons'), conn: count(all, 'linear') }
+  expect(all).not.toContain('Connectors')
   await ui.press({ key: 'sec-skills' } as never)
   all = await textOf(ui)
-  expect(all).toContain('mod-lessons · skill · Main, Explore') // once, both users
-  // One row each (rows are keyed by kind and name): the skill once though two agents
-  // loaded it, the connector once though two of its tools were called.
-  expect(all.split('mod-lessons · skill · Main, Explore').length - 1).toBe(1)
-  expect(all.split('linear · connector · Main').length - 1).toBe(1)
-  expect(all).not.toContain('· plugin ·')
+  // One line per kind. Each name once: the skill though two agents loaded it, the
+  // connector though two of its tools were called. Plugins aren't listed.
+  expect(all).toContain('Skills')
+  expect(all).toContain('Connectors')
+  expect(all).not.toContain('Devices')
+  expect(count(all, 'mod-lessons')).toBe(before.skill + 1)
+  expect(count(all, 'linear')).toBe(before.conn + 1)
+  expect(all).not.toContain('plugin')
   await ui.unmount()
 })
 

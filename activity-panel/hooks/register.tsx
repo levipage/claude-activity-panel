@@ -82,7 +82,7 @@ import {
 import type { VerifyKind } from './core'
 import { BRIEF_KEEP_MS, briefKey, fromHistory, fromTranscript, mergeFound, messagedId, openingText, parseNotes, parseStarted, prune, findSelf, START_TOOL, stateOf, utf8Length } from './subchats'
 import type { Briefs, Scan, States } from './subchats'
-import { adbCandidates, applyList, DEVICE_WORD, devicesSummary, takeLists } from './devices'
+import { adbCandidates, applyList, takeLists } from './devices'
 
 // Observe-only by design: every tool call goes ahead first and is recorded
 // beside it. Nothing here denies, rewrites or delays what Claude does.
@@ -1248,10 +1248,10 @@ async function watchDevices($: EngineInterface) {
   }
 }
 
-// The demo's devices: a phone, and a TV waiting for its Allow tap while the task runs.
-const demoDevices = (isDone: boolean): Device[] => [
+// The demo's devices: a phone and a TV.
+const demoDevices = (): Device[] => [
   { serial: '192.168.1.20:5555', name: 'Pixel 11', how: 'Wi-Fi', state: 'on' },
-  { serial: '192.168.1.31:5555', name: 'Living room TV', how: 'Wi-Fi', state: isDone ? 'on' : 'ask' },
+  { serial: '192.168.1.31:5555', name: 'Living room TV', how: 'Wi-Fi', state: 'on' },
 ]
 
 // When the app last said the session went idle (cleared when it is busy or waiting).
@@ -2147,7 +2147,7 @@ export const register: Register = on => {
     const chatsKept = await read($, subchatsAtom)
     // Devices adb sees (sample ones in the demo); one dropped before this task began is
     // no longer shown.
-    const devices = (s.isDemo ? demoDevices(s.endedAt !== undefined) : await read($, devicesAtom)).filter(
+    const devices = (s.isDemo ? demoDevices() : await read($, devicesAtom)).filter(
       d => d.state !== 'gone' || (d.goneAt ?? 0) >= (s.startedAt ?? 0),
     )
     await read($, nowAtom) // redraw on the slow refresh, for "ago" and time-left texts
@@ -3206,32 +3206,10 @@ export const register: Register = on => {
         </Box>
       )
     }
-    // ---- Tools & devices (skills and connectors): what the task loaded or called, and who did ----
-    // One row per skill or connector (a connector by its service, once however many of its
-    // tools were called): name · kind · who, each agent in its colour. Plugins aren't
-    // listed: a plugin's skill already is. Folded by default; hidden when there are none.
+    // ---- Tools & devices: the skills and connectors the task loaded or called (a connector
+    // by its service, once however many of its tools were called). Plugins aren't listed: a
+    // plugin's skill already is. The section itself is toolsFold, below.
     const used = s.inPlay.filter(x => x.kind !== 'plugin')
-    const whoRow = (id: string): AgentRow | undefined => (id === 'main' ? mainRow : s.agents.find(a => a.id === id))
-    const usedBody = () => (
-      <Box flexDirection="column" rowGap={0.2}>
-        {used.map(x => (
-          <Text key={`use-${x.kind}-${x.name}`} wrap="truncate-end">
-            <Text color={C.text}>{x.name}</Text>
-            <Text color={C.sub}> · {x.kind} · </Text>
-            {(x.by ?? []).map((id, i) => {
-              const a = whoRow(id)
-
-              return (
-                <Text key={`useby-${i}`} color={a ? identity(a) : C.sub}>
-                  {i ? ', ' : ''}
-                  {a?.name ?? 'a helper'}
-                </Text>
-              )
-            })}
-          </Text>
-        ))}
-      </Box>
-    )
 
     // Only this chat's own tasks (a subchat is a chat of its own, with its own list).
     const thisChat = await $.session.id().catch(() => undefined)
@@ -3562,7 +3540,6 @@ export const register: Register = on => {
       ...(all.length ? all.map(a => statusOfAgent(a).text) : []),
       ...chats.map(c => chatStatus(c).text),
       ...bg.map(b => bgStatus(bgTimeOf(b)?.ended).text),
-      ...(s.startedAt !== undefined ? devices.map(d => DEVICE_WORD[d.state]) : []),
     ]
     statusW = Math.max(7, longest(statusWords) + 3)
     // One time width for all four (each already counts the plan's and Agents').
@@ -3573,41 +3550,46 @@ export const register: Register = on => {
     // person opens it, and one choice for all three.
     const recentFold = () => fold('recent', 'Recent tasks', String(recentList.length), false, recentBody)
 
-    // Tools & devices: what the task used (skills and connectors, by who), then the
-    // devices adb lists on this computer, each with its state in the Status column:
-    // Connected (sage), Tap Allow or Offline (amber: the person has to act), Dropped
-    // (finished gray, kept until the task ends). Which device a chat uses isn't shown: it
-    // can't be known without guessing from commands. The summary is the count, or "1 needs
-    // you" alone in amber, which shows on the heading folded. Folded by default.
-    const deviceWord = (d: Device) => DEVICE_WORD[d.state]
-    const deviceColor = (d: Device) => ({ on: DONE.status, ask: C.amber, dead: C.amber, gone: DONE.text })[d.state]
+    // Tools & devices: one line per kind, a semibold gray sub-label (Skills, Connectors,
+    // Devices) then the names in white, separated by gray commas, wrapping between names.
+    // Devices are those adb says are ready to use, with no state words: a device waiting
+    // for its Allow tap or offline isn't listed (the chat's own adb command reports it).
+    // Which device a chat uses isn't shown: it can't be known without guessing from
+    // commands. Who used a skill or connector is in All actions. The summary is a plain
+    // count. Folded by default; hidden when the line would all be empty.
+    const ready = devices.filter(d => d.state === 'on')
     const toolsFold = () => {
-      if (!devices.length && !used.length) return ''
-      const sum = devicesSummary(devices)
+      const kinds: [string, string[]][] = [
+        ['Skills', used.filter(x => x.kind === 'skill').map(x => x.name)],
+        ['Connectors', used.filter(x => x.kind === 'connector').map(x => x.name)],
+        ['Devices', ready.map(d => d.name)],
+      ]
+      const shown = kinds.filter(([, names]) => names.length)
+      if (!shown.length) return ''
+      const labelW = Math.max(...shown.map(([label]) => label.length))
       const body = () => (
         <Box flexDirection="column" rowGap={0.2}>
-          {used.length ? usedBody() : ''}
-          {devices.map(d => (
-            <Box key={`dev-${d.serial}`} gap={2} justifyContent="space-between">
-              <Box flexShrink={1} minWidth={0}>
-                <Text color={d.state === 'gone' ? DONE.text : C.text} wrap="truncate-end">
-                  {d.name}
-                  <Text color={d.state === 'gone' ? DONE.text : C.sub}>{d.how === 'Emulator' ? ' · device' : ` · device · ${d.how}`}</Text>
+          {shown.map(([label, names]) => (
+            <Box key={`kind-${label}`} gap={1} alignItems="flex-start">
+              <Box width={labelW} flexShrink={0}>
+                <Text weight="semibold" bold color={C.sub}>
+                  {label}
                 </Text>
               </Box>
-              <Box flexShrink={0}>
-                <Box width={statusW} flexShrink={0}>
-                  <Text color={deviceColor(d)}>{deviceWord(d)}</Text>
-                </Box>
-                <Box width={timeW} flexShrink={0} />
+              <Box flexShrink={1} flexGrow={1} minWidth={0} flexDirection="row" flexWrap="wrap">
+                {names.map((name, i) => (
+                  <Text key={`kind-${label}-${i}`} color={C.text} wrap="truncate-end">
+                    {name}
+                    {i < names.length - 1 ? <Text color={C.sub}>{', '}</Text> : ''}
+                  </Text>
+                ))}
               </Box>
             </Box>
           ))}
         </Box>
       )
-      const n = used.length + devices.filter(d => d.state !== 'gone').length
 
-      return fold('skills', 'Tools & devices', sum.isAlert ? sum.text : String(n), false, body, undefined, false, 'skills', sum.isAlert ? C.amber : undefined)
+      return fold('skills', 'Tools & devices', String(shown.reduce((n, [, names]) => n + names.length, 0)), false, body)
     }
 
     // ---- assemble per state (Working / Done / Idle) ----
