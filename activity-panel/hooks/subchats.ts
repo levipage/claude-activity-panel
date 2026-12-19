@@ -9,7 +9,7 @@
 // Pure functions only; register.tsx does the reading and writing.
 
 import type { Snap, Subchat, SubchatState } from '../types'
-import { firstLine, inFlightText, modelName, redact, workEndedAt, workFrom } from './core'
+import { firstLine, modelName, plural, redact, workEndedAt, workFrom } from './core'
 
 export const START_TOOL = 'mcp__ccd_session__start_session'
 
@@ -243,9 +243,14 @@ export const stateOf = (s: Snap, report: string, now: number): SubchatState | un
 
     return { ...base, status: 'working', step, line: last ?? stepTitle ?? s.title ?? '' }
   }
-  // Its reply ended, but background jobs it started run on (its own header reads "Running
-  // in background"): still at work, not Done.
-  const inFlight = inFlightText(s)
+  // Its reply ended, but background jobs it started run on: still at work, not Done. Only
+  // jobs it saw start (timed): the app's word that one ended reaches only those, so an
+  // untimed one (from before a reload) would hold it Running for good. Not jobs an earlier
+  // task left running either.
+  const carried = new Set(s.bgCarried ?? [])
+  const jobs = (s.background ?? []).filter(b => !carried.has(b.id) && s.bgTimes?.[b.id] !== undefined && s.bgTimes[b.id]!.endedAt === undefined)
+  const shells = jobs.filter(b => b.type === 'shell').length
+  const inFlight = [shells ? plural(shells, 'command') : '', jobs.length - shells ? plural(jobs.length - shells, 'task') : ''].filter(Boolean).join(' · ')
   if (inFlight) return { ...base, status: 'running', line: `${inFlight} in background` }
   const status = s.endReason === 'aborted' ? 'stopped' : s.endReason ? 'failed' : 'done'
 

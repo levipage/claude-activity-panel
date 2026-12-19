@@ -12,7 +12,7 @@ What Claude Code reports about the chat the panel is open in: the task you gave,
 
 It also runs read-only `git` commands in the chat's folder to see which files changed, and when a chat starts it reads that chat's own transcript file (the last 64 MB at most, then only what's new) to find the subchats it started earlier. Only those subchats' names, start times and the app's short notes about them are taken from it.
 
-Only after a chat has run adb (Android's device tool), it runs `adb track-devices -l` (or `adb devices -l` every 30 seconds on an older adb) and `adb version`, to list the phones, TVs and emulators connected to your computer. It never runs other adb commands and sends nothing to a device. Which device a command worked on is read from that chat's own commands.
+Only after a chat has run adb (Android's device tool), it looks in the process list for adb's server (`Get-Process adb` in PowerShell, or `pgrep adb`) and runs that same adb's `track-devices -l` (or `devices -l` after each of the chat's adb commands, on an older adb; and `adb version`, only when the server's path can't be read), to list the phones, TVs and emulators connected to your computer. It never starts, stops or replaces adb's server, never runs other adb commands and sends nothing to a device. Which device a command worked on is read from that chat's own commands.
 
 ## What it keeps
 

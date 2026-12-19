@@ -32,6 +32,8 @@ test('takeLists: length-prefixed lists, an unfinished one kept for the next piec
   expect(second.lists).toEqual([b])
   expect(second.rest).toBe('')
   expect(takeLists('0000').lists).toEqual([''])
+  // A stray line on stdout is skipped, not read as a length; the list after it is kept.
+  expect(takeLists(`* daemon started successfully\n${hex(a)}${a}`).lists).toEqual([a])
   // Windows: \r\n written, \n counted; a piece may end between the two.
   const crlf = `${hex(a + b)}${(a + b).replace(/\n/g, '\r\n')}`
   const cut = takeLists(crlf.slice(0, crlf.length - 1))
@@ -94,6 +96,12 @@ test('adbTargets: named devices, adb connect, or the only one; never a guess', (
   expect(adbTargets('adb shell ls', two)).toEqual([])
   expect(adbTargets('adb -e shell ls', two)).toEqual(['emulator-5554'])
   expect(adbTargets('adb shell ls', [dev('R5CT1', 'USB'), dev('X', 'USB', 'gone')])).toEqual(['R5CT1'])
+  // -s after the subcommand is the subcommand's own (a log tag), not a device.
+  const one = [dev('R5CT1', 'USB')]
+  expect(adbTargets('adb logcat -s ReactNativeJS', one)).toEqual(['R5CT1'])
+  expect(adbTargets('adb -s R5CT1 logcat -s ReactNativeJS', two)).toEqual(['R5CT1'])
+  expect(adbTargets('& "C:\\Sdk\\adb.exe" -s emulator-5554 install a.apk', two)).toEqual(['emulator-5554'])
+  expect(adbTargets('adb -d install a.apk', [...two, dev('R5CT1', 'USB')])).toEqual(['R5CT1'])
 })
 
 test('adbLabel: the adb call without its path or device choice, or the script', () => {

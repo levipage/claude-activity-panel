@@ -1108,16 +1108,22 @@ async function pollAgents($: EngineInterface) {
 }
 
 // ---------- Devices (adb) ----------
-// Watched only once this chat has used adb (adbHint: the adb path it named, '' for none).
-// `adb track-devices -l` writes the list each time it changes, so nothing polls; an adb
-// without it is asked `adb devices -l` every 30 s instead. A watch that ends (adb's server
-// restarted) is started again 30 s later, from tick.
-let adbHint: string | undefined
-let adbPath = ''
+// Watched only once this chat has used adb. The panel never starts, restarts or replaces
+// adb's server: it waits for the server the chat's command runs and uses that same adb
+// program (another version would kill that server and start its own, dropping Wi-Fi
+// connections). `adb track-devices -l` then writes the list each time it changes, so
+// nothing polls; an adb without it is asked `adb devices -l` after each of the chat's adb
+// commands instead. When the server stops, the list clears until the chat uses adb again.
+let adbHint = '' // an adb path the chat's commands named ('' for none)
+let devWanted = false // the chat used adb since the watch last started
+let devWaitUntil = 0 // how long to wait for the chat's command to start the server
 let devRunning = false
 let devPolling = false
 let devLastTry = 0
-const DEV_RETRY_MS = 30_000
+// A command that couldn't be matched to a device yet (the list was still empty).
+let pendingUse: { cmd: string; use: Omit<DeviceUse, 'serial'> } | undefined
+const DEV_WAIT_MS = 20_000
+const DEV_CHECK_MS = 2000
 
 // The folders adb usually lives in, from the computer's environment (Windows, then Unix).
 async function adbEnv($: EngineInterface) {
@@ -1142,32 +1148,62 @@ async function findAdb($: EngineInterface, hint: string): Promise<string> {
   return ''
 }
 
+// adb's server, if one runs: the program's path ('' when it can't be read), undefined when
+// none runs. Read from the process list, so asking starts nothing.
+async function runningAdb($: EngineInterface): Promise<string | undefined> {
+  const ask = async (argv: string[]) => {
+    const r = await $.process.run(argv, { timeoutMs: 10_000 }).catch(() => undefined)
+    return r?.exitCode === 0 ? r.stdout : undefined
+  }
+  const out =
+    (await ask(['powershell', '-NoProfile', '-NonInteractive', '-Command', "$p = Get-Process adb -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { 'running:' + $p.Path }"])) ??
+    (await ask(['sh', '-c', 'p=$(pgrep -x adb | head -n 1); [ -n "$p" ] && echo "running:$(readlink /proc/$p/exe 2>/dev/null || ps -o comm= -p $p)"; true']))
+  const m = out?.match(/running:(.*)/)
+
+  return m ? m[1]!.trim() : undefined
+}
+
 async function applyDevices($: EngineInterface, list: string) {
   const t = await $.clock.now()
   await update($, devicesAtom, d => applyList(d, list, t))
+  // The command that ran before the list came: matched now.
+  const p = pendingUse
+  if (!p) return
+  pendingUse = undefined
+  const targets = adbTargets(p.cmd, await read($, devicesAtom))
+  if (targets.length) await update($, deviceUseAtom, l => [...l.filter(u => !targets.includes(u.serial)), ...targets.map((serial): DeviceUse => ({ ...p.use, serial }))])
 }
 
 async function watchDevices($: EngineInterface) {
-  if (adbHint === undefined || devRunning) return
-  devRunning = true
+  if (!devWanted || devRunning) return
   const started = await $.clock.now()
+  if (started - devLastTry < DEV_CHECK_MS) return
+  devRunning = true
   devLastTry = started
   try {
-    if (!adbPath) adbPath = await findAdb($, adbHint)
-    // No adb found: stop until the chat uses adb again.
-    if (!adbPath) {
-      adbHint = undefined
+    const server = await runningAdb($)
+    if (server === undefined) {
+      // No server yet: the chat's command may still be starting it. Check again soon, for a
+      // while; never start one.
+      if (started > devWaitUntil) devWanted = false
       return
     }
+    devWanted = false
+    const adb = server || (await findAdb($, adbHint))
+    if (!adb) return
     if (devPolling) {
-      const r = await $.process.run([adbPath, 'devices', '-l'], { timeoutMs: 10_000 })
+      const r = await $.process.run([adb, 'devices', '-l'], { timeoutMs: 10_000 })
       if (r.exitCode === 0) await applyDevices($, r.stdout)
       return
     }
     let buf = ''
+    let errors = ''
     let gotList = false
-    for await (const piece of $.process.spawn({ argv: [adbPath, 'track-devices', '-l'] })) {
-      if (piece.stream !== 'stdout') continue
+    for await (const piece of $.process.spawn({ argv: [adb, 'track-devices', '-l'] })) {
+      if (piece.stream !== 'stdout') {
+        errors = (errors + piece.text).slice(-2000)
+        continue
+      }
       const { lists, rest } = takeLists(buf + piece.text)
       buf = rest
       for (const l of lists) {
@@ -1175,10 +1211,18 @@ async function watchDevices($: EngineInterface) {
         await applyDevices($, l)
       }
     }
-    // Ended at once without a list: an adb without track-devices -l. Ask every 30 s.
-    if (!gotList && (await $.clock.now()) - started < 10_000) devPolling = true
+    // An adb without track-devices -l says so: ask after each adb command instead.
+    if (!gotList && /unknown|usage|not supported|invalid/i.test(errors)) {
+      devPolling = true
+      devWanted = true
+      return
+    }
+    // The stream ended. The server went away: the list is gone with it until the chat uses
+    // adb again. Still running (the stream broke): watch it again.
+    if ((await runningAdb($)) === undefined) await update($, devicesAtom, () => [])
+    else devWanted = true
   } catch {
-    // adb went away: tried again from tick
+    // adb couldn't run: tried again on the chat's next adb command
   } finally {
     devRunning = false
   }
@@ -1194,11 +1238,13 @@ const demoDeviceUse = (t: number, isDone: boolean): DeviceUse[] => [
   { serial: '192.168.1.20:5555', label: 'adb install app-debug.apk', actionId: 'demo-adb', ...(isDone ? { startedAt: t - 70_000, endedAt: t - 40_000 } : { startedAt: t - 12_000 }) },
 ]
 
-// A tool call that used adb starts the watch (or, polling, asks again at the next tick).
-function sawAdb($: EngineInterface, hint: string) {
-  if (adbHint === undefined || (hint && !adbPath)) adbHint = hint
-  if (devPolling) devLastTry = 0
-  if (!devRunning && !devPolling) void watchDevices($).catch(() => undefined)
+// A tool call that used adb (re)starts the watch, or, polling, asks for the list again.
+async function sawAdb($: EngineInterface, hint: string) {
+  if (hint) adbHint = hint
+  devWanted = true
+  devWaitUntil = (await $.clock.now()) + DEV_WAIT_MS
+  devLastTry = 0
+  void watchDevices($).catch(() => undefined)
 }
 
 // After a reload: watch again if this chat used adb (as far back as the engine's rows go);
@@ -1212,8 +1258,11 @@ async function devicesFromHistory($: EngineInterface) {
       if (h !== undefined && (hint === undefined || h)) hint = h
     }
   }
+  // A command that was running when the panel reloaded: its end won't be seen.
+  const t = await $.clock.now()
+  await update($, deviceUseAtom, l => (l.some(u => u.endedAt === undefined && !u.bgId) ? l.map(u => (u.endedAt === undefined && !u.bgId ? { ...u, endedAt: t } : u)) : l))
   if (hint === undefined) await update($, devicesAtom, () => [])
-  else sawAdb($, hint)
+  else await sawAdb($, hint)
 }
 
 // When the app last said the session went idle (cleared when it is busy or waiting).
@@ -1234,8 +1283,8 @@ async function tick($: EngineInterface) {
       await publishSelf($).catch(() => undefined)
       await readSubchats($).catch(() => undefined)
     }
-    // Devices: start the watch again once it ended (or ask again, polling).
-    if (adbHint !== undefined && !devRunning && t - devLastTry >= DEV_RETRY_MS) void watchDevices($).catch(() => undefined)
+    // Devices: the watch the chat's adb use asked for (it waits for adb's server).
+    if (devWanted && !devRunning) void watchDevices($).catch(() => undefined)
     if (!isTaskRunning && (resetPassed || t - lastRefresh >= 60_000)) {
       lastRefresh = t
       await update($, nowAtom, () => t)
@@ -1897,17 +1946,20 @@ export const register: Register = on => {
       const before = await read($, snap)
       const adb = adbUse(tool, input)
       if (adb !== undefined) {
-        sawAdb($, adb)
-        // The device(s) it works on: in use from now until it ends.
+        // The device(s) it works on: in use from now until it ends. Masked like every
+        // command the panel shows.
         const cmd = str(input.command)
-        const targets = adbTargets(cmd, await read($, devicesAtom))
+        const known = await read($, devicesAtom)
+        const targets = adbTargets(cmd, known)
+        const label = redact((cmd ? adbLabel(cmd) : tool.replace(/^mcp__/, '')) + (input.run_in_background === true ? ' (in background)' : ''))
+        const use = { label, actionId: id, startedAt: t }
         if (targets.length) {
-          const label = (cmd ? adbLabel(cmd) : tool.replace(/^mcp__/, '')) + (input.run_in_background === true ? ' (in background)' : '')
-          await update($, deviceUseAtom, l => [
-            ...l.filter(u => !targets.includes(u.serial)),
-            ...targets.map((serial): DeviceUse => ({ serial, label, actionId: id, startedAt: t })),
-          ])
+          await update($, deviceUseAtom, l => [...l.filter(u => !targets.includes(u.serial)), ...targets.map((serial): DeviceUse => ({ ...use, serial }))])
+        } else if (!known.some(d => d.state !== 'gone')) {
+          // No list yet (the chat's first adb command): matched once the list comes.
+          pendingUse = { cmd, use }
         }
+        await sawAdb($, adb)
       }
       // A whole list sent in a task that shows an earlier task's plan is Claude's new
       // plan: it replaces the carried one, which takes its helper links and held steps
@@ -2086,6 +2138,7 @@ export const register: Register = on => {
         })
         // A device it worked on: free now, or in use until its background job ends.
         const jobOf = isError ? undefined : bgStartedId(said)
+        if (pendingUse?.use.actionId === id) pendingUse = { ...pendingUse, use: jobOf ? { ...pendingUse.use, bgId: jobOf } : { ...pendingUse.use, endedAt: t } }
         await update($, deviceUseAtom, l =>
           l.some(u => u.actionId === id) ? l.map(u => (u.actionId !== id ? u : jobOf ? { ...u, bgId: jobOf } : { ...u, endedAt: t })) : l,
         ).catch(() => undefined)
@@ -3548,7 +3601,9 @@ export const register: Register = on => {
         !!use &&
         use.endedAt === undefined &&
         d.state === 'on' &&
-        (s.isDemo || (use.bgId ? !!job && job.endedAt === undefined : s.actions.some(a => a.id === use.actionId && a.status === 'running')))
+        // Until its command ends (a reload closes what it can no longer see end), or its
+        // background job does.
+        (s.isDemo || !use.bgId || (!!job && job.endedAt === undefined))
       const word = isLive ? 'In use' : DEVICE_WORD[d.state]
       const color = isLive ? C.blue : { on: DONE.status, ask: C.amber, dead: C.amber, gone: DONE.text }[d.state]
       const lastAt = use ? (use.endedAt ?? job?.endedAt ?? use.startedAt) : 0

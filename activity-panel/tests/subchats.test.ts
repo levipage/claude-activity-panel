@@ -84,6 +84,9 @@ test('stateOf: its reply ended but its background jobs run: Running, then Done w
   // A job an earlier task left running doesn't keep it Running.
   const carried = stateOf(snapOf({ ...base, background: jobs, bgCarried: ['b1', 'b2'] }), 'Moved the settings.', 1000)
   expect(carried?.status).toBe('done')
+  // A job it didn't see start (before a reload) can't be seen to end: it doesn't hold it Running.
+  const untimed = stateOf(snapOf({ ...base, background: jobs }), 'Moved the settings.', 1000)
+  expect(untimed?.status).toBe('done')
   // Both ended: Done, with its report, ended when the last job did.
   const ended = stateOf(snapOf({ ...base, background: jobs, bgTimes: { b1: { startedAt: 500, endedAt: 1200, ended: 'completed' }, b2: { startedAt: 600, endedAt: 1500, ended: 'completed' } } }), 'Moved the settings.', 1600)
   expect(ended).toMatchObject({ status: 'done', line: 'Moved the settings.', endedAt: 1500 })

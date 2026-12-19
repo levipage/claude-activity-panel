@@ -139,8 +139,9 @@ module.exports = {
         `on('tool.call', async (_: unknown, x: any) => { const o = (${JSON.stringify(OUTPUTS)} as any)[x.tool_use_id ?? '']; if (!o) return { result: {} }; if (o.hang) await new Promise(() => {}); await new Promise(r => (globalThis as any).setTimeout(r, 5)); clock += o.ms; return { result: {}, ...(o.text !== undefined ? { text: o.text } : {}), ...(o.isError ? { isError: true } : {}) } })\n`,
       )
       .replace(/(\n\s*)await settle\(\)\n(\s*)const ui/, `$1if (view === 'shipped' || view === 'working' || view === 'progress' || view === 'devices') { const stop = view === 'shipped' ? 'end' : view === 'progress' || view === 'devices' ? 'mid' : 'checks'\n${SCENE}\n${DEVICES_SCENE}\n    }$1await settle()\n$2const ui`)
-      // adb answers its version (the panel finds it); git still fails, as in config.js.
-      .replace("on('process.run', () => ({ value: { exitCode: 1,", "on('process.run', (_: unknown, e: any) => ({ value: { exitCode: JSON.stringify(e).includes('version') ? 0 : 1,")
+      // adb's server shows as running and adb answers its version (the panel finds it); git
+      // still fails, as in config.js.
+      .replace("on('process.run', () => ({ value: { exitCode: 1, stdout: '',", "on('process.run', (_: unknown, e: any) => ({ value: { exitCode: /version|Get-Process/.test(JSON.stringify(e)) ? 0 : 1, stdout: JSON.stringify(e).includes('Get-Process') ? 'running:' : '',")
       .replace("on('classic.PostToolUse', () => ({}))", `on('classic.PostToolUse', () => ({}))\n  on('classic.UserPromptSubmit', () => ({}))\n  on('session.id', () => ({ value: 'chat-1' }))\n  on('process.spawn', async function* () { const l = ${JSON.stringify(DEVICE_LIST)}; yield { stream: 'stdout', text: l.length.toString(16).padStart(4, '0') + l }; return { code: 0 } })`)
       .replace("on('store.get', () => ({ value: undefined }))", `on('store.get', (_: unknown, e: any) => ({ value: (typeof e === 'string' ? e : e?.key) === 'recent' ? ${JSON.stringify(RECENT)} : undefined }))`)
       // The footer's effort and mode, as a real session reports them (not when idle: with

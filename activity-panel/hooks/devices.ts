@@ -40,8 +40,15 @@ export const takeLists = (text: string): { lists: string[]; rest: string } => {
   const lists: string[] = []
   let at = 0
   while (buf.length - at >= 4) {
-    const len = parseInt(buf.slice(at, at + 4), 16)
-    if (Number.isNaN(len)) return { lists, rest: '' }
+    const head = buf.slice(at, at + 4)
+    // Not a length (a stray message on stdout): skip that line and read on.
+    if (!/^[0-9a-f]{4}$/i.test(head)) {
+      const nl = buf.indexOf('\n', at)
+      if (nl < 0) return { lists, rest: '' }
+      at = nl + 1
+      continue
+    }
+    const len = parseInt(head, 16)
     if (buf.length - at - 4 < len) break
     lists.push(buf.slice(at + 4, at + 4 + len))
     at += 4 + len
@@ -102,22 +109,31 @@ export const devicesSummary = (list: Device[]): { text: string; isAlert: boolean
   return { text: [on ? `${on} connected` : '', gone ? `${gone} dropped` : ''].filter(Boolean).join(' · '), isAlert: false }
 }
 
-// The devices one command works on: `-s <serial>` (each adb call in it), ANDROID_SERIAL
-// set in it, the address `adb connect` names (port 5555 when none), or, with no device
-// named, the only device connected (-d the only USB one, -e the only emulator). None
-// when it can't tell: never a guess between several.
+// The devices one command works on: `-s <serial>` given to adb itself (before its
+// subcommand, so `logcat -s TAG` isn't one), ANDROID_SERIAL set in it, the address
+// `adb connect` names (port 5555 when none), or, naming none, the only device connected
+// (-d the only USB one, -e the only emulator). None when it can't tell: never a guess
+// between several.
 export const adbTargets = (cmd: string, devices: Device[]): string[] => {
   const named = new Set<string>()
-  for (const m of cmd.matchAll(/(?:^|\s)-s\s+["']?([^\s"';|&]+)/g)) named.add(m[1]!)
+  let pick: 'any' | 'usb' | 'emulator' = 'any'
+  for (const m of cmd.matchAll(/\badb(?:\.exe)?["']?(?=\s)([^;|&\n]*)/gi)) {
+    const words = m[1]!.trim().split(/\s+/).map(w => w.replace(/^["']|["']$/g, ''))
+    for (let i = 0; i < words.length && words[i]!.startsWith('-'); i++) {
+      const w = words[i]!
+      if (w === '-s' && words[i + 1]) named.add(words[++i]!)
+      else if (w === '-t' || w === '-H' || w === '-P' || w === '-L') i++
+      else if (w === '-d') pick = 'usb'
+      else if (w === '-e') pick = 'emulator'
+    }
+    const rest = words.slice(words.findIndex(w => !w.startsWith('-')))
+    if (rest[0] === 'connect' && rest[1]) named.add(rest[1].includes(':') ? rest[1] : `${rest[1]}:5555`)
+  }
   for (const m of cmd.matchAll(/ANDROID_SERIAL\s*=\s*["']?([^\s"';|&]+)/g)) named.add(m[1]!)
-  for (const m of cmd.matchAll(/\badb(?:\.exe)?["']?\s+connect\s+["']?([^\s"';|&]+)/gi)) named.add(m[1]!.includes(':') ? m[1]! : `${m[1]}:5555`)
   if (named.size) return [...named]
-  const on = devices.filter(d => d.state === 'on' || d.state === 'ask')
-  const only = (list: Device[]) => (list.length === 1 ? [list[0]!.serial] : [])
-  if (/\badb(?:\.exe)?["']?\s+-d\b/i.test(cmd)) return only(on.filter(d => d.how === 'USB'))
-  if (/\badb(?:\.exe)?["']?\s+-e\b/i.test(cmd)) return only(on.filter(d => d.how === 'Emulator'))
+  const on = devices.filter(d => (d.state === 'on' || d.state === 'ask') && (pick === 'any' || d.how === (pick === 'usb' ? 'USB' : 'Emulator')))
 
-  return only(on)
+  return on.length === 1 ? [on[0]!.serial] : []
 }
 
 // What a command did to a device, as its row's second line: the adb call with its path
