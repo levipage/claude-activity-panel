@@ -3551,7 +3551,7 @@ export const register: Register = on => {
     const recentFold = () => fold('recent', 'Recent tasks', String(recentList.length), false, recentBody)
 
     // Tools & devices: one line per kind, a semibold gray sub-label (Skills, Connectors,
-    // Devices) then the names in white, separated by gray commas, wrapping between names.
+    // Devices) then the names in white, commas included, wrapping between names.
     // Devices are those adb says are ready to use, with no state words: a device waiting
     // for its Allow tap or offline isn't listed (the chat's own adb command reports it).
     // Which device a chat uses isn't shown: it can't be known without guessing from
@@ -3580,7 +3580,7 @@ export const register: Register = on => {
                 {names.map((name, i) => (
                   <Text key={`kind-${label}-${i}`} color={C.text} wrap="truncate-end">
                     {name}
-                    {i < names.length - 1 ? <Text color={C.sub}>{', '}</Text> : ''}
+                    {i < names.length - 1 ? ', ' : ''}
                   </Text>
                 ))}
               </Box>
