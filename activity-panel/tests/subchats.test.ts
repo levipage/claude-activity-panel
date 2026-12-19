@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Snap } from '../types'
-import { briefKey, findSelf, fromHistory, fromTranscript, mergeFound, parseNotes, parseStarted, prune, stateOf, utf8Length } from '../hooks/subchats'
+import { BRIEF_KEEP_MS, briefKey, findSelf, openingText, fromHistory, fromTranscript, mergeFound, parseNotes, parseStarted, prune, START_TOOL, stateOf, utf8Length } from '../hooks/subchats'
 
 const ID = 'local_99a7fe00-0601-4939-ad4e-85de3c7d537f'
 
@@ -175,4 +175,32 @@ test('utf8Length counts bytes as the file holds them', () => {
   expect(utf8Length('é')).toBe(2)
   expect(utf8Length('—')).toBe(3)
   expect(utf8Length('😀')).toBe(4)
+})
+
+test('a subchat finds itself again days later, from its opening message', () => {
+  const brief = briefKey('Build a playable phone prototype of Wild Tricks, the skateboarding idea from the list.')
+  const day = 24 * 3600_000
+  const briefs = { [ID]: { brief, at: 0 }, local_older00000: { brief, at: -day } }
+  const lines = [
+    JSON.stringify({ type: 'user', isMeta: true, message: { role: 'user', content: '<local-command-caveat>x</local-command-caveat>' } }),
+    JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Background first.\n\nBuild a playable phone prototype of Wild Tricks,\nthe skateboarding idea from the list. More…' }] } }),
+  ]
+  const text = openingText(lines)
+  // A later message: only a brief from the last 10 minutes.
+  expect(findSelf(text, briefs, 5 * day)).toBeUndefined()
+  // The opening, read at start: any age, the newest that matches.
+  expect(findSelf(text, briefs, 5 * day, BRIEF_KEEP_MS)).toBe(ID)
+})
+
+test('fromTranscript and fromHistory keep each start_session brief', () => {
+  const prompt = 'Build a playable phone prototype of Flowline, the pipe puzzle idea.'
+  const lines = [
+    JSON.stringify({ timestamp: '2026-12-13T20:26:35Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu1', name: START_TOOL, input: { prompt } }] } }),
+    JSON.stringify({ timestamp: '2026-12-13T20:26:40Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: `Started session "Flowline" (session_id: ${ID}, name: f).` }] } }),
+  ]
+  const r = fromTranscript(lines, { startIds: [], startBriefs: {}, chats: [] })
+  expect(r.chats[0]!.brief).toBe(briefKey(prompt))
+  const h = fromHistory([{ role: 'assistant', text: '', toolUses: [{ tool: START_TOOL, input: { prompt }, text: `Started session "Flowline" (session_id: ${ID}, name: f).` }] }])
+  expect(h[0]!.brief).toBe(briefKey(prompt))
+  expect(mergeFound([{ id: ID, title: 'Flowline', startedAt: 1 }], h)[0]!.brief).toBe(briefKey(prompt))
 })

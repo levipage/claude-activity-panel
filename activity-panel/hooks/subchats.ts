@@ -86,10 +86,15 @@ class Found {
     return at === undefined ? { startedAt: this.order, isUntimed: true as const } : { startedAt: at }
   }
 
-  started(said: string, at?: number) {
+  started(said: string, at?: number, brief = '') {
     const s = parseStarted(said)
-    if (!s || this.byId.has(s.id)) return
-    this.byId.set(s.id, { id: s.id, title: s.title || 'Subchat', ...this.stamp(at) })
+    if (!s) return
+    const had = this.byId.get(s.id)
+    if (had) {
+      if (brief && !had.brief) this.byId.set(s.id, { ...had, brief })
+      return
+    }
+    this.byId.set(s.id, { id: s.id, title: s.title || 'Subchat', ...this.stamp(at), ...(brief ? { brief } : {}) })
   }
 
   // The app's notes in one message; the latest note of each subchat wins.
@@ -117,7 +122,7 @@ class Found {
 export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
   const found = new Found()
   for (const row of rows) {
-    for (const use of row.toolUses ?? []) if (use.tool === START_TOOL && use.text) found.started(use.text)
+    for (const use of row.toolUses ?? []) if (use.tool === START_TOOL && use.text) found.started(use.text, undefined, briefKey(str(use.input?.prompt)))
     if (row.role === 'user' && row.text) found.notes(row.text)
   }
 
@@ -126,7 +131,7 @@ export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
 
 // Where a read of the transcript file got to: the next byte to read, start_session calls
 // whose result hasn't been read yet, and the subchats found so far.
-export type Scan = { offset: number; startIds: string[]; chats: Subchat[]; at: number }
+export type Scan = { offset: number; startIds: string[]; startBriefs?: Record<string, string>; chats: Subchat[]; at: number }
 
 // Lines of the transcript file (JSONL) worth parsing: a start_session call, its result,
 // or one of the app's notes. A cheap test before JSON.parse.
@@ -145,9 +150,14 @@ const blockText = (b: unknown): string => {
 // the engine's rows no longer reach). A start counts only as the result of a real
 // start_session call (a file or a message quoting one is not); notes only in the app's
 // own messages, not in tool results.
-export const fromTranscript = (lines: string[], prev: Pick<Scan, 'startIds' | 'chats'>): Pick<Scan, 'startIds' | 'chats'> => {
+export const fromTranscript = (
+  lines: string[],
+  prev: Pick<Scan, 'startIds' | 'startBriefs' | 'chats'>,
+): Pick<Scan, 'startIds' | 'startBriefs' | 'chats'> => {
   const found = new Found(prev.chats)
   const startIds = new Set(prev.startIds)
+  // Each call's brief, until its result names the chat it started.
+  const startBriefs: Record<string, string> = { ...(prev.startBriefs ?? {}) }
   for (const line of lines) {
     if (!isScanLine(line)) continue
     let row: { isSidechain?: boolean; timestamp?: string; message?: { role?: string; content?: unknown } }
@@ -163,8 +173,12 @@ export const fromTranscript = (lines: string[], prev: Pick<Scan, 'startIds' | 'c
     const blocks: unknown[] = Array.isArray(content) ? content : [content]
     if (row.message.role === 'assistant') {
       for (const b of blocks) {
-        const u = b as { type?: string; name?: string; id?: string }
-        if (u?.type === 'tool_use' && u.name === START_TOOL && u.id) startIds.add(u.id)
+        const u = b as { type?: string; name?: string; id?: string; input?: { prompt?: unknown } }
+        if (u?.type === 'tool_use' && u.name === START_TOOL && u.id) {
+          startIds.add(u.id)
+          const brief = briefKey(str(u.input?.prompt))
+          if (brief) startBriefs[u.id] = brief
+        }
       }
       continue
     }
@@ -172,14 +186,19 @@ export const fromTranscript = (lines: string[], prev: Pick<Scan, 'startIds' | 'c
     for (const b of blocks) {
       const r = b as { type?: string; tool_use_id?: string }
       if (r && typeof r === 'object' && r.type === 'tool_result') {
-        if (r.tool_use_id && startIds.delete(r.tool_use_id)) found.started(blockText(r), at)
+        if (r.tool_use_id && startIds.delete(r.tool_use_id)) {
+          found.started(blockText(r), at, startBriefs[r.tool_use_id] ?? '')
+          delete startBriefs[r.tool_use_id]
+        }
       } else found.notes(blockText(b), at)
     }
   }
 
   // A call that only proposed a chat has no start in its result, so its id is never
   // taken off: only the latest few are kept.
-  return { startIds: [...startIds].slice(-20), chats: found.list() }
+  const kept = [...startIds].slice(-20)
+
+  return { startIds: kept, startBriefs: Object.fromEntries(kept.filter(id => startBriefs[id]).map(id => [id, startBriefs[id]!])), chats: found.list() }
 }
 
 // Found subchats into the list the panel keeps: new ones added; a known one takes a real
@@ -196,6 +215,7 @@ export const mergeFound = (list: Subchat[], found: Subchat[]): Subchat[] => {
       out = { ...rest, startedAt: h.startedAt }
     }
     if (h.state && (!c.state || h.state.at > c.state.at)) out = { ...out, state: h.state }
+    if (h.brief && !c.brief) out = { ...out, brief: h.brief }
     if (out !== c) changed = true
 
     return out
@@ -258,18 +278,44 @@ export const stateOf = (s: Snap, report: string, now: number): SubchatState | un
   return { ...base, status, endedAt: workEndedAt(s) ?? s.endedAt, line: report || s.title || '' }
 }
 
-// Entries older than this are dropped whenever the store is written.
+// Entries older than this are dropped whenever the store is written. Briefs are kept for
+// longer: a subchat looks for its own each time it starts, days after it was first started.
 const KEEP_MS = 2 * 24 * 3600_000
-export const prune = <T extends { at: number }>(map: Record<string, T>, now: number): Record<string, T> =>
-  Object.fromEntries(Object.entries(map).filter(([, v]) => v && typeof v.at === 'number' && now - v.at < KEEP_MS))
+export const BRIEF_KEEP_MS = 30 * 24 * 3600_000
+export const prune = <T extends { at: number }>(map: Record<string, T>, now: number, keep = KEEP_MS): Record<string, T> =>
+  Object.fromEntries(Object.entries(map).filter(([, v]) => v && typeof v.at === 'number' && now - v.at < keep))
 
-// A subchat's first message holds its brief (the app may add a line before it). Briefs
-// sent in the last 10 minutes only: an old one can't be this chat's.
-export const findSelf = (text: string, briefs: Briefs, now: number): string | undefined => {
+// A subchat's first message holds its brief (the app may add a line before it). A
+// message that arrives later (`maxAge` 10 minutes) matches only a brief just sent: an old
+// one can't be this chat's. Its first messages, read at start, match one of any age;
+// where several do, the newest.
+export const findSelf = (text: string, briefs: Briefs, now: number, maxAge = 10 * 60_000): string | undefined => {
   const flat = text.replace(/\s+/g, ' ')
+  let best: { id: string; at: number } | undefined
   for (const [id, b] of Object.entries(briefs)) {
-    if (b.brief && now - b.at < 10 * 60_000 && flat.includes(b.brief)) return id
+    if (b.brief && now - b.at < maxAge && flat.includes(b.brief) && (!best || b.at > best.at)) best = { id, at: b.at }
   }
 
-  return undefined
+  return best?.id
+}
+
+// The opening of a transcript (JSONL lines from its start): its first three user
+// messages, one of which holds a subchat's brief.
+export const openingText = (lines: string[]): string => {
+  const texts: string[] = []
+  for (const line of lines) {
+    if (texts.length >= 3) break
+    if (!line.includes('"user"')) continue
+    let row: { isSidechain?: boolean; isMeta?: boolean; message?: { role?: string; content?: unknown } }
+    try {
+      row = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (row.isSidechain || row.isMeta || row.message?.role !== 'user') continue
+    const text = blockText(row.message.content)
+    if (text.trim()) texts.push(text)
+  }
+
+  return texts.join('\n')
 }

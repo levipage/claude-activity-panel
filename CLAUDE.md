@@ -20,3 +20,12 @@ Check every look change against this before any mockup, and say in the message w
 - Draw mockups with the preview tool so existing sections look exactly as they do: `node D:/Claude/Skills/skills/mod-lessons/mod-preview/preview.js tools/preview/showcase.js 1180 [view ...]`. For a section that isn't built yet, render a scratch copy of the mod with a stub section; don't hand-draw the panel in HTML.
 - Show the whole panel with the sections around the change open, so it can be compared.
 - Open the result in Chrome and wait for an OK before touching the mod's code.
+
+## Before calling a change done
+
+Tests and reviews check the code against the same idea it was written from. Most bugs here have been that idea being wrong about what real chats do, so check against real chats too.
+
+- **Replay real chats.** After changing anything that reads what a chat does (subchats, their notes and how a subchat recognises itself), run `node tools/replay/replay.js` (`--days N`, `--all`). Treat every miss it lists as a bug. When adding something new that reads chats, add a check for it to the replay in the same change.
+- **Prefer what the app or a tool reports over reading commands.** Working out what a command does from its text (which device, which script) has no end of forms to chase and is never reliable; Devices tried it and dropped it. Show only what a reliable source says, and leave out what it doesn't.
+- **Try it in one real chat** that uses the feature before asking to commit: look in `~/.claude/projects` for one, or use the chat the user named. Say what was checked in the real app and what wasn't.
+- **Each chat loads the panel itself.** `/reload-plugins` reloads it only in the chat where it's typed, and a chat resumed after a restart starts with nothing in memory. Check that a feature still works after both.

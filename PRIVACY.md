@@ -12,7 +12,7 @@ What Claude Code reports about the chat the panel is open in: the task you gave,
 
 It also runs read-only `git` commands in the chat's folder to see which files changed, and when a chat starts it reads that chat's own transcript file (the last 64 MB at most, then only what's new) to find the subchats it started earlier. Only those subchats' names, start times and the app's short notes about them are taken from it.
 
-Only after a chat has run adb (Android's device tool), it looks in the process list for adb's server (`Get-Process adb` in PowerShell, or `pgrep adb`) and runs that same adb's `track-devices -l` (or `devices -l` after each of the chat's adb commands, on an older adb; and `adb version`, only when the server's path can't be read), to list the phones, TVs and emulators connected to your computer. It never starts, stops or replaces adb's server, never runs other adb commands and sends nothing to a device. Which device a command worked on is read from that chat's own commands.
+While a task shows, once a minute, it looks in the process list for adb's server (adb is Android's device tool; `Get-Process adb` in PowerShell, or `pgrep adb`). Only when one runs, it runs that same adb's `track-devices -l` (or `devices -l` at each check, on an older adb; and `adb version`, only when the server's path can't be read), to list the phones, TVs and emulators connected to your computer. It never starts, stops or replaces adb's server, never runs other adb commands, sends nothing to a device, and reads nothing from a chat's commands for this.
 
 ## What it keeps
 
@@ -23,7 +23,7 @@ In Claude Code's own plugin storage on your computer:
 - how long commands usually take, to show progress;
 - your last usage limits, so a new chat shows them right away;
 - for chats that one chat starts (subchats): the opening of the instructions it gave each one, and each subchat's current state (its status, plan step, model, what it's doing or its last report line, token use), so the starting chat can show them; and, per chat, the subchats found in its transcript and how far it was read. These are dropped after two days.
-- for Devices, only for the chat that used adb: the devices adb listed (name, serial, how connected) and the last command that chat ran on each.
+- for Tools & devices, per chat: the devices adb listed (name, serial, how connected).
 
 None of this is used to build a profile of you or to change how Claude behaves.
 

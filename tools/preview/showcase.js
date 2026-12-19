@@ -6,7 +6,7 @@
 //   actions  the demo task with every action listed (plan, agents and checks folded)
 //   recent   no task running: Recent tasks with one opened
 //   band     the status bar above the message box
-//   devices  the progress task with adb in use: Devices opened, a phone installing
+//   devices  the progress task with a skill, a connector and three devices: Tools & devices opened
 'use strict'
 const base = require('./config.js')
 
@@ -83,7 +83,7 @@ const SCENE = `
     }
 `
 // The devices picture: adb's list as track-devices writes it (a length, then the list),
-// then a screenshot of the TV, two minutes on, and an install on the phone still running.
+// a skill and a connector used, then a screenshot of the TV and an install on the phone.
 const DEVICE_LIST = [
   '192.168.1.20:5555      device product:husky model:Pixel_11 device:husky transport_id:3',
   '192.168.1.31:5555      device product:sabrina model:Chromecast device:sabrina transport_id:4',
@@ -91,6 +91,7 @@ const DEVICE_LIST = [
 ].join('\n') + '\n'
 const DEVICES_SCENE = `
     if (view === 'devices') {
+      wait(2); await call({ tool: 'Skill', skill: 'android-tv-testing', tool_use_id: 'k1' }); await call({ tool: 'mcp__claude-in-chrome__navigate', url: 'http://localhost:5173', tool_use_id: 'k2' })
       wait(3); await call({ tool: 'Bash', command: 'adb -s 192.168.1.31:5555 shell screencap -p /sdcard/tv.png', tool_use_id: 'd1' })
       await settle()
       wait(130); void call({ tool: 'Bash', command: 'adb -s 192.168.1.20:5555 install -r app/build/app-debug.apk', tool_use_id: 'd2' })
@@ -139,16 +140,16 @@ module.exports = {
         `on('tool.call', async (_: unknown, x: any) => { const o = (${JSON.stringify(OUTPUTS)} as any)[x.tool_use_id ?? '']; if (!o) return { result: {} }; if (o.hang) await new Promise(() => {}); await new Promise(r => (globalThis as any).setTimeout(r, 5)); clock += o.ms; return { result: {}, ...(o.text !== undefined ? { text: o.text } : {}), ...(o.isError ? { isError: true } : {}) } })\n`,
       )
       .replace(/(\n\s*)await settle\(\)\n(\s*)const ui/, `$1if (view === 'shipped' || view === 'working' || view === 'progress' || view === 'devices') { const stop = view === 'shipped' ? 'end' : view === 'progress' || view === 'devices' ? 'mid' : 'checks'\n${SCENE}\n${DEVICES_SCENE}\n    }$1await settle()\n$2const ui`)
-      // adb's server shows as running and adb answers its version (the panel finds it); git
-      // still fails, as in config.js.
-      .replace("on('process.run', () => ({ value: { exitCode: 1, stdout: '',", "on('process.run', (_: unknown, e: any) => ({ value: { exitCode: /version|Get-Process/.test(JSON.stringify(e)) ? 0 : 1, stdout: JSON.stringify(e).includes('Get-Process') ? 'running:' : '',")
+      // adb's server shows as running in the devices view only (elsewhere there's no adb),
+      // and adb answers its version (the panel finds it); git still fails, as in config.js.
+      .replace("on('process.run', () => ({ value: { exitCode: 1, stdout: '',", "on('process.run', (_: unknown, e: any) => ({ value: { exitCode: /version|Get-Process/.test(JSON.stringify(e)) ? 0 : 1, stdout: JSON.stringify(e).includes('Get-Process') && (globalThis as any).__adb ? 'running:' : '',")
       .replace("on('classic.PostToolUse', () => ({}))", `on('classic.PostToolUse', () => ({}))\n  on('classic.UserPromptSubmit', () => ({}))\n  on('session.id', () => ({ value: 'chat-1' }))\n  on('process.spawn', async function* () { const l = ${JSON.stringify(DEVICE_LIST)}; yield { stream: 'stdout', text: l.length.toString(16).padStart(4, '0') + l }; return { code: 0 } })`)
       .replace("on('store.get', () => ({ value: undefined }))", `on('store.get', (_: unknown, e: any) => ({ value: (typeof e === 'string' ? e : e?.key) === 'recent' ? ${JSON.stringify(RECENT)} : undefined }))`)
       // The footer's effort and mode, as a real session reports them (not when idle: with
       // no task the footer has no model, and "high · auto mode" alone reads oddly).
       .replace(
         "await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true } as never)",
-        "await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true } as never)\n    if (view !== 'recent') await ($ as any).classic.UserPromptSubmit({ prompt: 'x', permission_mode: 'auto', effort: { level: 'high' } })",
+        "await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true } as never)\n    ;(globalThis as any).__adb = view === 'devices'\n    if (view !== 'recent') await ($ as any).classic.UserPromptSubmit({ prompt: 'x', permission_mode: 'auto', effort: { level: 'high' } })",
       )
       .replace(
         "if (view !== 'idle' && view !== 'band') await $.command.run({ command: 'activity-demo', args: view === 'multi' ? '' : view } as never)",
@@ -158,7 +159,7 @@ module.exports = {
         'console.log(',
         `if (view === 'working') for (const k of ['sec-plan', 'sec-actions']) await ui.press({ key: k } as never)
     if (view === 'shipped') await ui.press({ key: 'sec-verification' } as never)
-    if (view === 'devices') await ui.press({ key: 'sec-devices' } as never)
+    if (view === 'devices') await ui.press({ key: 'sec-skills' } as never)
     if (view === 'recent') { await ui.press({ key: 'sec-recent' } as never); await ui.press({ key: 'rt-${RECENT[0].startedAt}' } as never) }
     console.log(`,
       ),

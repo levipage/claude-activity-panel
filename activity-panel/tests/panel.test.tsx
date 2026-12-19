@@ -3196,16 +3196,16 @@ test("the plan's progress bar stays once the task is done: full when completed, 
   await ui.unmount()
 })
 
-// ---------- Skills & connectors; opened Recent tasks ----------
+// ---------- Tools & devices; opened Recent tasks ----------
 
-test('Skills & connectors: one row each, everyone who used it, folded by default; none when nothing was used', async ($, on) => {
+test('Tools & devices: one row each, everyone who used it, folded by default; none when nothing was used', async ($, on) => {
   let agents: unknown[] = [EXPLORE]
   engine(on, () => agents)
   on('tool.call', () => ({ result: {} }) as never)
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Plain task', turnId: 't0' })
   let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  expect(await textOf(ui)).not.toContain('Skills & connectors') // nothing used
+  expect(await textOf(ui)).not.toContain('Tools & devices') // nothing used
   await ui.unmount()
 
   await $.turn.start({ text: 'Use things', turnId: 't1' })
@@ -3217,7 +3217,7 @@ test('Skills & connectors: one row each, everyone who used it, folded by default
   await settle()
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   let all = await textOf(ui)
-  expect(all).toMatch(/Skills & connectors \| 2 \|/) // a plain count, like All actions
+  expect(all).toMatch(/Tools & devices \| 2 \|/) // a plain count, like All actions
   expect(await arrow(ui, 'skills')).toBe('⯈') // folded by default
   expect(all).not.toContain('mod-lessons · skill')
   await ui.press({ key: 'sec-skills' } as never)

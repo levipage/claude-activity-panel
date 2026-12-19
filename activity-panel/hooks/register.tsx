@@ -7,7 +7,6 @@ import type {
   BgTask,
   BgTime,
   Device,
-  DeviceUse,
   FileTouch,
   InPlay,
   Limit,
@@ -81,9 +80,9 @@ import {
   withContext,
 } from './core'
 import type { VerifyKind } from './core'
-import { briefKey, fromHistory, fromTranscript, mergeFound, messagedId, parseNotes, parseStarted, prune, findSelf, START_TOOL, stateOf, utf8Length } from './subchats'
+import { BRIEF_KEEP_MS, briefKey, fromHistory, fromTranscript, mergeFound, messagedId, openingText, parseNotes, parseStarted, prune, findSelf, START_TOOL, stateOf, utf8Length } from './subchats'
 import type { Briefs, Scan, States } from './subchats'
-import { adbCandidates, adbLabel, adbTargets, adbUse, agoText, applyList, DEVICE_WORD, devicesSummary, takeLists } from './devices'
+import { adbCandidates, applyList, DEVICE_WORD, devicesSummary, takeLists } from './devices'
 
 // Observe-only by design: every tool call goes ahead first and is recorded
 // beside it. Nothing here denies, rewrites or delays what Claude does.
@@ -120,7 +119,6 @@ const paneOpen = atom({ plugin: 'activity-panel', key: 'paneOpen' } as const, fa
 const subchatsAtom = atom({ plugin: 'activity-panel', key: 'subchats' } as const, [] as Subchat[], { shape: 'subchats-2' })
 const selfAtom = atom({ plugin: 'activity-panel', key: 'self' } as const, '')
 const devicesAtom = atom({ plugin: 'activity-panel', key: 'devices' } as const, [] as Device[])
-const deviceUseAtom = atom({ plugin: 'activity-panel', key: 'deviceUse' } as const, [] as DeviceUse[])
 
 type Durations = Record<string, { ms: number; n: number }>
 
@@ -831,8 +829,46 @@ async function recordStarted($: EngineInterface, input: Record<string, unknown>,
   await update($, subchatsAtom, l => [...l.filter(c => c.id !== started.id), { id: started.id, title, startedAt: t, ...(brief ? { brief } : {}) }])
   if (!brief) return
   const stored = (await $.store.get('subchat-briefs').catch(() => undefined)) as Briefs | undefined
-  const briefs = prune(stored && typeof stored === 'object' ? stored : {}, t)
+  const briefs = prune(stored && typeof stored === 'object' ? stored : {}, t, BRIEF_KEEP_MS)
   await $.store.set('subchat-briefs', { ...briefs, [started.id]: { brief, at: t } }).catch(() => undefined)
+}
+
+// The briefs of the subchats this chat knows, back in the store where they had gone (kept
+// too short before, or started before briefs were kept), so each can still find itself.
+async function storeBriefs($: EngineInterface) {
+  const list = (await read($, subchatsAtom)).filter(c => c.brief)
+  if (!list.length) return
+  const t = await $.clock.now()
+  const stored = (await $.store.get('subchat-briefs').catch(() => undefined)) as Briefs | undefined
+  const briefs = prune(stored && typeof stored === 'object' ? stored : {}, t, BRIEF_KEEP_MS)
+  const missing = list.filter(c => !briefs[c.id])
+  if (!missing.length) return
+  const add = Object.fromEntries(missing.map(c => [c.id, { brief: c.brief!, at: c.isUntimed ? t : c.startedAt }]))
+  await $.store.set('subchat-briefs', { ...briefs, ...add }).catch(() => undefined)
+}
+
+// This chat's opening messages, read once from its transcript: a subchat's brief is in
+// them. Matched against the stored briefs at start and, until one matches, every 30 s
+// (its main chat may put the brief back after this chat started).
+let opening: string | undefined
+let lastSelfTry = 0
+
+async function findSelfFromOpening($: EngineInterface) {
+  if (await read($, selfAtom)) return
+  const t = await $.clock.now()
+  if (t - lastSelfTry < 30_000) return
+  lastSelfTry = t
+  if (opening === undefined) {
+    const { transcriptPath } = await $.session.info()
+    if (!transcriptPath) return
+    const { size } = await $.fs.stat(transcriptPath)
+    const text = size ? await $.fs.read(transcriptPath, { offset: 0, length: Math.min(SCAN_CHUNK, size) }) : ''
+    opening = openingText(text.split('\n'))
+  }
+  if (!opening) return
+  const briefs = (await $.store.get('subchat-briefs').catch(() => undefined)) as Briefs | undefined
+  const self = briefs && typeof briefs === 'object' ? findSelf(opening, briefs, t, BRIEF_KEEP_MS) : undefined
+  if (self) await update($, selfAtom, () => self)
 }
 
 // Main sent a subchat a message (see messagedId): it is at work again, timed from now,
@@ -877,10 +913,11 @@ async function subchatsFromTranscript($: EngineInterface) {
   const scans = stored && typeof stored === 'object' ? stored : {}
   const prev = scans[chat]
   // A file shorter than where the last read stopped was rewritten: read it again.
-  let scan: Scan = prev && prev.offset <= size ? prev : { offset: 0, startIds: [], chats: [], at: t }
+  // Read before briefs were kept (no startBriefs): read again from the start, for them.
+  let scan: Scan = prev && prev.offset <= size && prev.startBriefs ? prev : { offset: 0, startIds: [], startBriefs: {}, chats: [], at: t }
   // Saved before 'replied' existed, a note's "waiting on the user" read 'waiting'.
   scan = { ...scan, chats: scan.chats.map(c => (c.state?.status === 'waiting' ? { ...c, state: { ...c.state, status: 'replied' } } : c)) }
-  if (scan.offset >= size) return
+  if (scan.offset >= size) return void (await storeBriefs($))
   // The first byte of the line after the one `from` is in, by bytes (a text read's
   // offsets can be off where it cuts a character); the end of the file if none.
   const nextLine = async (from: number): Promise<number> => {
@@ -913,6 +950,7 @@ async function subchatsFromTranscript($: EngineInterface) {
   const latest = (await $.store.get('subchat-scans').catch(() => undefined)) as Record<string, Scan> | undefined
   await $.store.set('subchat-scans', { ...prune(latest && typeof latest === 'object' ? latest : {}, t), [chat]: scan }).catch(() => undefined)
   if (scan.chats.length) await update($, subchatsAtom, l => mergeFound(l, scan.chats))
+  await storeBriefs($)
 }
 
 // Each message Main gets: the app's notes about subchats ending a turn; and, until this
@@ -954,6 +992,7 @@ async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
     const self = briefs && typeof briefs === 'object' ? findSelf(text, briefs, t) : undefined
     if (self) await update($, selfAtom, () => self)
   }
+  await findSelfFromOpening($)
 }
 
 // At session start: the last limits any chat saw, if this chat has none yet.
@@ -1108,22 +1147,17 @@ async function pollAgents($: EngineInterface) {
 }
 
 // ---------- Devices (adb) ----------
-// Watched only once this chat has used adb. The panel never starts, restarts or replaces
-// adb's server: it waits for the server the chat's command runs and uses that same adb
-// program (another version would kill that server and start its own, dropping Wi-Fi
-// connections). `adb track-devices -l` then writes the list each time it changes, so
-// nothing polls; an adb without it is asked `adb devices -l` after each of the chat's adb
-// commands instead. When the server stops, the list clears until the chat uses adb again.
-let adbHint = '' // an adb path the chat's commands named ('' for none)
-let devWanted = false // the chat used adb since the watch last started
-let devWaitUntil = 0 // how long to wait for the chat's command to start the server
+// What adb's server lists: phones, TVs and emulators, with their state. Not which chat uses
+// which device: that can't be known without guessing from commands. While a task shows,
+// the panel looks for adb's server once a minute, in the process list (asking starts
+// nothing). When one runs, `adb track-devices -l` from that same adb program writes the
+// list each time it changes, so nothing polls. The panel never starts, restarts or
+// replaces the server (another version would kill it and start its own, dropping Wi-Fi
+// connections). When the server stops, the list clears.
 let devRunning = false
 let devPolling = false
 let devLastTry = 0
-// A command that couldn't be matched to a device yet (the list was still empty).
-let pendingUse: { cmd: string; use: Omit<DeviceUse, 'serial'> } | undefined
-const DEV_WAIT_MS = 20_000
-const DEV_CHECK_MS = 2000
+const DEV_CHECK_MS = 60_000
 
 // The folders adb usually lives in, from the computer's environment (Windows, then Unix).
 async function adbEnv($: EngineInterface) {
@@ -1139,8 +1173,8 @@ async function adbEnv($: EngineInterface) {
   return { localAppData, androidHome, sdkRoot, home }
 }
 
-async function findAdb($: EngineInterface, hint: string): Promise<string> {
-  for (const p of adbCandidates(hint, await adbEnv($))) {
+async function findAdb($: EngineInterface): Promise<string> {
+  for (const p of adbCandidates('', await adbEnv($))) {
     const r = await $.process.run([p, 'version'], { timeoutMs: 5000 }).catch(() => undefined)
     if (r?.exitCode === 0) return p
   }
@@ -1166,31 +1200,22 @@ async function runningAdb($: EngineInterface): Promise<string | undefined> {
 async function applyDevices($: EngineInterface, list: string) {
   const t = await $.clock.now()
   await update($, devicesAtom, d => applyList(d, list, t))
-  // The command that ran before the list came: matched now.
-  const p = pendingUse
-  if (!p) return
-  pendingUse = undefined
-  const targets = adbTargets(p.cmd, await read($, devicesAtom))
-  if (targets.length) await update($, deviceUseAtom, l => [...l.filter(u => !targets.includes(u.serial)), ...targets.map((serial): DeviceUse => ({ ...p.use, serial }))])
 }
 
+const clearDevices = ($: EngineInterface) => update($, devicesAtom, d => (d.length ? [] : d))
+
 async function watchDevices($: EngineInterface) {
-  if (!devWanted || devRunning) return
+  if (devRunning) return
   const started = await $.clock.now()
   if (started - devLastTry < DEV_CHECK_MS) return
   devRunning = true
   devLastTry = started
   try {
     const server = await runningAdb($)
-    if (server === undefined) {
-      // No server yet: the chat's command may still be starting it. Check again soon, for a
-      // while; never start one.
-      if (started > devWaitUntil) devWanted = false
-      return
-    }
-    devWanted = false
-    const adb = server || (await findAdb($, adbHint))
+    if (server === undefined) return void (await clearDevices($))
+    const adb = server || (await findAdb($))
     if (!adb) return
+    // An adb without track-devices -l: asked for the list at each check instead.
     if (devPolling) {
       const r = await $.process.run([adb, 'devices', '-l'], { timeoutMs: 10_000 })
       if (r.exitCode === 0) await applyDevices($, r.stdout)
@@ -1211,18 +1236,13 @@ async function watchDevices($: EngineInterface) {
         await applyDevices($, l)
       }
     }
-    // An adb without track-devices -l says so: ask after each adb command instead.
-    if (!gotList && /unknown|usage|not supported|invalid/i.test(errors)) {
-      devPolling = true
-      devWanted = true
-      return
-    }
-    // The stream ended. The server went away: the list is gone with it until the chat uses
-    // adb again. Still running (the stream broke): watch it again.
-    if ((await runningAdb($)) === undefined) await update($, devicesAtom, () => [])
-    else devWanted = true
+    if (!gotList && /unknown|usage|not supported|invalid/i.test(errors)) devPolling = true
+    // The stream ended: the server went away (the list goes with it), or the stream broke
+    // (watched again at once).
+    if ((await runningAdb($)) === undefined) await clearDevices($)
+    devLastTry = 0
   } catch {
-    // adb couldn't run: tried again on the chat's next adb command
+    // adb couldn't run: tried again at the next check
   } finally {
     devRunning = false
   }
@@ -1233,37 +1253,6 @@ const demoDevices = (isDone: boolean): Device[] => [
   { serial: '192.168.1.20:5555', name: 'Pixel 11', how: 'Wi-Fi', state: 'on' },
   { serial: '192.168.1.31:5555', name: 'Living room TV', how: 'Wi-Fi', state: isDone ? 'on' : 'ask' },
 ]
-// The phone has an install running (finished once the demo task is done).
-const demoDeviceUse = (t: number, isDone: boolean): DeviceUse[] => [
-  { serial: '192.168.1.20:5555', label: 'adb install app-debug.apk', actionId: 'demo-adb', ...(isDone ? { startedAt: t - 70_000, endedAt: t - 40_000 } : { startedAt: t - 12_000 }) },
-]
-
-// A tool call that used adb (re)starts the watch, or, polling, asks for the list again.
-async function sawAdb($: EngineInterface, hint: string) {
-  if (hint) adbHint = hint
-  devWanted = true
-  devWaitUntil = (await $.clock.now()) + DEV_WAIT_MS
-  devLastTry = 0
-  void watchDevices($).catch(() => undefined)
-}
-
-// After a reload: watch again if this chat used adb (as far back as the engine's rows go);
-// otherwise what was listed is stale.
-async function devicesFromHistory($: EngineInterface) {
-  const rows = (await $.session.messages()) as { toolUses?: { tool: string; input?: Record<string, unknown> }[] }[]
-  let hint: string | undefined
-  for (const row of Array.isArray(rows) ? rows : []) {
-    for (const use of row.toolUses ?? []) {
-      const h = adbUse(use.tool, use.input)
-      if (h !== undefined && (hint === undefined || h)) hint = h
-    }
-  }
-  // A command that was running when the panel reloaded: its end won't be seen.
-  const t = await $.clock.now()
-  await update($, deviceUseAtom, l => (l.some(u => u.endedAt === undefined && !u.bgId) ? l.map(u => (u.endedAt === undefined && !u.bgId ? { ...u, endedAt: t } : u)) : l))
-  if (hint === undefined) await update($, devicesAtom, () => [])
-  else await sawAdb($, hint)
-}
 
 // When the app last said the session went idle (cleared when it is busy or waiting).
 let idleSince: number | undefined
@@ -1283,8 +1272,10 @@ async function tick($: EngineInterface) {
       await publishSelf($).catch(() => undefined)
       await readSubchats($).catch(() => undefined)
     }
-    // Devices: the watch the chat's adb use asked for (it waits for adb's server).
-    if (devWanted && !devRunning) void watchDevices($).catch(() => undefined)
+    // Devices: adb's server looked for once a minute while a task shows (see watchDevices).
+    if (s.startedAt !== undefined && !s.isDemo) void watchDevices($).catch(() => undefined)
+    // Whether this chat is a subchat, until it knows (its main chat may restore its brief).
+    void findSelfFromOpening($).catch(() => undefined)
     if (!isTaskRunning && (resetPassed || t - lastRefresh >= 60_000)) {
       lastRefresh = t
       await update($, nowAtom, () => t)
@@ -1406,8 +1397,9 @@ export const register: Register = on => {
       await pollAgents($).catch(() => undefined)
       // Subchats started before the panel watched this chat.
       await subchatsFromHistory($).catch(() => undefined)
-      // Devices, if this chat has used adb.
-      await devicesFromHistory($).catch(() => undefined)
+      await storeBriefs($).catch(() => undefined)
+      // Whether this chat is itself a subchat, from its opening message.
+      void findSelfFromOpening($).catch(() => undefined)
       // And further back, from the transcript file, without holding the session's start.
       void subchatsFromTranscript($).catch(() => undefined)
     } catch {
@@ -1489,6 +1481,8 @@ export const register: Register = on => {
 
   on('turn.start', async ($, e, next) => {
     const out = await next(e)
+    // A task starts: look for adb's server now, not at the next minute's check.
+    if (e.agentId === undefined) void watchDevices($).catch(() => undefined)
     if (e.agentId !== undefined) {
       // A new run of a helper (a resumed one too): its last report is no longer its outcome.
       const id = e.agentId
@@ -1532,12 +1526,6 @@ export const register: Register = on => {
 
           return isChanged ? { ...s, bgTimes: times } : s
         }).catch(() => undefined)
-        // A device's background job ended: free from then.
-        await update($, deviceUseAtom, l =>
-          l.some(u => u.bgId && u.endedAt === undefined && ended.some(x => x.id === u.bgId))
-            ? l.map(u => (u.bgId && u.endedAt === undefined && ended.some(x => x.id === u.bgId) ? { ...u, endedAt: t } : u))
-            : l,
-        ).catch(() => undefined)
       }
       const images = noted && t - imagesAt <= IMAGES_FRESH_MS ? noted : 0
       const s = await read($, snap)
@@ -1944,23 +1932,6 @@ export const register: Register = on => {
       const t = await $.clock.now()
       const id = e.tool_use_id ?? `${tool}:${t}`
       const before = await read($, snap)
-      const adb = adbUse(tool, input)
-      if (adb !== undefined) {
-        // The device(s) it works on: in use from now until it ends. Masked like every
-        // command the panel shows.
-        const cmd = str(input.command)
-        const known = await read($, devicesAtom)
-        const targets = adbTargets(cmd, known)
-        const label = redact((cmd ? adbLabel(cmd) : tool.replace(/^mcp__/, '')) + (input.run_in_background === true ? ' (in background)' : ''))
-        const use = { label, actionId: id, startedAt: t }
-        if (targets.length) {
-          await update($, deviceUseAtom, l => [...l.filter(u => !targets.includes(u.serial)), ...targets.map((serial): DeviceUse => ({ ...use, serial }))])
-        } else if (!known.some(d => d.state !== 'gone')) {
-          // No list yet (the chat's first adb command): matched once the list comes.
-          pendingUse = { cmd, use }
-        }
-        await sawAdb($, adb)
-      }
       // A whole list sent in a task that shows an earlier task's plan is Claude's new
       // plan: it replaces the carried one, which takes its helper links and held steps
       // with it. (Helpers still running stay listed under Agents.)
@@ -2136,12 +2107,6 @@ export const register: Register = on => {
 
           return { ...s, actions, files, bgTimes }
         })
-        // A device it worked on: free now, or in use until its background job ends.
-        const jobOf = isError ? undefined : bgStartedId(said)
-        if (pendingUse?.use.actionId === id) pendingUse = { ...pendingUse, use: jobOf ? { ...pendingUse.use, bgId: jobOf } : { ...pendingUse.use, endedAt: t } }
-        await update($, deviceUseAtom, l =>
-          l.some(u => u.actionId === id) ? l.map(u => (u.actionId !== id ? u : jobOf ? { ...u, bgId: jobOf } : { ...u, endedAt: t })) : l,
-        ).catch(() => undefined)
         if (!isError && key.startsWith('sh:')) {
           const s = await read($, snap)
           const a = s.actions.find(x => x.id === id)
@@ -2185,7 +2150,6 @@ export const register: Register = on => {
     const devices = (s.isDemo ? demoDevices(s.endedAt !== undefined) : await read($, devicesAtom)).filter(
       d => d.state !== 'gone' || (d.goneAt ?? 0) >= (s.startedAt ?? 0),
     )
-    const uses = s.isDemo ? demoDeviceUse(await $.clock.now(), s.endedAt !== undefined) : await read($, deviceUseAtom)
     await read($, nowAtom) // redraw on the slow refresh, for "ago" and time-left texts
     const t = Math.max(await $.clock.now(), s.endedAt ?? 0, s.startedAt ?? 0)
     const placement = (e.props as { placement?: string }).placement
@@ -3080,7 +3044,7 @@ export const register: Register = on => {
       </Box>
     )
 
-    // ---- 6. Files, Skills & connectors, All actions, Recent tasks (bodies; the order is set where the sections are listed) ----
+    // ---- 6. Files, Tools & devices, All actions, Recent tasks (bodies; the order is set where the sections are listed) ----
     // Each agent (by instance) whose edit of this file succeeded, in the order they first
     // edited it. Only from recorded edits; a file found changed by Git alone has none.
     const editorsOf = (path: string): AgentRow[] => {
@@ -3242,7 +3206,7 @@ export const register: Register = on => {
         </Box>
       )
     }
-    // ---- Skills & connectors: what the task loaded or called, and who did ----
+    // ---- Tools & devices (skills and connectors): what the task loaded or called, and who did ----
     // One row per skill or connector (a connector by its service, once however many of its
     // tools were called): name · kind · who, each agent in its colour. Plugins aren't
     // listed: a plugin's skill already is. Folded by default; hidden when there are none.
@@ -3591,26 +3555,6 @@ export const register: Register = on => {
       </Box>
     )
 
-    // A device's row: In use (blue, its name white, a live clock) while one of this chat's
-    // commands on it runs (or its background job does); else its state, and under it what
-    // this chat last did to it and when, in gray.
-    const deviceRow = (d: Device) => {
-      const use = uses.find(u => u.serial === d.serial)
-      const job = use?.bgId ? s.bgTimes?.[use.bgId] : undefined
-      const isLive =
-        !!use &&
-        use.endedAt === undefined &&
-        d.state === 'on' &&
-        // Until its command ends (a reload closes what it can no longer see end), or its
-        // background job does.
-        (s.isDemo || !use.bgId || (!!job && job.endedAt === undefined))
-      const word = isLive ? 'In use' : DEVICE_WORD[d.state]
-      const color = isLive ? C.blue : { on: DONE.status, ask: C.amber, dead: C.amber, gone: DONE.text }[d.state]
-      const lastAt = use ? (use.endedAt ?? job?.endedAt ?? use.startedAt) : 0
-
-      return { use, isLive, word, color, lastAt }
-    }
-
     // The shared status width (see statusW): the longest status word shown in the plan,
     // Agents, Subchats and Background, plus three cells of slack.
     const statusWords = [
@@ -3618,7 +3562,7 @@ export const register: Register = on => {
       ...(all.length ? all.map(a => statusOfAgent(a).text) : []),
       ...chats.map(c => chatStatus(c).text),
       ...bg.map(b => bgStatus(bgTimeOf(b)?.ended).text),
-      ...(s.startedAt !== undefined ? devices.map(d => deviceRow(d).word) : []),
+      ...(s.startedAt !== undefined ? devices.map(d => DEVICE_WORD[d.state]) : []),
     ]
     statusW = Math.max(7, longest(statusWords) + 3)
     // One time width for all four (each already counts the plan's and Agents').
@@ -3629,51 +3573,41 @@ export const register: Register = on => {
     // person opens it, and one choice for all three.
     const recentFold = () => fold('recent', 'Recent tasks', String(recentList.length), false, recentBody)
 
-    // Devices: what adb sees on this computer, once this chat has used adb. Each device's
-    // state in the Status column: Connected (sage), Tap Allow or Offline (amber: the person
-    // has to act), Dropped (finished gray, kept until the task ends). The summary is the
-    // count in gray, or "1 needs you" alone in amber, which shows on the heading folded.
-    // Folded by default in every state; the person's choice is kept.
-    const devicesFold = () => {
-      if (!devices.length) return ''
+    // Tools & devices: what the task used (skills and connectors, by who), then the
+    // devices adb lists on this computer, each with its state in the Status column:
+    // Connected (sage), Tap Allow or Offline (amber: the person has to act), Dropped
+    // (finished gray, kept until the task ends). Which device a chat uses isn't shown: it
+    // can't be known without guessing from commands. The summary is the count, or "1 needs
+    // you" alone in amber, which shows on the heading folded. Folded by default.
+    const deviceWord = (d: Device) => DEVICE_WORD[d.state]
+    const deviceColor = (d: Device) => ({ on: DONE.status, ask: C.amber, dead: C.amber, gone: DONE.text })[d.state]
+    const toolsFold = () => {
+      if (!devices.length && !used.length) return ''
       const sum = devicesSummary(devices)
       const body = () => (
-        <Box flexDirection="column">
-          {devices.map((d, i) => {
-            const r = deviceRow(d)
-
-            return (
-              <Box key={`dev-${d.serial}`} flexDirection="column" paddingBottom={r.use && i < devices.length - 1 ? 1 : 0}>
-                <Box gap={2} justifyContent="space-between">
-                  <Box flexShrink={1} minWidth={0}>
-                    <Text color={d.state === 'gone' ? DONE.text : r.isLive ? C.text : C.sub} wrap="truncate-end">
-                      {d.name}
-                      {d.how !== 'Emulator' ? <Text color={C.sub}>{` · ${d.how}`}</Text> : ''}
-                    </Text>
-                  </Box>
-                  <Box flexShrink={0}>
-                    <Box width={statusW} flexShrink={0}>
-                      <Text color={r.color}>{r.word}</Text>
-                    </Box>
-                    <Box width={timeW} flexShrink={0} justifyContent="flex-end">
-                      {r.isLive && r.use ? clock(`dev-${d.serial}`, r.use.startedAt, undefined, { color: C.text }) : ''}
-                    </Box>
-                  </Box>
-                </Box>
-                {r.use ? (
-                  <Text color={d.state === 'gone' ? DONE.text : C.sub} wrap="truncate-end">
-                    {shortTempPaths(r.use.label) + (r.isLive ? '' : ` · ${agoText(t - r.lastAt)}`)}
-                  </Text>
-                ) : (
-                  ''
-                )}
+        <Box flexDirection="column" rowGap={0.2}>
+          {used.length ? usedBody() : ''}
+          {devices.map(d => (
+            <Box key={`dev-${d.serial}`} gap={2} justifyContent="space-between">
+              <Box flexShrink={1} minWidth={0}>
+                <Text color={d.state === 'gone' ? DONE.text : C.text} wrap="truncate-end">
+                  {d.name}
+                  <Text color={d.state === 'gone' ? DONE.text : C.sub}>{d.how === 'Emulator' ? ' · device' : ` · device · ${d.how}`}</Text>
+                </Text>
               </Box>
-            )
-          })}
+              <Box flexShrink={0}>
+                <Box width={statusW} flexShrink={0}>
+                  <Text color={deviceColor(d)}>{deviceWord(d)}</Text>
+                </Box>
+                <Box width={timeW} flexShrink={0} />
+              </Box>
+            </Box>
+          ))}
         </Box>
       )
+      const n = used.length + devices.filter(d => d.state !== 'gone').length
 
-      return fold('devices', 'Devices', sum.text, false, body, undefined, false, 'devices', sum.isAlert ? C.amber : undefined)
+      return fold('skills', 'Tools & devices', sum.isAlert ? sum.text : String(n), false, body, undefined, false, 'skills', sum.isAlert ? C.amber : undefined)
     }
 
     // ---- assemble per state (Working / Done / Idle) ----
@@ -3699,8 +3633,7 @@ export const register: Register = on => {
             // Then background commands, monitors and workflows still running
             // (open while any), then what the agents used.
             bg.length ? fold('background', 'Background', String(bg.length), true, bgBody) : '',
-            devicesFold(),
-            used.length ? fold('skills', 'Skills & connectors', String(used.length), false, usedBody) : '',
+            toolsFold(),
             // Verification: folded unless it needs a look (a failure, or code changed after
             // the last passing run once the task is done). The person's fold is kept per
             // situation, so folding a passing summary never hides a failure.
