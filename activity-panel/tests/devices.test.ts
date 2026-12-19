@@ -12,6 +12,12 @@ test('adbUse: adb commands and paths, not words that only contain adb', () => {
   expect(adbUse('Bash', { command: 'grep -r readback src' })).toBeUndefined()
   expect(adbUse('Bash', { command: 'git log' })).toBeUndefined()
   expect(adbUse('Read', { file_path: 'adb.md' })).toBeUndefined()
+  // Scripts and builds that run adb: a serial, an adb-named helper or option, ANDROID_SERIAL.
+  expect(adbUse('Bash', { command: 'cd "D:/TV"; QA_DEVICE=emulator-5558 bash tools/qa/walk.sh d18c > out.txt' })).toBe('')
+  expect(adbUse('Bash', { command: 'dotnet build -t:Install "-p:AdbTarget=-s emulator-5554"' })).toBe('')
+  expect(adbUse('Bash', { command: 'source ui.sh; adbs shell input tap 10 10' })).toBe('')
+  expect(adbUse('Bash', { command: 'ANDROID_SERIAL=R5CT1 ./run.sh' })).toBe('')
+  expect(adbUse('Bash', { command: 'npm test -- --grep emulator' })).toBeUndefined()
 })
 
 test('adbCandidates: the named path, the PATH, then the SDK folders', () => {
@@ -102,12 +108,19 @@ test('adbTargets: named devices, adb connect, or the only one; never a guess', (
   expect(adbTargets('adb -s R5CT1 logcat -s ReactNativeJS', two)).toEqual(['R5CT1'])
   expect(adbTargets('& "C:\\Sdk\\adb.exe" -s emulator-5554 install a.apk', two)).toEqual(['emulator-5554'])
   expect(adbTargets('adb -d install a.apk', [...two, dev('R5CT1', 'USB')])).toEqual(['R5CT1'])
+  // A serial a script or build is given, written anywhere in the command.
+  expect(adbTargets('QA_DEVICE=emulator-5558 bash tools/qa/walk.sh d18c', two)).toEqual(['emulator-5558'])
+  expect(adbTargets('dotnet build "-p:AdbTarget=-s 192.168.1.20:5555"', two)).toEqual(['192.168.1.20:5555'])
+  expect(adbTargets('cd "$TEMP/qa-emulator-5554"; ls', two)).toEqual(['emulator-5554'])
+  expect(adbTargets('echo R5CT12', [dev('R5CT1', 'USB'), dev('Z', 'USB')])).toEqual([])
 })
 
 test('adbLabel: the adb call without its path or device choice, or the script', () => {
   expect(adbLabel('& "C:\\Sdk\\platform-tools\\adb.exe" -s 192.168.1.31:5555 shell screencap -p /sdcard/s.png')).toBe('adb shell screencap -p /sdcard/s.png')
   expect(adbLabel('cd app && adb -d install -r out.apk && echo ok')).toBe('adb install -r out.apk')
   expect(adbLabel('~/.claude/scripts/phone-connect.ps1')).toBe('phone-connect.ps1')
+  expect(adbLabel('cd "D:/TV"; export X=1; QA_DEVICE=emulator-5558 bash tools/qa/walk.sh d18c > o.txt')).toBe('walk.sh')
+  expect(adbLabel('cd "D:/TV/src"; export MSYS_NO_PATHCONV=1; dotnet build -f net11.0-android "-p:AdbTarget=-s emulator-5554" | grep x')).toBe('dotnet build')
 })
 
 test('agoText: no seconds', () => {

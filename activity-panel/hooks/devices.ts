@@ -18,6 +18,9 @@ export const adbUse = (tool: string, input: Record<string, unknown> | undefined)
   const path = cmd.match(/["']?((?:[A-Za-z]:)?[^\s"'|;&]*[\\/]adb(?:\.exe)?)["']?(?=\s|$)/i)
   if (path && !path[1]!.includes('$')) return path[1]!
   if (/(^|[\s"'(&|;\\/])adb(\.exe)?(?=[\s"')]|$)/i.test(cmd) || /phone-connect/i.test(cmd)) return ''
+  // Scripts and builds that run adb for the chat: a word starting with adb (an `adbs`
+  // helper, `-p:AdbTarget=`), ANDROID_SERIAL, or a device's serial (`emulator-5558`).
+  if (/\badb\w*/i.test(cmd) || /\bANDROID_SERIAL\b/.test(cmd) || /\bemulator-\d+\b/.test(cmd)) return ''
 
   return undefined
 }
@@ -114,6 +117,16 @@ export const devicesSummary = (list: Device[]): { text: string; isAlert: boolean
 // `adb connect` names (port 5555 when none), or, naming none, the only device connected
 // (-d the only USB one, -e the only emulator). None when it can't tell: never a guess
 // between several.
+const hasWord = (text: string, word: string): boolean => {
+  for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + 1)) {
+    const before = text[at - 1] ?? ' '
+    const after = text[at + word.length] ?? ' '
+    if (!/[\w.:-]/.test(before) && !/[\w.:-]/.test(after)) return true
+  }
+
+  return false
+}
+
 export const adbTargets = (cmd: string, devices: Device[]): string[] => {
   const named = new Set<string>()
   let pick: 'any' | 'usb' | 'emulator' = 'any'
@@ -130,6 +143,10 @@ export const adbTargets = (cmd: string, devices: Device[]): string[] => {
     if (rest[0] === 'connect' && rest[1]) named.add(rest[1].includes(':') ? rest[1] : `${rest[1]}:5555`)
   }
   for (const m of cmd.matchAll(/ANDROID_SERIAL\s*=\s*["']?([^\s"';|&]+)/g)) named.add(m[1]!)
+  // A serial written anywhere, as scripts and builds take it (QA_DEVICE=emulator-5558,
+  // -p:AdbTarget="-s R5CT…"): an emulator's, or one of the devices adb lists.
+  for (const m of cmd.matchAll(/\bemulator-\d+\b/g)) named.add(m[0])
+  for (const d of devices) if (d.serial.length >= 4 && hasWord(cmd, d.serial)) named.add(d.serial)
   if (named.size) return [...named]
   const on = devices.filter(d => (d.state === 'on' || d.state === 'ask') && (pick === 'any' || d.how === (pick === 'usb' ? 'USB' : 'Emulator')))
 
@@ -139,14 +156,20 @@ export const adbTargets = (cmd: string, devices: Device[]): string[] => {
 // What a command did to a device, as its row's second line: the adb call with its path
 // and device choice left out ("adb install app-debug.apk"), or the script that ran adb.
 export const adbLabel = (cmd: string): string => {
-  const m = cmd.match(/(?:[A-Za-z]:)?[^\s"'|;&]*?\badb(?:\.exe)?["']?((?:\s+[^|;&\n]*)?)/i)
+  const m = cmd.match(/(?:^|[\s"'(&|;\\/])adb(?:\.exe)?["']?((?:\s+[^|;&\n]*)?)(?=[\s"')|;&]|$)/i)
   if (m) {
     const rest = (m[1] ?? '').replace(/(^|\s)-s\s+\S+/g, ' ').replace(/(^|\s)-[de](?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim()
     return rest ? `adb ${rest}` : 'adb'
   }
   const script = cmd.match(/[^\s"'\\/]+\.(?:ps1|sh|js|py|bat|cmd)\b/i)
+  if (script) return script[0]
+  // Else the first step that isn't setup (cd, export, a NAME=value): "dotnet build".
+  const step = cmd
+    .split(/;|&&|\|\||\||\n/)
+    .map(s => s.trim().replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, ''))
+    .find(s => s && !/^(?:cd|export|set|Set-Location|\$env:)\b/i.test(s) && !/^[A-Za-z_]\w*=\S*$/.test(s))
 
-  return script ? script[0] : cmd.trim().split('\n')[0]!
+  return (step ?? cmd.trim()).split(/\s+/).slice(0, 2).join(' ')
 }
 
 // How long ago, in the largest whole unit: "just now", "2m ago", "1h ago". No seconds:
