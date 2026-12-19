@@ -5,12 +5,12 @@
 //
 //   node tools/replay/replay.js [--days 30] [--all]
 //
-// Checks: start_session results that say a chat started but parseStarted can't read, and
-// app notes about a started chat that parseNotes can't read, and started subchats that
-// wouldn't recognise themselves: the subchat's own transcript (named by the app's notes,
-// "Its Claude Code session is …") whose opening messages findSelf doesn't match to its
-// brief, so it would never publish its state. One with no note, or no transcript on this
-// PC (a cloud chat), can't be checked and is only counted. Exits 1 when anything was
+// Checks: start_session results that say a chat started but parseStarted can't read;
+// app notes about a started chat that parseNotes can't read, or whose record (its "Its
+// Claude Code session is …") it doesn't take; and each subchat's own record (its
+// transcript) read for background jobs: a job the record started or ended (the app's own
+// task-notification rows, `origin.kind`) that jobsFrom misses. One with no record on this
+// PC (a cloud chat) can't be checked and is only counted. Exits 1 when anything was
 // missed. (Devices are read from adb's own list, not from chats, so there's nothing of
 // theirs to replay.)
 'use strict'
@@ -89,26 +89,46 @@ function extract(files) {
     }
   }
 
-  // Each subchat's own transcript, as the app's notes name it: its opening lines, for findSelf.
+  // Each subchat's own record, as the app's notes name it: its job lines, and what its
+  // rows say started and ended, read here independently of the mod's code.
   const cliOf = {}
   for (const n of notes) for (const m of n.text.matchAll(/you started \((local_[0-9a-f-]+)\)[^]*?Its Claude Code session is ([0-9a-f-]+)/g)) cliOf[m[1]] = m[2]
   const byName = new Map(files.map(x => [path.basename(x.file, '.jsonl'), x.file]))
   const root = path.join(os.homedir(), '.claude', 'projects')
   const fileOf = id => byName.get(id) || fs.readdirSync(root).map(d => path.join(root, d, id + '.jsonl')).find(p => fs.existsSync(p))
+  const records = []
+  const seen = new Set()
   for (const x of started) {
     const id = (x.text.match(/session_id:\s*(local_[0-9a-f-]+)/) || [])[1]
-    const file = id && cliOf[id] && fileOf(cliOf[id])
-    x.opening = null
+    x.record = (id && cliOf[id]) || null
+    const file = x.record && !seen.has(x.record) && fileOf(x.record)
+    if (x.record) seen.add(x.record)
     if (!file) continue
     const lines = []
+    const starts = new Set()
+    const ends = new Set()
     for (const line of linesOf(file)) {
-      if (line.includes('"user"')) lines.push(line.slice(0, 20_000))
-      if (lines.length >= 6) break
+      if (line.length > 200_000 || !/backgroundTaskId|task-notification|run_in_background|isAsync|Successfully stopped task/.test(line)) continue
+      let j
+      try { j = JSON.parse(line) } catch { continue }
+      if (j.isSidechain || !['user', 'assistant', 'attachment', 'queue-operation'].includes(j.type)) continue
+      lines.push(line)
+      // A notification queued into a turn: the app's `attachment` row.
+      const att = j.attachment || {}
+      if (j.type === 'queue-operation' && j.operation === 'enqueue') for (const m of String(j.content || '').matchAll(/<task-id>([^<]+)<\/task-id>/g)) ends.add(m[1])
+      if (att.type === 'task_status' && att.taskId && att.status !== 'running') ends.add(att.taskId)
+      if (att.origin && att.origin.kind === 'task-notification') for (const m of String(att.prompt || '').matchAll(/<task-id>([^<]+)<\/task-id>/g)) ends.add(m[1])
+      const r = j.toolUseResult || {}
+      if (typeof r.backgroundTaskId === 'string') starts.add(r.backgroundTaskId)
+      if (r.isAsync === true && typeof r.agentId === 'string') starts.add(r.agentId)
+      if (j.origin && j.origin.kind === 'task-notification') for (const m of textOf(j.message && j.message.content).matchAll(/<task-id>([^<]+)<\/task-id>/g)) ends.add(m[1])
+      if (typeof r.task_id === 'string' && /^Successfully stopped/.test(String(r.message || ''))) ends.add(r.task_id)
     }
-    x.opening = lines
+    records.push({ project: path.basename(path.dirname(file)), title: (x.text.match(/Started session "([^"]*)"/) || [])[1] || id, lines, starts: [...starts], ends: [...ends].filter(e => starts.has(e)) })
   }
 
-  return { started, notes }
+  return { started, notes, records }
+
 }
 
 // The mod copied without its tests, plus one test that runs the detection over the data.
@@ -127,18 +147,20 @@ function run(data) {
   }
   copy(MOD, dir)
   fs.mkdirSync(path.join(dir, 'tests'))
-  const input = { prompts: data.started.map(s => s.prompt), openings: data.started.map(s => s.opening), started: data.started.map(s => s.text), notes: data.notes.map(n => n.text) }
+  const input = { started: data.started.map(s => s.text), records: data.started.map(s => s.record), notes: data.notes.map(n => n.text), jobLines: data.records.map(r => r.lines) }
   fs.writeFileSync(
     path.join(dir, 'tests', 'replay.test.ts'),
     `import { test } from 'claude-code/testing'
-import { BRIEF_KEEP_MS, briefKey, findSelf, openingText, parseNotes, parseStarted } from '../hooks/subchats'
-const DATA: { prompts: string[]; openings: (string[] | null)[]; started: string[]; notes: string[] } = ${JSON.stringify(input)}
+import { jobsFrom, parseNotes, parseStarted } from '../hooks/subchats'
+const DATA: { started: string[]; records: (string | null)[]; notes: string[]; jobLines: string[][] } = ${JSON.stringify(input)}
 test('replay', () => {
   const out = {
     started: DATA.started.map(t => !!parseStarted(t)),
     notes: DATA.notes.map(t => parseNotes(t, 0).length),
-    // Whether each started subchat's own transcript recognises it: 1 yes, -1 no, -2 can't check.
-    self: DATA.started.map((t, i) => { const id = parseStarted(t)?.id; const brief = briefKey(DATA.prompts[i] ?? ''); const o = DATA.openings[i]; if (!id || !brief || !o) return -2; return findSelf(openingText(o), { [id]: { brief, at: 0 } }, 0, BRIEF_KEEP_MS) === id ? 1 : -1 }),
+    // The record each note names, as parseNotes takes it.
+    noteRecords: DATA.notes.flatMap(t => parseNotes(t, 0).map(n => [n.id, n.record ?? null])),
+    // Each record's jobs, as jobsFrom reads them.
+    jobs: DATA.jobLines.map(lines => jobsFrom(lines, { jobs: [], labels: {} }).jobs.map(j => [j.id, j.endedAt !== undefined, j.label])),
   }
   console.log(${JSON.stringify(MARK)} + JSON.stringify(out))
 })
@@ -166,12 +188,26 @@ function report(data, res) {
   for (const s of badStart.slice(0, 10)) p(`    [${projectName(s.project)}] ${short(s.text)}`)
   p(`  Notes parseNotes can't read: ${badNote.length}`)
   for (const n of badNote.slice(0, 10)) p(`    [${projectName(n.project)}] ${short(n.text)}`)
-  const lost = data.started.filter((_, i) => res.self[i] === -1)
-  const unchecked = data.started.filter((_, i) => res.self[i] === -2).length
-  p(`  Subchats that recognise themselves: ${res.self.filter(x => x === 1).length}; can't check (no note or no transcript here): ${unchecked}`)
-  p(`  Subchats that wouldn't recognise themselves: ${lost.length}`)
-  for (const s of lost.slice(0, 10)) p(`    [${projectName(s.project)}] ${short(s.text)}\n      brief: ${short(s.prompt)}`)
-  misses += badStart.length + badNote.length + lost.length
+  // A note that names a record parseNotes doesn't take.
+  const want = new Map()
+  for (const n of data.notes) for (const m of n.text.matchAll(/you started \((local_[0-9a-f-]+)\)[^]*?Its Claude Code session is ([0-9a-f-]{36})/g)) want.set(m[1], m[2])
+  const got = new Map(res.noteRecords.filter(([, r]) => r))
+  const noRecord = [...want].filter(([id, r]) => got.get(id) !== r)
+  p(`  Notes whose record parseNotes misses: ${noRecord.length}`)
+  for (const [id, r] of noRecord.slice(0, 10)) p(`    ${id} → ${r}`)
+  const unchecked = data.started.length - data.records.length
+  p(`  Subchat records read: ${data.records.length}; can't check (no note naming one, a repeat, or no record here): ${unchecked}`)
+  let jobMiss = 0
+  data.records.forEach((r, i) => {
+    const jobs = new Map(res.jobs[i].map(([id, ended, label]) => [id, { ended, label }]))
+    const missedStart = r.starts.filter(id => !jobs.has(id) && !r.ends.includes(id))
+    const missedEnd = r.ends.filter(id => jobs.has(id) && !jobs.get(id).ended)
+    const runningNow = [...jobs].filter(([, j]) => !j.ended)
+    jobMiss += missedStart.length + missedEnd.length
+    p(`    [${projectName(r.project)}] ${r.title}: ${r.starts.length} jobs, ${r.ends.length} ended${runningNow.length ? `, no end yet: ${runningNow.map(([id, j]) => `${id} "${j.label}"`).join(', ')}` : ''}${missedStart.length ? `; starts missed: ${missedStart.join(', ')}` : ''}${missedEnd.length ? `; ends missed: ${missedEnd.join(', ')}` : ''}`)
+  })
+  p(`  Job starts or ends jobsFrom misses: ${jobMiss}`)
+  misses += badStart.length + badNote.length + noRecord.length + jobMiss
 
   p(misses ? `\n${misses} missed.` : '\nNothing missed.')
 

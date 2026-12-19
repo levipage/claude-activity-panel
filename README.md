@@ -42,7 +42,7 @@ Each command, search and edit with how long it took and how it went. A failure t
 
 ### Subchats
 
-When a chat starts other chats to work alongside it, the panel lists them under Agents (see the picture above): what each is doing, when one is waiting on you, and each one's report once it finishes. Open a subchat in the sidebar to answer it.
+When a chat starts other chats to work alongside it, the panel lists them under Agents (see the picture above): whether each is working, has replied with a question, or has finished, with its report, and **Running**, with what runs, while a background job it started is still going after its reply ended (the app itself shows that chat as idle). Open a subchat in the sidebar to answer it.
 
 ### Tools, phones, TVs and emulators
 
@@ -93,9 +93,9 @@ Then reload plugins, or start a new session.
 
 Everything stays on your computer. The panel sends nothing over the network and calls no outside service.
 
-- **Reads:** what Claude Code tells it about the current chat (the task, its plan, tool calls, helpers, token use and your usage limits), to draw the panel. Passwords, tokens and keys in commands are masked before they're shown. When a chat starts, it also reads that chat's own transcript file (the last 64 MB at most, and only what's new after that) to find subchats it started earlier.
+- **Reads:** what Claude Code tells it about the current chat (the task, its plan, tool calls, helpers, token use and your usage limits), to draw the panel. Passwords, tokens and keys in commands are masked before they're shown. When a chat starts, it also reads that chat's own transcript file (the last 64 MB at most, and only what's new after that) to find subchats it started earlier. For each subchat it started, it reads that subchat's own transcript (only the lines about its background jobs: started, ended), to show when one still runs.
 - **Runs:** read-only `git` commands (`rev-parse`, `status`, `hash-object`) in the chat's folder, to spot files that changed. Without git, or outside a repository, it skips this. While a task shows, once a minute: it looks in the process list for adb's server (PowerShell's `Get-Process adb`, or `pgrep adb`), and when one runs, runs that same adb's `track-devices -l` (or, on an older adb, `devices -l` at each check) to list the connected devices (and `adb version`, to find adb, only when the server's path can't be read). It never starts, stops or replaces adb's server, never runs other adb commands and never sends anything to a device.
-- **Keeps,** in Claude Code's local plugin storage: your last 10 finished tasks for Recent tasks (the first line of your message as the name, when it ran, the model, token use, the first few changed file names, check results, helpers, skills and connectors; `/activity clear` deletes them), which sections you opened or folded, typical command run times, and your last usage limits. When a chat starts other chats (subchats), it also keeps the opening of each one's instructions, and each subchat keeps its current state there for the chat that started it; each chat also keeps the subchats found in its transcript and how far it read; all of these are dropped after two days. For Tools & devices it keeps, for that chat only, the devices adb listed (name, serial, how connected).
+- **Keeps,** in Claude Code's local plugin storage: your last 10 finished tasks for Recent tasks (the first line of your message as the name, when it ran, the model, token use, the first few changed file names, check results, helpers, skills and connectors; `/activity clear` deletes them), which sections you opened or folded, typical command run times, and your last usage limits. When a chat starts other chats (subchats), it keeps the subchats found in its transcript and how far it read, dropped after two days. For Tools & devices it keeps, for that chat only, the devices adb listed (name, serial, how connected).
 - **Debug files:** only if you create a folder named `debug` inside the plugin folder; then it also saves each chat's panel data there, for troubleshooting. Without that folder it writes nothing.
 
 See [PRIVACY.md](PRIVACY.md) for more.

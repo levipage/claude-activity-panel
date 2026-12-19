@@ -1,30 +1,18 @@
 // Subchats: chats this chat started with the app's start_session tool. They are chats of
-// their own (not helpers), so the main chat's panel learns about them three ways:
+// their own (not helpers). The main chat's panel learns about them only from what already
+// exists, never from data of its own making:
 //  - start_session's result names the new chat ("session_id: local_…");
-//  - the subchat's own panel recognises itself (its first message is the brief the main
-//    chat sent, kept in the shared store) and publishes its state to the store;
 //  - the app's note when a subchat ends a turn ("The session … you started (local_…)
-//    finished a turn …"), for a subchat that publishes nothing (an older version, or one
-//    the panel couldn't recognise).
-// Pure functions only; register.tsx does the reading and writing.
+//    finished a turn …") gives how it ended, its report, and its own record (its Claude
+//    Code session id: the transcript file it writes);
+//  - that record lists the background jobs it started and the app's word as each ended,
+//    so a subchat whose reply ended while its jobs run shows Running.
+// Pure functions only; register.tsx does the reading.
 
-import type { Snap, Subchat, SubchatState } from '../types'
-import { firstLine, modelName, plural, redact, workEndedAt, workFrom } from './core'
+import type { Job, Subchat, SubchatState } from '../types'
+import { firstLine, plural, redact } from './core'
 
 export const START_TOOL = 'mcp__ccd_session__start_session'
-
-/** What the main chat writes to the store for each subchat it started, by its id. */
-export type Briefs = Record<string, { brief: string; at: number }>
-/** What subchats write to the store, each under its own id. */
-export type States = Record<string, SubchatState>
-
-// The opening of a brief, as both sides compare it: whitespace collapsed, at most 160
-// characters. Too short to tell briefs apart (under 24): none.
-export const briefKey = (text: string): string => {
-  const flat = text.replace(/\s+/g, ' ').trim().slice(0, 160)
-
-  return flat.length >= 24 ? flat : ''
-}
 
 // start_session's result: 'Started session "App Design" (session_id: local_…, name: …)'.
 // A proposal (a card the person may start) has no session yet: undefined.
@@ -39,16 +27,20 @@ export const parseStarted = (said: string): { id: string; title: string } | unde
 // The app's note when a subchat ends a turn:
 // 'The session "T" you started (local_…) finished a turn [and then reported that it was
 // waiting on the user]. Its Claude Code session is …. It reported (…): "report…'
-export const parseNotes = (text: string, now: number): { id: string; title: string; state: Pick<SubchatState, 'status' | 'line' | 'at'> }[] => {
-  const out: { id: string; title: string; state: Pick<SubchatState, 'status' | 'line' | 'at'> }[] = []
-  const re = /The session "([^"]*)" you started \((local_[0-9a-f-]{8,})\) finished a turn( and then reported that it was waiting on the user)?\.[^]*?It reported[^:]*:\s*"([^]*?)(?:"\s*(?:$|\n|<)|$)/g
+export type Note = { id: string; title: string; record?: string; state: Pick<SubchatState, 'status' | 'line' | 'at'> }
+
+export const parseNotes = (text: string, now: number): Note[] => {
+  const out: Note[] = []
+  const re = /The session "([^"]*)" you started \((local_[0-9a-f-]{8,})\) finished a turn( and then reported that it was waiting on the user)?\.([^]*?)It reported[^:]*:\s*"([^]*?)(?:"\s*(?:$|\n|<)|$)/g
   for (const m of text.matchAll(re)) {
-    const [, title = '', id = '', waiting, report = ''] = m
+    const [, title = '', id = '', waiting, between = '', report = ''] = m
+    // "Its Claude Code session is <id>.": the file it writes its conversation to.
+    const record = /Its Claude Code session is ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(between)?.[1]
     out.push({
       id,
       title,
-      // "Waiting on the user" here means its reply ended asking something: it has replied,
-      // with nothing open in it (that would be 'waiting', which only it can publish).
+      ...(record ? { record: record.toLowerCase() } : {}),
+      // "Waiting on the user" here means its reply ended asking something: it has replied.
       state: { status: waiting ? 'replied' : 'done', line: redact(firstLine(report.replace(/\\n/g, '\n'), 300)), at: now },
     })
   }
@@ -86,15 +78,10 @@ class Found {
     return at === undefined ? { startedAt: this.order, isUntimed: true as const } : { startedAt: at }
   }
 
-  started(said: string, at?: number, brief = '') {
+  started(said: string, at?: number) {
     const s = parseStarted(said)
-    if (!s) return
-    const had = this.byId.get(s.id)
-    if (had) {
-      if (brief && !had.brief) this.byId.set(s.id, { ...had, brief })
-      return
-    }
-    this.byId.set(s.id, { id: s.id, title: s.title || 'Subchat', ...this.stamp(at), ...(brief ? { brief } : {}) })
+    if (!s || this.byId.has(s.id)) return
+    this.byId.set(s.id, { id: s.id, title: s.title || 'Subchat', ...this.stamp(at) })
   }
 
   // The app's notes in one message; the latest note of each subchat wins.
@@ -106,7 +93,7 @@ class Found {
       // Timed from the start only for its first turn: a later note's turn began at a
       // message this read doesn't see, so it has no time (since 0), never days' worth.
       const timed = at !== undefined && !c.isUntimed && !c.state
-      this.byId.set(n.id, { ...c, state: { ...n.state, since: timed ? c.startedAt : 0, endedAt: at ?? 0 } })
+      this.byId.set(n.id, { ...c, ...(n.record ? { record: n.record } : {}), state: { ...n.state, since: timed ? c.startedAt : 0, endedAt: at ?? 0 } })
     }
   }
 
@@ -122,7 +109,7 @@ class Found {
 export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
   const found = new Found()
   for (const row of rows) {
-    for (const use of row.toolUses ?? []) if (use.tool === START_TOOL && use.text) found.started(use.text, undefined, briefKey(str(use.input?.prompt)))
+    for (const use of row.toolUses ?? []) if (use.tool === START_TOOL && use.text) found.started(use.text)
     if (row.role === 'user' && row.text) found.notes(row.text)
   }
 
@@ -130,8 +117,10 @@ export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
 }
 
 // Where a read of the transcript file got to: the next byte to read, start_session calls
-// whose result hasn't been read yet, and the subchats found so far.
-export type Scan = { offset: number; startIds: string[]; startBriefs?: Record<string, string>; chats: Subchat[]; at: number }
+// whose result hasn't been read yet, and the subchats found so far. `v` 2: read since notes
+// gave each subchat's record (an older read is done again, for them).
+export type Scan = { offset: number; startIds: string[]; chats: Subchat[]; at: number; v?: number }
+export const SCAN_V = 2
 
 // Lines of the transcript file (JSONL) worth parsing: a start_session call, its result,
 // or one of the app's notes. A cheap test before JSON.parse.
@@ -152,12 +141,10 @@ const blockText = (b: unknown): string => {
 // own messages, not in tool results.
 export const fromTranscript = (
   lines: string[],
-  prev: Pick<Scan, 'startIds' | 'startBriefs' | 'chats'>,
-): Pick<Scan, 'startIds' | 'startBriefs' | 'chats'> => {
+  prev: Pick<Scan, 'startIds' | 'chats'>,
+): Pick<Scan, 'startIds' | 'chats'> => {
   const found = new Found(prev.chats)
   const startIds = new Set(prev.startIds)
-  // Each call's brief, until its result names the chat it started.
-  const startBriefs: Record<string, string> = { ...(prev.startBriefs ?? {}) }
   for (const line of lines) {
     if (!isScanLine(line)) continue
     let row: { isSidechain?: boolean; timestamp?: string; message?: { role?: string; content?: unknown } }
@@ -173,12 +160,8 @@ export const fromTranscript = (
     const blocks: unknown[] = Array.isArray(content) ? content : [content]
     if (row.message.role === 'assistant') {
       for (const b of blocks) {
-        const u = b as { type?: string; name?: string; id?: string; input?: { prompt?: unknown } }
-        if (u?.type === 'tool_use' && u.name === START_TOOL && u.id) {
-          startIds.add(u.id)
-          const brief = briefKey(str(u.input?.prompt))
-          if (brief) startBriefs[u.id] = brief
-        }
+        const u = b as { type?: string; name?: string; id?: string }
+        if (u?.type === 'tool_use' && u.name === START_TOOL && u.id) startIds.add(u.id)
       }
       continue
     }
@@ -186,19 +169,14 @@ export const fromTranscript = (
     for (const b of blocks) {
       const r = b as { type?: string; tool_use_id?: string }
       if (r && typeof r === 'object' && r.type === 'tool_result') {
-        if (r.tool_use_id && startIds.delete(r.tool_use_id)) {
-          found.started(blockText(r), at, startBriefs[r.tool_use_id] ?? '')
-          delete startBriefs[r.tool_use_id]
-        }
+        if (r.tool_use_id && startIds.delete(r.tool_use_id)) found.started(blockText(r), at)
       } else found.notes(blockText(b), at)
     }
   }
 
   // A call that only proposed a chat has no start in its result, so its id is never
   // taken off: only the latest few are kept.
-  const kept = [...startIds].slice(-20)
-
-  return { startIds: kept, startBriefs: Object.fromEntries(kept.filter(id => startBriefs[id]).map(id => [id, startBriefs[id]!])), chats: found.list() }
+  return { startIds: [...startIds].slice(-20), chats: found.list() }
 }
 
 // Found subchats into the list the panel keeps: new ones added; a known one takes a real
@@ -215,7 +193,7 @@ export const mergeFound = (list: Subchat[], found: Subchat[]): Subchat[] => {
       out = { ...rest, startedAt: h.startedAt }
     }
     if (h.state && (!c.state || h.state.at > c.state.at)) out = { ...out, state: h.state }
-    if (h.brief && !c.brief) out = { ...out, brief: h.brief }
+    if (h.record && h.record !== c.record && (!c.record || (h.state?.at ?? 0) >= (c.state?.at ?? 0))) out = { ...out, record: h.record }
     if (out !== c) changed = true
 
     return out
@@ -243,79 +221,139 @@ export const utf8Length = (text: string): number => {
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
-// This chat's state, for the main chat that started it.
-export const stateOf = (s: Snap, report: string, now: number): SubchatState | undefined => {
-  if (s.startedAt === undefined || s.isDemo) return undefined
-  const model = modelName(s.mainModel).split(' ')[0] || undefined
-  const at = s.steps.findIndex(st => st.status === 'in_progress')
-  const done = s.steps.filter(st => st.status === 'completed').length
-  const step = s.steps.length ? { n: at >= 0 ? at + 1 : Math.min(done + 1, s.steps.length), of: s.steps.length } : undefined
-  const helpersAtWork = s.agents.some(a => a.status === 'working' || a.status === 'waiting')
-  // Work time only, as this chat's own header shows it: idle gaps before a turn that
-  // reopened its task are left out.
-  const base = { model, tokens: s.usage.tokens || undefined, since: workFrom(s), at: now }
-  // A request for the person (a permission prompt, a question) comes first.
-  const ask = s.waiting[0]
-  if (ask) return { ...base, status: 'waiting', step, line: `Awaiting ${ask.what}` }
-  if (s.endedAt === undefined || helpersAtWork) {
-    const last = s.actions.filter(a => a.agentId === undefined).at(-1)?.label
-    const stepTitle = at >= 0 ? s.steps[at]?.title : undefined
-
-    return { ...base, status: 'working', step, line: last ?? stepTitle ?? s.title ?? '' }
-  }
-  // Its reply ended, but background jobs it started run on: still at work, not Done. Only
-  // jobs it saw start (timed): the app's word that one ended reaches only those, so an
-  // untimed one (from before a reload) would hold it Running for good. Not jobs an earlier
-  // task left running either.
-  const carried = new Set(s.bgCarried ?? [])
-  const jobs = (s.background ?? []).filter(b => !carried.has(b.id) && s.bgTimes?.[b.id] !== undefined && s.bgTimes[b.id]!.endedAt === undefined)
-  const shells = jobs.filter(b => b.type === 'shell').length
-  const inFlight = [shells ? plural(shells, 'command') : '', jobs.length - shells ? plural(jobs.length - shells, 'task') : ''].filter(Boolean).join(' · ')
-  if (inFlight) return { ...base, status: 'running', line: `${inFlight} in background` }
-  const status = s.endReason === 'aborted' ? 'stopped' : s.endReason ? 'failed' : 'done'
-
-  // Ended when its last background job did, if that was after the reply.
-  return { ...base, status, endedAt: workEndedAt(s) ?? s.endedAt, line: report || s.title || '' }
-}
-
-// Entries older than this are dropped whenever the store is written. Briefs are kept for
-// longer: a subchat looks for its own each time it starts, days after it was first started.
+// Entries older than this are dropped whenever the store is written.
 const KEEP_MS = 2 * 24 * 3600_000
-export const BRIEF_KEEP_MS = 30 * 24 * 3600_000
 export const prune = <T extends { at: number }>(map: Record<string, T>, now: number, keep = KEEP_MS): Record<string, T> =>
   Object.fromEntries(Object.entries(map).filter(([, v]) => v && typeof v.at === 'number' && now - v.at < keep))
 
-// A subchat's first message holds its brief (the app may add a line before it). A
-// message that arrives later (`maxAge` 10 minutes) matches only a brief just sent: an old
-// one can't be this chat's. Its first messages, read at start, match one of any age;
-// where several do, the newest.
-export const findSelf = (text: string, briefs: Briefs, now: number, maxAge = 10 * 60_000): string | undefined => {
-  const flat = text.replace(/\s+/g, ' ')
-  let best: { id: string; at: number } | undefined
-  for (const [id, b] of Object.entries(briefs)) {
-    if (b.brief && now - b.at < maxAge && flat.includes(b.brief) && (!best || b.at > best.at)) best = { id, at: b.at }
+// What a read of a subchat's record keeps: its background jobs, and what each call that
+// sent one away said it does (its description), until the call's result names the job.
+export type JobsRead = { jobs: Job[]; labels: Record<string, string> }
+
+// Lines of a record worth parsing for jobs: a call sent to the background, the result
+// that names its job, the app's word that a job ended, or a stop. A cheap test first.
+export const isJobLine = (line: string): boolean =>
+  line.includes('"run_in_background":true') ||
+  line.includes('"backgroundTaskId"') ||
+  line.includes('"isAsync":true') ||
+  line.includes('<task-notification>') ||
+  line.includes('Successfully stopped task')
+
+// The app's word as a background job ends: '<task-notification> <task-id>…</task-id> …
+// <status>completed|failed|killed|stopped</status>'. Any status ends it.
+const endedIds = (text: string): string[] =>
+  [...text.matchAll(/<task-notification>[^]*?<task-id>([^<\s]+)<\/task-id>[^]*?<\/task-notification>/g)].map(m => m[1]!)
+
+// A subchat's record (JSONL lines of its transcript) into its background jobs: each one
+// it started (a command's `backgroundTaskId`, a background helper's `agentId`), timed from
+// its result, and its end: the app's notification (as it queues it, a `queue-operation`
+// row; as it delivers it, a message of its own, or an `attachment` row in a turn already
+// running; a job's `task_status` once it isn't running), or TaskStop's result. Its own lines only: a helper's (`isSidechain`) are left out, as
+// are copies the record keeps of requests. Every job still running is kept, and the
+// latest 50 that ended.
+export const jobsFrom = (lines: string[], prev: JobsRead): JobsRead => {
+  const jobs = new Map(prev.jobs.map(j => [j.id, j]))
+  const labels: Record<string, string> = { ...prev.labels }
+  const end = (id: string, at: number) => {
+    const j = jobs.get(id)
+    if (j && j.endedAt === undefined) jobs.set(id, { ...j, endedAt: at })
   }
-
-  return best?.id
-}
-
-// The opening of a transcript (JSONL lines from its start): its first three user
-// messages, one of which holds a subchat's brief.
-export const openingText = (lines: string[]): string => {
-  const texts: string[] = []
   for (const line of lines) {
-    if (texts.length >= 3) break
-    if (!line.includes('"user"')) continue
-    let row: { isSidechain?: boolean; isMeta?: boolean; message?: { role?: string; content?: unknown } }
+    if (!isJobLine(line)) continue
+    let row: {
+      type?: string
+      isSidechain?: boolean
+      timestamp?: string
+      toolUseResult?: unknown
+      message?: { content?: unknown }
+      attachment?: { type?: unknown; commandMode?: unknown; prompt?: unknown; timestamp?: unknown; taskId?: unknown; status?: unknown }
+      operation?: string
+      content?: unknown
+    }
     try {
       row = JSON.parse(line)
     } catch {
       continue
     }
-    if (row.isSidechain || row.isMeta || row.message?.role !== 'user') continue
-    const text = blockText(row.message.content)
-    if (text.trim()) texts.push(text)
+    if (row.isSidechain) continue
+    if (row.type === 'queue-operation') {
+      const at = Date.parse(str(row.timestamp))
+      if (row.operation === 'enqueue' && Number.isFinite(at)) for (const ended of endedIds(str(row.content))) end(ended, at)
+      continue
+    }
+    if (row.type === 'attachment') {
+      const att = row.attachment
+      const at = Date.parse(str(att?.timestamp) || str(row.timestamp))
+      if (!att || !Number.isFinite(at)) continue
+      if (att.commandMode === 'task-notification') for (const ended of endedIds(str(att.prompt))) end(ended, at)
+      if (att.type === 'task_status' && str(att.taskId) && /^(completed|failed|killed|stopped)$/.test(str(att.status))) end(str(att.taskId), at)
+      continue
+    }
+    if ((row.type !== 'user' && row.type !== 'assistant') || !row.message) continue
+    const parsed = Date.parse(str(row.timestamp))
+    if (!Number.isFinite(parsed)) continue
+    const content = row.message.content
+    const blocks: unknown[] = Array.isArray(content) ? content : [content]
+    if (row.type === 'assistant') {
+      for (const b of blocks) {
+        const u = b as { type?: string; id?: string; input?: { run_in_background?: unknown; description?: unknown; command?: unknown } }
+        if (u?.type === 'tool_use' && u.id && u.input?.run_in_background === true) labels[u.id] = firstLine(str(u.input.description) || str(u.input.command), 120)
+      }
+      continue
+    }
+    const r = (row.toolUseResult && typeof row.toolUseResult === 'object' ? row.toolUseResult : {}) as {
+      backgroundTaskId?: unknown
+      isAsync?: unknown
+      agentId?: unknown
+      description?: unknown
+      task_id?: unknown
+      message?: unknown
+    }
+    const useId = blocks.map(b => (b as { type?: string; tool_use_id?: string })?.type === 'tool_result' ? (b as { tool_use_id?: string }).tool_use_id : undefined).find(Boolean)
+    const isTask = r.isAsync === true && !!str(r.agentId)
+    const id = str(r.backgroundTaskId) || (isTask ? str(r.agentId) : '')
+    if (id && !jobs.has(id)) {
+      jobs.set(id, { id, kind: isTask ? 'task' : 'command', startedAt: parsed, label: firstLine(str(r.description), 120) || (useId ? (labels[useId] ?? '') : '') })
+    }
+    if (useId) delete labels[useId]
+    if (str(r.task_id) && /^Successfully stopped task/.test(str(r.message))) end(str(r.task_id), parsed)
+    // The app's notification is a message of its own (text), never a tool's result,
+    // which could only be quoting one.
+    const said = typeof content === 'string' ? content : blocks.map(b => ((b as { type?: string })?.type === 'text' ? str((b as { text?: unknown }).text) : '')).join('\n')
+    for (const ended of endedIds(said)) end(ended, parsed)
   }
+  const all = [...jobs.values()].sort((a, b) => a.startedAt - b.startedAt)
+  const ended = all.filter(j => j.endedAt !== undefined).slice(-50)
 
-  return texts.join('\n')
+  return { jobs: all.filter(j => j.endedAt === undefined || ended.includes(j)), labels: Object.fromEntries(Object.entries(labels).slice(-20)) }
+}
+
+// A job the record shows no end for runs, as long as the record was written to in the last
+// 12 hours (or the job started then): one killed without a word, as the app closed (seen:
+// an emulator, 14 Dec 2026, 1 job in 564), would otherwise run for good, while a server a
+// chat still at work started days ago does run (seen: 3 days). `recordAt`: when the
+// record was last written (its file's time).
+export const JOB_MAX_MS = 12 * 3600_000
+export const runningJobs = (jobs: Job[] | undefined, now: number, recordAt = 0): Job[] =>
+  (jobs ?? []).filter(j => j.endedAt === undefined && now - Math.max(j.startedAt, recordAt) < JOB_MAX_MS)
+
+// A subchat's row as shown. Its turn ended (the app's note) while background jobs it
+// started still run: Running, with what runs as its line, timed from its turn's start.
+// Once they end, it reads as the note said, ended when its last job of that turn did.
+export const shownState = (c: Subchat, now: number): SubchatState | undefined => {
+  const st = c.state
+  if (!st || st.status === 'working') return st
+  const run = runningJobs(c.jobs, now, c.recordAt)
+  if (run.length) {
+    const commands = run.filter(j => j.kind === 'command').length
+    const counts = [commands ? plural(commands, 'command') : '', run.length - commands ? plural(run.length - commands, 'task') : ''].filter(Boolean).join(' · ')
+    const line = run.length === 1 && run[0]!.label ? run[0]!.label : `${counts} in background`
+
+    return { ...st, status: 'running', line, endedAt: undefined }
+  }
+  const turnEnd = st.endedAt
+  if (turnEnd === undefined || !(st.since > 0)) return st
+  const lastEnd = (c.jobs ?? []).reduce((m, j) => (j.endedAt !== undefined && j.startedAt >= st.since && j.startedAt <= turnEnd ? Math.max(m, j.endedAt) : m), turnEnd)
+
+  return lastEnd > turnEnd ? { ...st, endedAt: lastEnd } : st
 }

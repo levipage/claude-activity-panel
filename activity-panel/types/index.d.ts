@@ -220,28 +220,21 @@ export type BgTask = {
  */
 export type BgTime = { startedAt: number; endedAt?: number; ended?: string }
 
-/** A subchat's state as it publishes it (or as the main chat's notes report it). */
+/** A subchat's state, from the app's notes in this chat (and Main's messages to it). */
 export type SubchatState = {
-  /** waiting: something is open in it for the person (a permission prompt, a question).
+  /** working: Main sent it a message, and no note has said that turn ended.
    *  replied: its reply ended asking the person something (the app's note says it waits
-   *  on the user); nothing is open in it, so it isn't Waiting.
-   *  running: its reply ended, but background jobs it started are still going. */
-  status: 'working' | 'running' | 'waiting' | 'replied' | 'done' | 'failed' | 'stopped'
-  /** The model's short name ("Opus"). */
-  model?: string
-  /** Its plan's progress: the step it is on (1-based) of how many. */
-  step?: { n: number; of: number }
-  /** What it is doing now, what it waits for, or (once it ended) its report. */
+   *  on the user).
+   *  running: shown only (see shownState): its turn ended while background jobs it
+   *  started, as its record shows them, still run. */
+  status: 'working' | 'running' | 'replied' | 'done' | 'failed' | 'stopped'
+  /** What Main asked it, or (once it ended) its report. */
   line: string
-  /** Its current task's new tokens. */
-  tokens?: number
-  /** When its current task started, and ended. */
+  /** When its current turn started (0: not known), and ended. */
   since: number
   endedAt?: number
-  /** When this state was published. */
+  /** When this state was taken. */
   at: number
-  /** Taken from the app's note in this chat, not published by the subchat itself. */
-  byNote?: true
 }
 
 /** A device adb sees: 'on' connected, 'ask' needs a tap on it, 'dead' offline, 'gone' dropped. */
@@ -263,11 +256,26 @@ export type Subchat = {
   id: string
   title: string
   startedAt: number
-  /** The opening of its brief, so the subchat can recognise itself. */
-  brief?: string
   /** Found in this chat's conversation, which holds no times: no time is shown. */
   isUntimed?: true
+  /** Its Claude Code session id, from the app's note: the record (transcript) it writes. */
+  record?: string
   state?: SubchatState
+  /** The background jobs its record shows it started. */
+  jobs?: Job[]
+  /** When its record was last written (the file's time), as last read. */
+  recordAt?: number
+}
+
+/** A background job a subchat started (a command or a background helper), from its record. */
+export type Job = {
+  id: string
+  kind: 'command' | 'task'
+  /** What the call that started it said it does. */
+  label: string
+  startedAt: number
+  /** When the app said it ended (any way: done, failed, killed, stopped). */
+  endedAt?: number
 }
 
 export type Prefs = {
@@ -303,8 +311,6 @@ declare module 'claude-code' {
       paneOpen: boolean
       /** The chats this chat started, with their latest state. */
       subchats: Shaped<Subchat[]>
-      /** This chat's own app session id, once it recognised itself as a subchat. */
-      self: string
       /** What adb sees on this computer, while its server runs. */
       devices: Device[]
     }

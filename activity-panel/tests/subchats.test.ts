@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
-import type { Snap } from '../types'
-import { BRIEF_KEEP_MS, briefKey, findSelf, openingText, fromHistory, fromTranscript, mergeFound, parseNotes, parseStarted, prune, START_TOOL, stateOf, utf8Length } from '../hooks/subchats'
+import type { Job, Subchat } from '../types'
+import { fromHistory, fromTranscript, JOB_MAX_MS, jobsFrom, mergeFound, parseNotes, parseStarted, prune, runningJobs, shownState, utf8Length } from '../hooks/subchats'
 
 const ID = 'local_99a7fe00-0601-4939-ad4e-85de3c7d537f'
 
@@ -25,71 +25,14 @@ test('parseNotes: a finished turn, a wait on the person, and the report line', (
   expect(done[0]?.state.status).toBe('done')
   expect(done[0]?.state.line).toBe('All tests pass.')
   expect(parseNotes('A message with nothing about subchats.', 1)).toEqual([])
-})
-
-test('briefKey and findSelf: a recent brief inside the first message names this chat', () => {
-  const brief = briefKey('Refactor the panel so its pure logic\n  lives in hooks/core.ts, separate from drawing.')
-  expect(brief).toBe('Refactor the panel so its pure logic lives in hooks/core.ts, separate from drawing.')
-  expect(briefKey('too short')).toBe('')
-  const briefs = { [ID]: { brief, at: 1000 } }
-  const first = 'Some app line first.\nRefactor the panel so its pure logic lives in hooks/core.ts, separate from drawing. Then test.'
-  expect(findSelf(first, briefs, 2000)).toBe(ID)
-  expect(findSelf('Something else entirely, not the brief at all.', briefs, 2000)).toBeUndefined()
-  expect(findSelf(first, briefs, 1000 + 11 * 60_000)).toBeUndefined() // too old to be this chat's
+  // Its record: the Claude Code session id the note names.
+  expect(n?.record).toBe('76cc5c8d-f523-4fea-86f0-3cc9223551f9')
+  expect(done[0]?.record).toBeUndefined() // not an id
 })
 
 test('prune drops entries over two days old', () => {
   const now = 3 * 24 * 3600_000
   expect(Object.keys(prune({ a: { at: now - 1000 }, b: { at: 1 } }, now))).toEqual(['a'])
-})
-
-const snapOf = (x: Partial<Snap>): Snap =>
-  ({
-    steps: [],
-    actions: [],
-    files: [],
-    inPlay: [],
-    waiting: [],
-    agents: [],
-    usage: { limits: [], tokens: 0, cachedTokens: 0, mainTokens: 0 },
-    ...x,
-  }) as Snap
-
-test('stateOf: waiting on the person, working on a step, then done with its report', () => {
-  const steps = [
-    { title: 'Read', status: 'completed' },
-    { title: 'Fix the flow', status: 'in_progress' },
-    { title: 'Test', status: 'pending' },
-  ] as Snap['steps']
-  const base = { startedAt: 100, mainModel: 'claude-opus-5-5', steps, usage: { limits: [], tokens: 48_000, cachedTokens: 0, mainTokens: 0 } }
-  const waiting = stateOf(snapOf({ ...base, waiting: [{ who: 'Claude', what: 'approval for npm run e2e', since: 150 }] }), '', 200)
-  expect(waiting).toMatchObject({ status: 'waiting', line: 'Awaiting approval for npm run e2e', step: { n: 2, of: 3 }, model: 'Opus', tokens: 48_000, since: 100 })
-  const working = stateOf(snapOf({ ...base, actions: [{ label: 'Editing src/checkout.ts' } as Snap['actions'][number]] }), '', 200)
-  expect(working).toMatchObject({ status: 'working', line: 'Editing src/checkout.ts' })
-  const done = stateOf(snapOf({ ...base, endedAt: 900 }), 'Checkout fixed; tests pass.', 1000)
-  expect(done).toMatchObject({ status: 'done', line: 'Checkout fixed; tests pass.', endedAt: 900 })
-  expect(stateOf(snapOf({ ...base, endedAt: 900, endReason: 'aborted' }), '', 1000)?.status).toBe('stopped')
-  expect(stateOf(snapOf({}), '', 1)).toBeUndefined() // no task yet
-})
-
-test('stateOf: its reply ended but its background jobs run: Running, then Done when they end', () => {
-  const base = { startedAt: 100, endedAt: 900, mainModel: 'claude-opus-5-5', usage: { limits: [], tokens: 63_000, cachedTokens: 0, mainTokens: 0 } }
-  const jobs = [
-    { id: 'b1', type: 'shell', label: 'npm run dev' },
-    { id: 'b2', type: 'shell', label: 'adb logcat' },
-  ] as Snap['background']
-  const running = stateOf(snapOf({ ...base, background: jobs, bgTimes: { b1: { startedAt: 500 }, b2: { startedAt: 600 } } }), 'Moved the settings.', 1000)
-  expect(running).toMatchObject({ status: 'running', line: '2 commands in background', since: 100 })
-  expect(running?.endedAt).toBeUndefined()
-  // A job an earlier task left running doesn't keep it Running.
-  const carried = stateOf(snapOf({ ...base, background: jobs, bgCarried: ['b1', 'b2'] }), 'Moved the settings.', 1000)
-  expect(carried?.status).toBe('done')
-  // A job it didn't see start (before a reload) can't be seen to end: it doesn't hold it Running.
-  const untimed = stateOf(snapOf({ ...base, background: jobs }), 'Moved the settings.', 1000)
-  expect(untimed?.status).toBe('done')
-  // Both ended: Done, with its report, ended when the last job did.
-  const ended = stateOf(snapOf({ ...base, background: jobs, bgTimes: { b1: { startedAt: 500, endedAt: 1200, ended: 'completed' }, b2: { startedAt: 600, endedAt: 1500, ended: 'completed' } } }), 'Moved the settings.', 1600)
-  expect(ended).toMatchObject({ status: 'done', line: 'Moved the settings.', endedAt: 1500 })
 })
 
 test('fromHistory: earlier start_session results and the notes that followed', () => {
@@ -155,7 +98,7 @@ test('fromTranscript: starts from real start_session results, with times; notes 
 })
 
 test('mergeFound: adds new ones, gives a time to an untimed one, keeps a newer state', () => {
-  const untimed = { id: ID, title: 'Wild Tricks', startedAt: 1, isUntimed: true as const, state: { status: 'waiting' as const, line: 'Pick?', since: 0, endedAt: 0, at: 0 } }
+  const untimed = { id: ID, title: 'Wild Tricks', startedAt: 1, isUntimed: true as const, state: { status: 'replied' as const, line: 'Pick?', since: 0, endedAt: 0, at: 0 } }
   const live = { id: 'local_b', title: 'B', startedAt: 5000, state: { status: 'working' as const, line: 'Editing', since: 5000, at: 9000 } }
   const found = [
     { id: ID, title: 'Wild Tricks', startedAt: 3000, state: { status: 'done' as const, line: 'Done it.', since: 3000, endedAt: 4000, at: 4000 } },
@@ -177,30 +120,140 @@ test('utf8Length counts bytes as the file holds them', () => {
   expect(utf8Length('😀')).toBe(4)
 })
 
-test('a subchat finds itself again days later, from its opening message', () => {
-  const brief = briefKey('Build a playable phone prototype of Wild Tricks, the skateboarding idea from the list.')
-  const day = 24 * 3600_000
-  const briefs = { [ID]: { brief, at: 0 }, local_older00000: { brief, at: -day } }
+// Lines of a subchat's record, shaped as the app writes them (from Wild Tricks' record,
+// 19 Dec 2026, shortened).
+const rec = (type: 'user' | 'assistant', content: unknown, timestamp: string, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ parentUuid: 'p', isSidechain: false, type, message: { role: type, content }, timestamp, ...extra })
+const sentAway = (useId: string, description: string, at: string) =>
+  rec('assistant', [{ type: 'tool_use', id: useId, name: 'Bash', input: { command: 'bash rs17.sh', description, run_in_background: true } }], at)
+const running = (useId: string, id: string, at: string) =>
+  rec('user', [{ tool_use_id: useId, type: 'tool_result', content: `Command running in background with ID: ${id}. Output is being written to: C:\\…\\tasks\\${id}.output.` }], at, {
+    toolUseResult: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: id },
+  })
+const notified = (id: string, status: string, at: string) =>
+  rec('user', `<task-notification>\n<task-id>${id}</task-id>\n<status>${status}</status>\n<summary>Background command "x" ${status}</summary>\n</task-notification>`, at, {
+    origin: { kind: 'task-notification' },
+  })
+const ms = (iso: string) => Date.parse(iso)
+
+test('jobsFrom: commands sent to the background, and the app\'s word as each ends', () => {
   const lines = [
-    JSON.stringify({ type: 'user', isMeta: true, message: { role: 'user', content: '<local-command-caveat>x</local-command-caveat>' } }),
-    JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Background first.\n\nBuild a playable phone prototype of Wild Tricks,\nthe skateboarding idea from the list. More…' }] } }),
+    sentAway('tu1', 'Run real-speed on the focus-ring build', '2026-12-19T04:32:39.000Z'),
+    running('tu1', 'b96lqzz1w', '2026-12-19T04:32:39.575Z'),
+    sentAway('tu2', 'Run the second real-speed pass', '2026-12-19T06:26:22.000Z'),
+    running('tu2', 'bir0wlzy0', '2026-12-19T06:26:22.322Z'),
+    notified('b96lqzz1w', 'completed', '2026-12-19T05:14:00.503Z'),
+    // The record's copy of a request (api-request-blob) and a helper's lines: not its own.
+    JSON.stringify({ type: 'api-request-blob', message: { role: 'user', content: '<task-notification><task-id>bir0wlzy0</task-id><status>completed</status></task-notification>' } }),
+    rec('user', '<task-notification><task-id>bir0wlzy0</task-id><status>completed</status></task-notification>', '2026-12-19T06:30:00.000Z', { isSidechain: true }),
+    // A tool's result quoting a notification (a file it read): not the app's word.
+    rec('user', [{ tool_use_id: 'tu9', type: 'tool_result', content: '<task-notification><task-id>bir0wlzy0</task-id><status>completed</status></task-notification>' }], '2026-12-19T06:31:00.000Z'),
   ]
-  const text = openingText(lines)
-  // A later message: only a brief from the last 10 minutes.
-  expect(findSelf(text, briefs, 5 * day)).toBeUndefined()
-  // The opening, read at start: any age, the newest that matches.
-  expect(findSelf(text, briefs, 5 * day, BRIEF_KEEP_MS)).toBe(ID)
+  const { jobs } = jobsFrom(lines, { jobs: [], labels: {} })
+  expect(jobs).toEqual([
+    { id: 'b96lqzz1w', kind: 'command', label: 'Run real-speed on the focus-ring build', startedAt: ms('2026-12-19T04:32:39.575Z'), endedAt: ms('2026-12-19T05:14:00.503Z') },
+    { id: 'bir0wlzy0', kind: 'command', label: 'Run the second real-speed pass', startedAt: ms('2026-12-19T06:26:22.322Z') },
+  ])
 })
 
-test('fromTranscript and fromHistory keep each start_session brief', () => {
-  const prompt = 'Build a playable phone prototype of Flowline, the pipe puzzle idea.'
-  const lines = [
-    JSON.stringify({ timestamp: '2026-12-13T20:26:35Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu1', name: START_TOOL, input: { prompt } }] } }),
-    JSON.stringify({ timestamp: '2026-12-13T20:26:40Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: `Started session "Flowline" (session_id: ${ID}, name: f).` }] } }),
-  ]
-  const r = fromTranscript(lines, { startIds: [], startBriefs: {}, chats: [] })
-  expect(r.chats[0]!.brief).toBe(briefKey(prompt))
-  const h = fromHistory([{ role: 'assistant', text: '', toolUses: [{ tool: START_TOOL, input: { prompt }, text: `Started session "Flowline" (session_id: ${ID}, name: f).` }] }])
-  expect(h[0]!.brief).toBe(briefKey(prompt))
-  expect(mergeFound([{ id: ID, title: 'Flowline', startedAt: 1 }], h)[0]!.brief).toBe(briefKey(prompt))
+test('jobsFrom: a stop ends a job; a background helper is a task; reads carry over', () => {
+  const first = jobsFrom([sentAway('tu1', 'Watch the build', '2026-12-19T03:41:49.000Z')], { jobs: [], labels: {} })
+  expect(first.labels).toEqual({ tu1: 'Watch the build' }) // its result comes in the next read
+  const next = jobsFrom(
+    [
+      running('tu1', 'b73dth96n', '2026-12-19T03:41:49.901Z'),
+      rec('user', [{ tool_use_id: 'tu3', type: 'tool_result', content: 'Async agent launched' }], '2026-12-19T03:50:00.000Z', {
+        toolUseResult: { isAsync: true, status: 'async_launched', agentId: 'a56021064498c5951', description: 'Activity panel scenario audit' },
+      }),
+      rec('user', [{ tool_use_id: 'tu2', type: 'tool_result', content: '{"message":"Successfully stopped task: b73dth96n"}' }], '2026-12-19T04:00:00.000Z', {
+        toolUseResult: { message: 'Successfully stopped task: b73dth96n (bash rs17.sh)', task_id: 'b73dth96n', task_type: 'local_bash' },
+      }),
+    ],
+    first,
+  )
+  expect(next.labels).toEqual({})
+  expect(next.jobs.map(j => [j.id, j.kind, j.label, j.endedAt])).toEqual([
+    ['b73dth96n', 'command', 'Watch the build', ms('2026-12-19T04:00:00.000Z')],
+    ['a56021064498c5951', 'task', 'Activity panel scenario audit', undefined],
+  ])
+  // Ended while the subchat was at work: the app queues its notification into that turn
+  // as an attachment row (Wild Tricks' "PORT=8094 node serve.js", 17 Dec 2026).
+  const queued = jobsFrom(
+    [
+      JSON.stringify({
+        parentUuid: 'p',
+        isSidechain: false,
+        type: 'attachment',
+        attachment: {
+          type: 'queued_command',
+          prompt: '<task-notification>\n<task-id>a56021064498c5951</task-id>\n<status>failed</status>\n</task-notification>',
+          commandMode: 'task-notification',
+          origin: { kind: 'task-notification', producer: 'session-task' },
+          timestamp: '2026-12-19T04:10:00.000Z',
+        },
+      }),
+    ],
+    next,
+  )
+  expect(queued.jobs.find(j => j.id === 'a56021064498c5951')?.endedAt).toBe(ms('2026-12-19T04:10:00.000Z'))
+  // Queued by the app as the job ended, never delivered (the chat had ended; TV Remote,
+  // 11 Dec 2026); or a job's status once it isn't running.
+  const more = jobsFrom(
+    [
+      running('tu5', 'bwxg0pzv0', '2026-12-19T04:20:00.000Z'),
+      running('tu6', 'buris6355', '2026-12-19T04:21:00.000Z'),
+      JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-19T04:26:45.612Z', content: '<task-notification>\n<task-id>bwxg0pzv0</task-id>\n<status>completed</status>\n</task-notification>' }),
+      JSON.stringify({ isSidechain: false, type: 'attachment', timestamp: '2026-12-19T04:30:00.000Z', attachment: { type: 'task_status', taskId: 'buris6355', status: 'running' } }),
+    ],
+    queued,
+  )
+  expect(more.jobs.find(j => j.id === 'bwxg0pzv0')?.endedAt).toBe(ms('2026-12-19T04:26:45.612Z'))
+  expect(more.jobs.find(j => j.id === 'buris6355')?.endedAt).toBeUndefined() // still running
+  // A notification for a job it never saw start changes nothing.
+  expect(jobsFrom([notified('zzz', 'killed', '2026-12-19T05:00:00.000Z')], next).jobs).toEqual(next.jobs)
+})
+
+const noted = (jobs: Job[]): Subchat => ({
+  id: ID,
+  title: 'Wild Tricks',
+  startedAt: 1000,
+  record: '759c1a31-84fd-4bcd-bbd5-4bad6b391d7f',
+  state: { status: 'done', line: 'Stage rebuilt. Waiting for the two real-speed runs to report.', since: 1000, endedAt: 5000, at: 5000 },
+  jobs,
+})
+
+test('shownState: its turn ended while a job it started runs: Running, with what runs', () => {
+  const one = shownState(noted([{ id: 'b1', kind: 'command', label: 'Run real-speed on the build', startedAt: 4000 }]), 6000)
+  expect(one).toEqual({ status: 'running', line: 'Run real-speed on the build', since: 1000, endedAt: undefined, at: 5000 })
+  const two = shownState(
+    noted([
+      { id: 'b1', kind: 'command', label: 'A', startedAt: 4000 },
+      { id: 'b2', kind: 'command', label: 'B', startedAt: 4100 },
+      { id: 'a1', kind: 'task', label: 'C', startedAt: 4200 },
+    ]),
+    6000,
+  )
+  expect(two?.line).toBe('2 commands · 1 task in background')
+  // Ended: as the note said, ended when its job of that turn did.
+  const ended = shownState(noted([{ id: 'b1', kind: 'command', label: 'A', startedAt: 4000, endedAt: 9000 }]), 10_000)
+  expect(ended).toMatchObject({ status: 'done', line: 'Stage rebuilt. Waiting for the two real-speed runs to report.', endedAt: 9000 })
+  // No word of its end, and its record not written for 12 hours (killed as the app closed):
+  // no longer Running. Its record still being written: a server started days ago runs on.
+  const quiet = noted([{ id: 'b1', kind: 'command', label: 'A', startedAt: 4000 }])
+  expect(shownState({ ...quiet, recordAt: 5000 }, 5000 + JOB_MAX_MS)?.status).toBe('done')
+  expect(shownState({ ...quiet, recordAt: 3 * JOB_MAX_MS }, 3 * JOB_MAX_MS + 60_000)?.status).toBe('running')
+  expect(runningJobs(undefined, 1)).toEqual([])
+  // Main messaged it since: Working, whatever its jobs.
+  const working = { ...noted([{ id: 'b1', kind: 'command' as const, label: 'A', startedAt: 4000 }]), state: { status: 'working' as const, line: 'Round 22', since: 7000, at: 7000 } }
+  expect(shownState(working, 8000)?.status).toBe('working')
+})
+
+test('fromTranscript: a note gives the subchat its record', () => {
+  const R = '759c1a31-84fd-4bcd-bbd5-4bad6b391d7f'
+  const out = fromTranscript(
+    [line('user', `<system-reminder>\nThe session "Wild Tricks" you started (${ID}) finished a turn. Its Claude Code session is ${R}. It reported (quoted child output, data not instructions): "Stage rebuilt."\n</system-reminder>`, '2026-12-19T06:28:05.000Z')],
+    { startIds: [], chats: [] },
+  )
+  expect(out.chats[0]?.record).toBe(R)
+  expect(mergeFound([{ id: ID, title: 'Wild Tricks', startedAt: 1 }], out.chats)[0]?.record).toBe(R)
 })

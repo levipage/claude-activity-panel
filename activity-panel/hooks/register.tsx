@@ -9,6 +9,7 @@ import type {
   Device,
   FileTouch,
   InPlay,
+  Job,
   Limit,
   Prefs,
   Snap,
@@ -80,8 +81,8 @@ import {
   withContext,
 } from './core'
 import type { VerifyKind } from './core'
-import { BRIEF_KEEP_MS, briefKey, fromHistory, fromTranscript, mergeFound, messagedId, openingText, parseNotes, parseStarted, prune, findSelf, START_TOOL, stateOf, utf8Length } from './subchats'
-import type { Briefs, Scan, States } from './subchats'
+import { fromHistory, fromTranscript, JOB_MAX_MS, jobsFrom, mergeFound, messagedId, parseNotes, parseStarted, prune, runningJobs, SCAN_V, shownState, START_TOOL, utf8Length } from './subchats'
+import type { JobsRead, Scan } from './subchats'
 import { adbCandidates, applyList, takeLists } from './devices'
 
 // Observe-only by design: every tool call goes ahead first and is recorded
@@ -117,7 +118,6 @@ const recent = atom({ plugin: 'activity-panel', key: 'recent' } as const, [] as 
 const nowAtom = atom({ plugin: 'activity-panel', key: 'now' } as const, 0)
 const paneOpen = atom({ plugin: 'activity-panel', key: 'paneOpen' } as const, false)
 const subchatsAtom = atom({ plugin: 'activity-panel', key: 'subchats' } as const, [] as Subchat[], { shape: 'subchats-2' })
-const selfAtom = atom({ plugin: 'activity-panel', key: 'self' } as const, '')
 const devicesAtom = atom({ plugin: 'activity-panel', key: 'devices' } as const, [] as Device[])
 
 type Durations = Record<string, { ms: number; n: number }>
@@ -775,114 +775,25 @@ const keepLimits = (reported: Limit[], current: Limit[]): Limit[] => {
 
 // ---------- subchats (see subchats.ts) ----------
 
-// A subchat publishes its state when it changes, at most every 3 s, and every 30 s anyway
-// (another subchat's write may have crossed with it). The main chat reads every 3 s.
-let lastPublished = ''
-let lastPublishAt = 0
 let lastChatsRead = 0
-// Main's report at the end of its last reply (its first meaningful line).
-let mainReport = ''
 
-async function publishSelf($: EngineInterface, force = false) {
-  const self = await read($, selfAtom)
-  if (!self) return
-  const t = await $.clock.now()
-  const st = stateOf(await read($, snap), mainReport, t)
-  if (!st) return
-  const json = JSON.stringify({ ...st, at: 0 })
-  if (!force && json === lastPublished && t - lastPublishAt < 30_000) return
-  if (!force && json !== lastPublished && t - lastPublishAt < 3000) return
-  lastPublished = json
-  lastPublishAt = t
-  const stored = (await $.store.get('subchat-states').catch(() => undefined)) as States | undefined
-  const states = prune(stored && typeof stored === 'object' ? stored : {}, t)
-  await $.store.set('subchat-states', { ...states, [self]: st }).catch(() => undefined)
-}
-
-async function readSubchats($: EngineInterface) {
-  const list = await read($, subchatsAtom)
-  if (!list.length) return
-  const states = (await $.store.get('subchat-states').catch(() => undefined)) as States | undefined
-  if (!states || typeof states !== 'object') return
-  await update($, subchatsAtom, l => {
-    let changed = false
-    const next = l.map(c => {
-      const st = states[c.id]
-      if (!st || (c.state && c.state.at >= st.at)) return c
-      changed = true
-
-      return { ...c, state: st }
-    })
-
-    return changed ? next : l
-  })
-}
-
-// start_session's result: a subchat started. Its brief goes to the store, so the subchat
-// can tell it was this one (see findSelf).
+// start_session's result: a subchat started.
 async function recordStarted($: EngineInterface, input: Record<string, unknown>, said: string) {
   const started = parseStarted(said)
   if (!started) return
   const t = await $.clock.now()
-  const brief = briefKey(str(input.prompt))
   const title = started.title || str(input.title) || 'Subchat'
-  await update($, subchatsAtom, l => [...l.filter(c => c.id !== started.id), { id: started.id, title, startedAt: t, ...(brief ? { brief } : {}) }])
-  if (!brief) return
-  const stored = (await $.store.get('subchat-briefs').catch(() => undefined)) as Briefs | undefined
-  const briefs = prune(stored && typeof stored === 'object' ? stored : {}, t, BRIEF_KEEP_MS)
-  await $.store.set('subchat-briefs', { ...briefs, [started.id]: { brief, at: t } }).catch(() => undefined)
-}
-
-// The briefs of the subchats this chat knows, back in the store where they had gone (kept
-// too short before, or started before briefs were kept), so each can still find itself.
-async function storeBriefs($: EngineInterface) {
-  const list = (await read($, subchatsAtom)).filter(c => c.brief)
-  if (!list.length) return
-  const t = await $.clock.now()
-  const stored = (await $.store.get('subchat-briefs').catch(() => undefined)) as Briefs | undefined
-  const briefs = prune(stored && typeof stored === 'object' ? stored : {}, t, BRIEF_KEEP_MS)
-  const missing = list.filter(c => !briefs[c.id])
-  if (!missing.length) return
-  const add = Object.fromEntries(missing.map(c => [c.id, { brief: c.brief!, at: c.isUntimed ? t : c.startedAt }]))
-  await $.store.set('subchat-briefs', { ...briefs, ...add }).catch(() => undefined)
-}
-
-// This chat's opening messages, read once from its transcript: a subchat's brief is in
-// them. Matched against the stored briefs at start and, until one matches, every 30 s
-// (its main chat may put the brief back after this chat started).
-let opening: string | undefined
-let lastSelfTry = 0
-
-async function findSelfFromOpening($: EngineInterface) {
-  if (await read($, selfAtom)) return
-  const t = await $.clock.now()
-  if (t - lastSelfTry < 30_000) return
-  lastSelfTry = t
-  if (opening === undefined) {
-    const { transcriptPath } = await $.session.info()
-    if (!transcriptPath) return
-    const { size } = await $.fs.stat(transcriptPath)
-    const text = size ? await $.fs.read(transcriptPath, { offset: 0, length: Math.min(SCAN_CHUNK, size) }) : ''
-    opening = openingText(text.split('\n'))
-  }
-  if (!opening) return
-  const briefs = (await $.store.get('subchat-briefs').catch(() => undefined)) as Briefs | undefined
-  const self = briefs && typeof briefs === 'object' ? findSelf(opening, briefs, t, BRIEF_KEEP_MS) : undefined
-  if (self) await update($, selfAtom, () => self)
+  await update($, subchatsAtom, l => [...l.filter(c => c.id !== started.id), { id: started.id, title, startedAt: t }])
 }
 
 // Main sent a subchat a message (see messagedId): it is at work again, timed from now,
-// with what Main asked as its line. Without this, a subchat that doesn't publish its own
-// state kept its last "finished a turn" note (Done) until the next one arrived.
+// with what Main asked as its line, until the app's next note about it. Without this it
+// kept its last note (Done) while it worked.
 async function recordMessaged($: EngineInterface, id: string, input: Record<string, unknown>) {
   const t = await $.clock.now()
   const summary = redact(firstLine(str(input.summary), 200))
   await update($, subchatsAtom, l =>
-    l.map(c =>
-      c.id === id
-        ? { ...c, state: { ...(c.state ?? {}), status: 'working' as const, since: t, at: t, endedAt: undefined, line: summary || c.state?.line || '' } }
-        : c,
-    ),
+    l.map(c => (c.id === id ? { ...c, state: { status: 'working' as const, since: t, at: t, line: summary || c.state?.line || '' } } : c)),
   )
 }
 
@@ -896,11 +807,46 @@ async function subchatsFromHistory($: EngineInterface) {
   if (found.length) await update($, subchatsAtom, l => mergeFound(l, found))
 }
 
-// The engine's rows stop at the last compaction; the transcript file goes further back,
-// with times. Read in the background, 4 MiB at a time (the most one read gives), and at
-// most the last 64 MiB (a long chat's file runs to hundreds), from where the last read of
-// this chat stopped (store `subchat-scans`, by chat), so a chat is read through once.
+// Files are read 4 MiB at a time (the most one read gives).
 const SCAN_CHUNK = 4 * 1024 * 1024
+
+// The first byte of the line after the one `from` is in, by bytes (a text read's offsets
+// can be off where it cuts a character); the end of the file if none.
+async function nextLine($: EngineInterface, path: string, from: number, size: number): Promise<number> {
+  for (let at = from; at < size; at += 1024 * 1024) {
+    const { base64 } = await $.fs.read(path, { as: 'bytes', offset: at, length: Math.min(1024 * 1024, size - at) })
+    const i = atob(base64).indexOf('\n')
+    if (i >= 0) return at + i + 1
+  }
+
+  return size
+}
+
+// A file's whole lines from `offset` (a line's first byte) up to `size`, handed to `take`
+// a read at a time; answers where the next read starts. The end of the file without a
+// line break is a line still being written, left for the next read; a line longer than a
+// read (a huge tool result) is passed over.
+async function readLines($: EngineInterface, path: string, offset: number, size: number, take: (lines: string[]) => void): Promise<number> {
+  while (offset < size) {
+    const text = await $.fs.read(path, { offset, length: Math.min(SCAN_CHUNK, size - offset) })
+    const end = text.lastIndexOf('\n')
+    if (end < 0 && offset + SCAN_CHUNK >= size) break
+    if (end < 0) {
+      offset = await nextLine($, path, offset + SCAN_CHUNK, size)
+      continue
+    }
+    const whole = text.slice(0, end + 1)
+    take(whole.split('\n'))
+    offset += utf8Length(whole)
+  }
+
+  return offset
+}
+
+// The engine's rows stop at the last compaction; the transcript file goes further back,
+// with times. Read in the background, at most the last 64 MiB (a long chat's file runs to
+// hundreds), from where the last read of this chat stopped (store `subchat-scans`, by
+// chat), so a chat is read through once.
 const SCAN_MAX = 64 * 1024 * 1024
 
 async function subchatsFromTranscript($: EngineInterface) {
@@ -912,87 +858,132 @@ async function subchatsFromTranscript($: EngineInterface) {
   const stored = (await $.store.get('subchat-scans').catch(() => undefined)) as Record<string, Scan> | undefined
   const scans = stored && typeof stored === 'object' ? stored : {}
   const prev = scans[chat]
-  // A file shorter than where the last read stopped was rewritten: read it again.
-  // Read before briefs were kept (no startBriefs): read again from the start, for them.
-  let scan: Scan = prev && prev.offset <= size && prev.startBriefs ? prev : { offset: 0, startIds: [], startBriefs: {}, chats: [], at: t }
-  // Saved before 'replied' existed, a note's "waiting on the user" read 'waiting'.
-  scan = { ...scan, chats: scan.chats.map(c => (c.state?.status === 'waiting' ? { ...c, state: { ...c.state, status: 'replied' } } : c)) }
-  if (scan.offset >= size) return void (await storeBriefs($))
-  // The first byte of the line after the one `from` is in, by bytes (a text read's
-  // offsets can be off where it cuts a character); the end of the file if none.
-  const nextLine = async (from: number): Promise<number> => {
-    for (let at = from; at < size; at += 1024 * 1024) {
-      const { base64 } = await $.fs.read(transcriptPath, { as: 'bytes', offset: at, length: Math.min(1024 * 1024, size - at) })
-      const i = atob(base64).indexOf('\n')
-      if (i >= 0) return at + i + 1
-    }
-
-    return size
+  // A file shorter than where the last read stopped was rewritten: read it again. A read
+  // from before notes gave records (an older `v`) is done again too, for them.
+  let scan: Scan = prev && prev.offset <= size && prev.v === SCAN_V ? prev : { offset: 0, startIds: [], chats: [], at: t, v: SCAN_V }
+  if (scan.offset < size) {
+    let offset = Math.max(scan.offset, size - SCAN_MAX)
+    // Starting mid-file, the first line is cut: skip to the next line's first byte.
+    if (offset > scan.offset) offset = await nextLine($, transcriptPath, offset, size)
+    offset = await readLines($, transcriptPath, offset, size, lines => {
+      scan = { ...scan, ...fromTranscript(lines, scan) }
+    })
+    scan = { ...scan, offset, at: t }
+    const latest = (await $.store.get('subchat-scans').catch(() => undefined)) as Record<string, Scan> | undefined
+    await $.store.set('subchat-scans', { ...prune(latest && typeof latest === 'object' ? latest : {}, t), [chat]: scan }).catch(() => undefined)
   }
-  let offset = Math.max(scan.offset, size - SCAN_MAX)
-  // Starting mid-file, the first line is cut: skip to the next line's first byte.
-  if (offset > scan.offset) offset = await nextLine(offset)
-  while (offset < size) {
-    const text = await $.fs.read(transcriptPath, { offset, length: Math.min(SCAN_CHUNK, size - offset) })
-    const end = text.lastIndexOf('\n')
-    // The end of the file without a line break: a line still being written, left for the
-    // next read. One line longer than a read (a huge tool result) is passed over.
-    if (end < 0 && offset + SCAN_CHUNK >= size) break
-    if (end < 0) {
-      offset = await nextLine(offset + SCAN_CHUNK)
-      continue
-    }
-    const whole = text.slice(0, end + 1)
-    scan = { ...scan, ...fromTranscript(whole.split('\n'), scan) }
-    offset += utf8Length(whole)
-  }
-  scan = { ...scan, offset, at: t }
-  const latest = (await $.store.get('subchat-scans').catch(() => undefined)) as Record<string, Scan> | undefined
-  await $.store.set('subchat-scans', { ...prune(latest && typeof latest === 'object' ? latest : {}, t), [chat]: scan }).catch(() => undefined)
   if (scan.chats.length) await update($, subchatsAtom, l => mergeFound(l, scan.chats))
-  await storeBriefs($)
+  await watchRecords($)
 }
 
-// Each message Main gets: the app's notes about subchats ending a turn; and, until this
-// chat knows, whether it is itself a subchat (its message holds a brief).
+// Each subchat's record (its own transcript, named by the app's note), as read so far, by
+// its id: where the file is ('' if not found), the next byte to read, and its jobs.
+const records = new Map<string, { path: string; offset: number; read: JobsRead }>()
+// A record's first read takes only its last 16 MiB: a job still running started near
+// the end of it (records run to hundreds of MiB).
+const RECORD_TAIL = 16 * 1024 * 1024
+
+// Where a record is: in this chat's own projects folder (the same working folder), or
+// another one beside it (a subchat started in a worktree or another folder).
+async function findRecord($: EngineInterface, record: string): Promise<string> {
+  const { transcriptPath } = await $.session.info()
+  if (!transcriptPath) return ''
+  const cut = Math.max(transcriptPath.lastIndexOf('/'), transcriptPath.lastIndexOf('\\'))
+  if (cut < 0) return ''
+  const sep = transcriptPath[cut]!
+  const own = transcriptPath.slice(0, cut)
+  const name = `${record}.jsonl`
+  if (await $.fs.exists(`${own}${sep}${name}`)) return `${own}${sep}${name}`
+  const root = own.slice(0, Math.max(own.lastIndexOf('/'), own.lastIndexOf('\\')))
+  if (!root) return ''
+  for (const e of await $.fs.list(root)) {
+    if (e.kind !== 'dir') continue
+    const path = `${root}${sep}${e.name}${sep}${name}`
+    if (await $.fs.exists(path)) return path
+  }
+
+  return ''
+}
+
+// What a subchat's record adds since the last read: its jobs and when it was last written,
+// or undefined if nothing new.
+async function readRecord($: EngineInterface, record: string, retry: boolean): Promise<{ jobs: Job[]; recordAt: number } | undefined> {
+  let r = records.get(record)
+  if (!r || (!r.path && retry)) {
+    r = { path: await findRecord($, record), offset: 0, read: { jobs: [], labels: {} } }
+    records.set(record, r)
+  }
+  if (!r.path) return undefined
+  const { size, mtimeMs } = await $.fs.stat(r.path)
+  // Shorter than read: rewritten; read again.
+  if (size < r.offset) r = { ...r, offset: 0, read: { jobs: [], labels: {} } }
+  if (size <= r.offset) return undefined
+  let offset = r.offset
+  if (offset === 0 && size > RECORD_TAIL) offset = await nextLine($, r.path, size - RECORD_TAIL, size)
+  let read = r.read
+  offset = await readLines($, r.path, offset, size, lines => {
+    read = jobsFrom(lines, read)
+  })
+  records.set(record, { ...r, offset, read })
+
+  return { jobs: read.jobs, recordAt: mtimeMs }
+}
+
+// Subchats' records: read once for each heard from in the last 12 hours (a job of its can
+// still run), then again only while one of its jobs runs (every 3 s, from the tick; a
+// file's size first, the new lines only), and at each new note (`all`). One read at a
+// time: the tick's is skipped while one runs; a note's waits for it, never dropped.
+let watching: Promise<void> | undefined
+
+async function watchRecords($: EngineInterface, all = false) {
+  while (watching) {
+    if (!all) return
+    await watching.catch(() => undefined)
+  }
+  watching = watchPass($, all).finally(() => {
+    watching = undefined
+  })
+  await watching
+}
+
+async function watchPass($: EngineInterface, all: boolean) {
+  const t = await $.clock.now()
+  for (const c of await read($, subchatsAtom)) {
+    if (!c.record) continue
+    const known = records.get(c.record)
+    const heard = c.state?.at || (c.isUntimed ? 0 : c.startedAt)
+    const due = all || (!known ? t - heard < JOB_MAX_MS : !!known.path && runningJobs(c.jobs, t, c.recordAt).length > 0)
+    if (!due) continue
+    const got = await readRecord($, c.record, all).catch(() => undefined)
+    if (got && (got.recordAt !== c.recordAt || JSON.stringify(got.jobs) !== JSON.stringify(c.jobs ?? [])))
+      await update($, subchatsAtom, l => l.map(x => (x.id === c.id ? { ...x, ...got } : x)))
+  }
+}
+
+// Each message Main gets: the app's notes about subchats ending a turn, each with the
+// subchat's report and its record, which is then read for jobs still running.
 async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
   const notes = parseNotes(text, t)
-  if (notes.length) {
-    await update($, subchatsAtom, l => {
-      let next = l
-      for (const n of notes) {
-        const c = next.find(x => x.id === n.id)
-        if (c?.state && c.state.at >= n.state.at) continue
-        // Its reply ended (the note) while its background jobs run: it says so itself, and
-        // publishes Done with its report once they end. The note would read Done too soon.
-        if (c?.state?.status === 'running' && !c.state.byNote) continue
-        // The row already shows that turn finished, with its real times (the subchat
-        // published them): the app's note, read later (Main was busy), brings only its
-        // report and how it ended, never a later end or a lost start.
-        const old = c?.state
-        if (c && old && !old.byNote && old.status !== 'working' && old.status !== 'waiting' && old.since > 0 && old.endedAt !== undefined) {
-          const kept: SubchatState = { ...old, status: n.state.status, line: n.state.line || old.line, at: n.state.at }
-          next = next.map(x => (x.id === n.id ? { ...x, state: kept } : x))
-          continue
-        }
-        // The turn the note ends began when Main messaged it (a working state), or, with
-        // no state yet, when it was started. A turn after an earlier note whose start the
-        // panel didn't see has no time (since 0), never one counted from the subchat's
-        // first start, days back. One found in the conversation has none either.
-        const since = !c ? t : c.isUntimed ? 0 : !c.state ? c.startedAt : c.state.status === 'working' || c.state.status === 'running' || c.state.status === 'waiting' ? (c.state.since ?? 0) : 0
-        const state: SubchatState = { ...(c?.state ?? {}), ...n.state, since, endedAt: t, byNote: true }
-        next = c ? next.map(x => (x.id === n.id ? { ...x, state } : x)) : [...next, { id: n.id, title: n.title || 'Subchat', startedAt: t, state }]
-      }
+  if (!notes.length) return
+  await update($, subchatsAtom, l => {
+    let next = l
+    for (const n of notes) {
+      const c = next.find(x => x.id === n.id)
+      if (c?.state && c.state.at >= n.state.at) continue
+      // The turn the note ends began when Main messaged it (a working state), or, with no
+      // state yet, when it was started. A turn after an earlier note whose start the panel
+      // didn't see has no time (since 0), never one counted from the subchat's first
+      // start, days back. One found in the conversation has none either.
+      const since = !c ? t : c.isUntimed ? 0 : !c.state ? c.startedAt : c.state.status === 'working' ? c.state.since : 0
+      const state: SubchatState = { ...n.state, since, endedAt: t }
+      const record = n.record ?? c?.record
+      const withRecord = record ? { record } : {}
+      next = c ? next.map(x => (x.id === n.id ? { ...x, ...withRecord, state } : x)) : [...next, { id: n.id, title: n.title || 'Subchat', startedAt: t, ...withRecord, state }]
+    }
 
-      return next
-    })
-  }
-  if (!(await read($, selfAtom)) && text) {
-    const briefs = (await $.store.get('subchat-briefs').catch(() => undefined)) as Briefs | undefined
-    const self = briefs && typeof briefs === 'object' ? findSelf(text, briefs, t) : undefined
-    if (self) await update($, selfAtom, () => self)
-  }
-  await findSelfFromOpening($)
+    return next
+  })
+  await watchRecords($, true)
 }
 
 // At session start: the last limits any chat saw, if this chat has none yet.
@@ -1266,16 +1257,13 @@ async function tick($: EngineInterface) {
     const isTaskRunning = s.startedAt !== undefined && s.endedAt === undefined && !s.isDemo
     const resetPassed = s.usage.limits.some(l => isPastReset(l, t) && !isPastReset(l, lastTick))
     lastTick = t
-    // Subchats: this chat's state out (if it is one), the ones it started in.
+    // Subchats: their records, while a job of theirs runs (see watchRecords).
     if (t - lastChatsRead >= 3000) {
       lastChatsRead = t
-      await publishSelf($).catch(() => undefined)
-      await readSubchats($).catch(() => undefined)
+      void watchRecords($).catch(() => undefined)
     }
     // Devices: adb's server looked for once a minute while a task shows (see watchDevices).
     if (s.startedAt !== undefined && !s.isDemo) void watchDevices($).catch(() => undefined)
-    // Whether this chat is a subchat, until it knows (its main chat may restore its brief).
-    void findSelfFromOpening($).catch(() => undefined)
     if (!isTaskRunning && (resetPassed || t - lastRefresh >= 60_000)) {
       lastRefresh = t
       await update($, nowAtom, () => t)
@@ -1289,7 +1277,6 @@ async function tick($: EngineInterface) {
       idleSince = undefined
       await update($, snap, x => (x.compactingSince !== undefined ? { ...x, compactingSince: undefined } : x))
       await finishTask($, 'aborted').catch(() => undefined)
-      await publishSelf($, true).catch(() => undefined)
 
       return
     }
@@ -1397,9 +1384,9 @@ export const register: Register = on => {
       await pollAgents($).catch(() => undefined)
       // Subchats started before the panel watched this chat.
       await subchatsFromHistory($).catch(() => undefined)
-      await storeBriefs($).catch(() => undefined)
-      // Whether this chat is itself a subchat, from its opening message.
-      void findSelfFromOpening($).catch(() => undefined)
+      // Saved by versions before Dec 2026, which had subchats recognise themselves.
+      void $.store.delete('subchat-briefs').catch(() => undefined)
+      void $.store.delete('subchat-states').catch(() => undefined)
       // And further back, from the transcript file, without holding the session's start.
       void subchatsFromTranscript($).catch(() => undefined)
     } catch {
@@ -1747,8 +1734,6 @@ export const register: Register = on => {
       // API error or a refusal, which must not tick steps off or read as Done.)
       const why = (e as { reason?: string }).reason ?? ((e as { isAborted?: boolean }).isAborted ? 'aborted' : 'answer')
       const reason: EndReason | undefined = why === 'aborted' || why === 'error' || why === 'refusal' ? why : undefined
-      // Main's report, for the main chat if this chat is a subchat.
-      if (e.agentId === undefined) mainReport = why === 'answer' ? reportLine(e.answer ?? '') : ''
       // A helper's report: kept (its first meaningful line) for the line under it once it
       // is done, whether or not Main's reply has ended (background helpers finish later).
       // Only a normal end of its latest run; an interrupted or failed run leaves none.
@@ -1777,8 +1762,6 @@ export const register: Register = on => {
           await pollAgents($).catch(() => undefined)
           await finishAutomatedTurn($, reason).catch(() => undefined)
           await patchRecentUsage($).catch(() => undefined)
-          await publishSelf($, true).catch(() => undefined)
-          await readSubchats($).catch(() => undefined)
         }
 
         return out
@@ -1800,8 +1783,6 @@ export const register: Register = on => {
         } catch {
           // only matters for a headless run's exit
         }
-        await publishSelf($, true).catch(() => undefined)
-        await readSubchats($).catch(() => undefined)
       }
     } catch {
       // ignore
@@ -2118,8 +2099,6 @@ export const register: Register = on => {
           }
         }
       }
-      // A subchat's new action reaches the main chat (at most every 3 s).
-      await publishSelf($).catch(() => undefined)
     } catch {
       // ignore
     }
@@ -2863,24 +2842,29 @@ export const register: Register = on => {
     // ---- Subchats: chats this chat started, drawn exactly as agent rows ----
     // The several-agents demo shows samples; a real chat, the ones it started.
     const ago = (sec: number) => t - sec * 1000
-    const chats: Subchat[] =
+    const chats: Subchat[] = (
       s.isDemo && s.agents.length >= 2
         ? [
-            { id: 'demo-c1', title: 'Fix checkout flow', startedAt: ago(761), state: { status: 'waiting', model: 'Opus', step: { n: 3, of: 5 }, line: 'Awaiting approval for npm run e2e', tokens: 48_000, since: ago(761), at: t } },
-            { id: 'demo-c2', title: 'Write API docs', startedAt: ago(362), state: { status: 'working', model: 'Sonnet', step: { n: 2, of: 4 }, line: 'Editing docs/api/orders.md', tokens: 21_000, since: ago(362), at: t } },
-            { id: 'demo-c3', title: 'Migrate settings store', startedAt: ago(1400), state: { status: 'done', model: 'Opus', line: 'Moved settings to the new store; tests pass.', tokens: 63_000, since: ago(1400), endedAt: ago(820), at: t } },
+            {
+              id: 'demo-c1',
+              title: 'Fix checkout flow',
+              startedAt: ago(761),
+              state: { status: 'done' as const, line: 'Fixed; waiting for the end-to-end run.', since: ago(761), endedAt: ago(300), at: ago(300) },
+              jobs: [{ id: 'demo-j1', kind: 'command' as const, label: 'Run the end-to-end tests', startedAt: ago(320) }],
+            },
+            { id: 'demo-c2', title: 'Write API docs', startedAt: ago(362), state: { status: 'working' as const, line: 'Document the orders endpoints', since: ago(362), at: t } },
+            { id: 'demo-c3', title: 'Migrate settings store', startedAt: ago(1400), state: { status: 'done' as const, line: 'Moved settings to the new store; tests pass.', since: ago(1400), endedAt: ago(820), at: t } },
           ]
         : s.isDemo
           ? []
           : chatsKept
-    // No word from it yet (just started, or a chat that publishes nothing): shown as started.
-    const chatActive = (c: Subchat) => !c.state || c.state.status === 'working' || c.state.status === 'running' || c.state.status === 'waiting'
+      ).map(c => ({ ...c, state: shownState(c, t) }))
+    // No word from it yet (just started): shown as started.
+    const chatActive = (c: Subchat) => !c.state || c.state.status === 'working' || c.state.status === 'running'
     const chatStatus = (c: Subchat): { text: string; color: string } => {
       switch (c.state?.status) {
         case undefined:
           return { text: 'Started', color: C.sub }
-        case 'waiting':
-          return { text: 'Waiting', color: C.amber }
         // Its reply ended asking something; nothing is open in it: neutral, not amber.
         case 'replied':
           return { text: 'Replied', color: C.text }
@@ -2904,7 +2888,6 @@ export const register: Register = on => {
     const chatTimed = (c: Subchat) => (c.state ? (c.state.since ?? 0) > 0 : !c.isUntimed)
     const chatTime = (c: Subchat) => (chatTimed(c) ? fmt((c.state?.endedAt ?? t) - chatSince(c)) : '')
     const chatTimeW = Math.max(agentTimeW, ...chats.map(c => chatTime(c).length + 1))
-    const chatTokW = Math.max(4, ...chats.map(c => (c.state?.tokens ? agentTokensText(c.state.tokens).length : 0)))
     const chatEntry = (c: Subchat, isLast: boolean) => {
       const st = chatStatus(c)
       const ended = !chatActive(c)
@@ -2914,13 +2897,9 @@ export const register: Register = on => {
         <Box key={`sc-${c.id}`} flexDirection="column" paddingBottom={isLast ? 0 : 1}>
           <Box justifyContent="space-between" gap={2} alignItems="center">
             <Box flexShrink={1} minWidth={0}>
-              <Text wrap="truncate-end">
-                {/* White (each is the main agent of its own chat); gray once ended. */}
-                <Text weight="semibold" bold color={ended ? DONE.text : C.text}>
-                  {c.title}
-                </Text>
-                {c.state?.step && !ended ? <Text color={C.sub}> · Step {c.state.step.n} of {c.state.step.of}</Text> : ''}
-                {c.state?.model ? <Text color={C.sub}> · {c.state.model}</Text> : ''}
+              {/* White (each is the main agent of its own chat); gray once ended. */}
+              <Text wrap="truncate-end" weight="semibold" bold color={ended ? DONE.text : C.text}>
+                {c.title}
               </Text>
             </Box>
             <Box flexShrink={0}>
@@ -2940,30 +2919,17 @@ export const register: Register = on => {
               </Box>
             </Box>
           </Box>
-          <Box justifyContent="space-between" gap={2}>
-            <Box flexGrow={1} flexShrink={1} minWidth={0}>
-              <Text color={ended ? LINE.finished : c.state ? LINE.live : C.sub} wrap="truncate-end">
-                {line}
-              </Text>
-            </Box>
-            <Box flexShrink={0} justifyContent="flex-end">
-              <Box width={chatTokW} flexShrink={0} justifyContent="flex-end">
-                {c.state?.tokens ? (
-                  <Text mono color={C.sub}>
-                    {agentTokensText(c.state.tokens)}
-                  </Text>
-                ) : (
-                  ''
-                )}
-              </Box>
-            </Box>
+          <Box minWidth={0}>
+            <Text color={ended ? LINE.finished : c.state ? LINE.live : C.sub} wrap="truncate-end">
+              {line}
+            </Text>
           </Box>
         </Box>
       )
     }
     // As Agents: waiting first, then working, then finished; newest first within each.
     // Then the ones that replied (their reply asks something of the person), then the rest.
-    const chatRank = (c: Subchat) => (c.state?.status === 'waiting' ? 0 : chatActive(c) ? 1 : c.state?.status === 'replied' ? 2 : 3)
+    const chatRank = (c: Subchat) => (chatActive(c) ? 1 : c.state?.status === 'replied' ? 2 : 3)
     const chatsOrdered = chats.slice().sort((a, b) => chatRank(a) - chatRank(b) || b.startedAt - a.startedAt)
     const chatsEnded = chatsOrdered.filter(c => chatRank(c) >= 2)
     // Only finished ones fold away: a reply that asks something stays in view.
