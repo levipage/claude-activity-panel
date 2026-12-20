@@ -1580,6 +1580,41 @@ test('a report that leaves out a reset 5-hour window keeps it in the footer at 0
   expect((store.get('limits') as { kind: string }[]).map(l => l.kind).sort()).toEqual(['five_hour', 'seven_day'])
 })
 
+test('a 5-hour window left out for 5 hours after its reset goes from the footer', async ($, on) => {
+  const later = new Date(50_000_000_000).toISOString()
+  // Saved: a 5-hour window that reset 6 hours ago and hasn't been reported since (Ultra
+  // has none).
+  const longAgo = new Date(clock - 6 * 3_600_000).toISOString()
+  const store = new Map<string, unknown>([['limits', [{ kind: 'seven_day', pct: 16, resetsAt: later }, { kind: 'five_hour', pct: 54, resetsAt: longAgo }]]])
+  const reported = [{ kind: 'seven_day', percentUsed: 16, resetsAt: later }]
+  engine(on, [], store, () => ({ startedAt: 0, context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported }))
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const text = await textOf(ui)
+  expect(text).not.toMatch(/5-hour/)
+  expect(text).toMatch(/Weekly \| 16%/)
+  await ui.unmount()
+  expect((store.get('limits') as { kind: string }[]).map(l => l.kind)).toEqual(['seven_day'])
+})
+
+test('a chat that opens before its first reply leaves out a 5-hour window long past its reset', async ($, on) => {
+  const later = new Date(50_000_000_000).toISOString()
+  const longAgo = new Date(clock - 6 * 3_600_000).toISOString()
+  const store = new Map<string, unknown>([['limits', [{ kind: 'seven_day', pct: 16, resetsAt: later }, { kind: 'five_hour', pct: 54, resetsAt: longAgo }]]])
+  // No report yet: the saved figures are all there is.
+  engine(on, [], store, () => ({ startedAt: 0, context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: [] }))
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const text = await textOf(ui)
+  expect(text).not.toMatch(/5-hour/)
+  expect(text).toMatch(/Weekly \| 16%/)
+  await ui.unmount()
+})
+
 test('after a plan change drops the 5-hour window, its old figure goes before its reset time', async ($, on) => {
   const later = new Date(50_000_000_000).toISOString()
   // Saved on the old plan: a 5-hour window still running, and the weekly one.

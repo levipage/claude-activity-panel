@@ -762,6 +762,9 @@ function saveLimits($: EngineInterface, reported: Limit[], now: number) {
 // kept, its reset time has passed, so it shows 0% (see isPastReset). One left out before
 // its reset time isn't empty, so it no longer applies: a plan change dropped it (Ultra has
 // no 5-hour window), and it goes rather than show the old plan's figure until it resets.
+// A kept one goes too once a whole window length has passed since its reset with no report
+// of it (a 5-hour window idle for 5 hours): the plan no longer has it, so it would
+// otherwise stay at 0% for good.
 // No report at all (before a chat's first reply) keeps every limit shown.
 // A report of only one sort drops kept limits of the other: a Claude gateway reports a
 // spending cap and never the 5-hour or Weekly windows, so after switching accounts the
@@ -773,8 +776,12 @@ const keepLimits = (reported: Limit[], current: Limit[], now: number): Limit[] =
   const hasWindow = reported.some(l => !isSpendKind(l))
   const fits = (c: Limit) => (isSpendKind(c) ? hasSpend : hasWindow)
 
-  return [...reported, ...current.filter(c => fits(c) && isPastReset(c, now) && !reported.some(r => r.kind === c.kind))]
+  return [...reported, ...current.filter(c => fits(c) && isPastReset(c, now) && !longGone(c, now) && !reported.some(r => r.kind === c.kind))]
 }
+const longGone = (l: Limit, now: number) => Date.parse(l.resetsAt ?? '') + windowLength(l) <= now
+// A limit's window: 5 hours for the 5-hour one, a week for the rest (weekly windows, and a
+// spending cap, which resets at least that often).
+const windowLength = (l: Limit) => (/five|5h|session/i.test(l.kind) ? 5 : 7 * 24) * 3_600_000
 
 // ---------- subchats (see subchats.ts) ----------
 
@@ -994,7 +1001,10 @@ async function loadSavedLimits($: EngineInterface) {
   const stored = (await $.store.get('limits').catch(() => undefined)) as Limit[] | undefined
   if (!Array.isArray(stored) || !stored.length) return
   savedLimits = JSON.stringify(stored)
-  await update($, snap, s => (s.usage.limits.length ? s : { ...s, usage: { ...s.usage, limits: stored } }))
+  // A window unreported for a whole window length since its reset is gone (see keepLimits).
+  const now = await $.clock.now()
+  const limits = stored.filter(l => !longGone(l, now))
+  await update($, snap, s => (s.usage.limits.length ? s : { ...s, usage: { ...s.usage, limits } }))
 }
 
 const COMPACT_TITLE = /^\/compact\b/i
