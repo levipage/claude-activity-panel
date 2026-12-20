@@ -1580,6 +1580,24 @@ test('a report that leaves out a reset 5-hour window keeps it in the footer at 0
   expect((store.get('limits') as { kind: string }[]).map(l => l.kind).sort()).toEqual(['five_hour', 'seven_day'])
 })
 
+test('after a plan change drops the 5-hour window, its old figure goes before its reset time', async ($, on) => {
+  const later = new Date(50_000_000_000).toISOString()
+  // Saved on the old plan: a 5-hour window still running, and the weekly one.
+  const store = new Map<string, unknown>([['limits', [{ kind: 'five_hour', pct: 42, resetsAt: later }, { kind: 'seven_day', pct: 60, resetsAt: later }]]])
+  // The new plan reports only weekly windows.
+  const reported = [{ kind: 'seven_day', percentUsed: 0, resetsAt: later }]
+  engine(on, [], store, () => ({ startedAt: 0, context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported }))
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const text = await textOf(ui)
+  expect(text).not.toMatch(/5-hour/)
+  expect(text).toMatch(/Weekly \| 0%/)
+  await ui.unmount()
+  expect((store.get('limits') as { kind: string }[]).map(l => l.kind)).toEqual(['seven_day'])
+})
+
 test('after switching to an account billed by spend, the old 5-hour and Weekly figures go', async ($, on) => {
   const later = new Date(50_000_000_000).toISOString()
   // Saved from a subscription account.

@@ -724,13 +724,14 @@ async function finishAutomatedTurn($: EngineInterface, reason?: EndReason) {
 async function refreshUsage($: EngineInterface) {
     try {
       const u = await $.session.usage()
+      const t = await $.clock.now()
       const reported = u.rateLimits.map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt }))
-      saveLimits($, reported)
+      saveLimits($, reported, t)
       await update($, snap, s => ({
         ...s,
         usage: {
           ...withContext(s, u.context.percent, u.context.tokens, u.context.window),
-          limits: keepLimits(reported, s.usage.limits),
+          limits: keepLimits(reported, s.usage.limits, t),
           costUsd: u.cost?.usd,
         },
       }))
@@ -745,10 +746,10 @@ async function refreshUsage($: EngineInterface) {
 // fresh ones. (A figure past its reset time already shows 0%: see isPastReset.)
 // Saved only when they change, without waiting (the store is shared and can be slow).
 let savedLimits = ''
-function saveLimits($: EngineInterface, reported: Limit[]) {
+function saveLimits($: EngineInterface, reported: Limit[], now: number) {
   if (!reported.length) return
   const before = savedLimits ? (JSON.parse(savedLimits) as Limit[]) : []
-  const limits = keepLimits(reported, before)
+  const limits = keepLimits(reported, before, now)
   const json = JSON.stringify(limits)
   if (json === savedLimits) return
   savedLimits = json
@@ -758,19 +759,21 @@ function saveLimits($: EngineInterface, reported: Limit[]) {
 // A report brings fresh figures for the limits it names; any it leaves out keep the ones
 // already shown. The engine leaves out a window with nothing in it (a 5-hour window that
 // reset and hasn't started again), which would otherwise drop that limit from the footer;
-// kept, its reset time has passed, so it shows 0% (see isPastReset). No report at all
-// (before a chat's first reply) keeps every limit shown.
+// kept, its reset time has passed, so it shows 0% (see isPastReset). One left out before
+// its reset time isn't empty, so it no longer applies: a plan change dropped it (Ultra has
+// no 5-hour window), and it goes rather than show the old plan's figure until it resets.
+// No report at all (before a chat's first reply) keeps every limit shown.
 // A report of only one sort drops kept limits of the other: a Claude gateway reports a
 // spending cap and never the 5-hour or Weekly windows, so after switching accounts the
 // old account's figures would otherwise stay for good. (A report with both keeps both.)
 const isSpendKind = (l: Limit) => /spend/i.test(l.kind)
-const keepLimits = (reported: Limit[], current: Limit[]): Limit[] => {
+const keepLimits = (reported: Limit[], current: Limit[], now: number): Limit[] => {
   if (!reported.length) return current
   const hasSpend = reported.some(isSpendKind)
   const hasWindow = reported.some(l => !isSpendKind(l))
   const fits = (c: Limit) => (isSpendKind(c) ? hasSpend : hasWindow)
 
-  return [...reported, ...current.filter(c => fits(c) && !reported.some(r => r.kind === c.kind))]
+  return [...reported, ...current.filter(c => fits(c) && isPastReset(c, now) && !reported.some(r => r.kind === c.kind))]
 }
 
 // ---------- subchats (see subchats.ts) ----------
@@ -1607,7 +1610,7 @@ export const register: Register = on => {
             // Shown limits stay until a report brings some (none before the first reply).
             // The task's share is still measured from real reported figures only
             // (limitsAtStart above), never from saved ones.
-            limits: keepLimits((u?.rateLimits ?? []).map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt })), s.usage.limits),
+            limits: keepLimits((u?.rateLimits ?? []).map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt })), s.usage.limits, t),
             costUsd: u?.cost?.usd,
           },
         }
@@ -1795,12 +1798,13 @@ export const register: Register = on => {
     const out = await next(e)
     try {
       const limits = e.rateLimits.map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt }))
-      saveLimits($, limits)
+      const t = await $.clock.now()
+      saveLimits($, limits, t)
       await update($, snap, s => ({
         ...s,
         usage: {
           ...withContext(s, e.context.percent, e.context.tokens, e.context.window),
-          limits: keepLimits(limits, s.usage.limits),
+          limits: keepLimits(limits, s.usage.limits, t),
           costUsd: e.cost?.usd ?? s.usage.costUsd,
         },
       }))
