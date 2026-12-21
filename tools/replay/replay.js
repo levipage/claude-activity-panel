@@ -6,6 +6,7 @@
 //   node tools/replay/replay.js [--days 30] [--all]
 //
 // Checks: start_session results that say a chat started but parseStarted can't read;
+// detach_session results (the chat moved a subchat to the top level) parseDetached can't read;
 // app notes about a started chat that parseNotes can't read, or whose record (its "Its
 // Claude Code session is …") it doesn't take; and each subchat's own record (its
 // transcript) read for background jobs: a job the record started or ended (the app's own
@@ -25,6 +26,7 @@ const args = process.argv.slice(2)
 const days = args.includes('--all') ? Infinity : Number(args[args.indexOf('--days') + 1]) || 30
 const since = Date.now() - days * 86_400_000
 const START_TOOL = 'mcp__ccd_session__start_session'
+const DETACH_TOOL = 'mcp__ccd_session_mgmt__detach_session'
 
 function transcripts() {
   const root = path.join(os.homedir(), '.claude', 'projects')
@@ -65,14 +67,17 @@ const textOf = c => (typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (
 function extract(files) {
   const started = []
   const notes = []
+  const detached = []
   for (const { project, file } of files) {
     const startIds = new Map()
+    const detachIds = new Set()
     for (const line of linesOf(file)) {
       if (!line) continue
       let j
       try { j = JSON.parse(line) } catch { continue }
       const c = j.message && j.message.content
-      if (j.type === 'user' && !j.isMeta) {
+      // A compaction summary only quotes notes: not the app's own.
+      if (j.type === 'user' && !j.isMeta && !j.isCompactSummary) {
         const t = textOf(c)
         if (/you started \(/.test(t)) notes.push({ project, text: t.slice(0, 4000) })
       }
@@ -80,6 +85,11 @@ function extract(files) {
       for (const b of c) {
         if (b.type === 'tool_use') {
           if (b.name === START_TOOL) startIds.set(b.id, String((b.input && b.input.prompt) || ''))
+          if (b.name === DETACH_TOOL) detachIds.add(b.id)
+        }
+        if (b.type === 'tool_result' && detachIds.has(b.tool_use_id)) {
+          const t = textOf(b.content)
+          if (/top-level session/i.test(t)) detached.push({ project, text: t.slice(0, 2000) })
         }
         if (b.type === 'tool_result' && startIds.has(b.tool_use_id)) {
           const t = textOf(b.content)
@@ -127,7 +137,7 @@ function extract(files) {
     records.push({ project: path.basename(path.dirname(file)), title: (x.text.match(/Started session "([^"]*)"/) || [])[1] || id, lines, starts: [...starts], ends: [...ends].filter(e => starts.has(e)) })
   }
 
-  return { started, notes, records }
+  return { started, notes, records, detached }
 
 }
 
@@ -147,15 +157,16 @@ function run(data) {
   }
   copy(MOD, dir)
   fs.mkdirSync(path.join(dir, 'tests'))
-  const input = { started: data.started.map(s => s.text), records: data.started.map(s => s.record), notes: data.notes.map(n => n.text), jobLines: data.records.map(r => r.lines) }
+  const input = { started: data.started.map(s => s.text), records: data.started.map(s => s.record), notes: data.notes.map(n => n.text), detached: data.detached.map(d => d.text), jobLines: data.records.map(r => r.lines) }
   fs.writeFileSync(
     path.join(dir, 'tests', 'replay.test.ts'),
     `import { test } from 'claude-code/testing'
-import { jobsFrom, parseNotes, parseStarted } from '../hooks/subchats'
-const DATA: { started: string[]; records: (string | null)[]; notes: string[]; jobLines: string[][] } = ${JSON.stringify(input)}
+import { jobsFrom, parseDetached, parseNotes, parseStarted } from '../hooks/subchats'
+const DATA: { started: string[]; records: (string | null)[]; notes: string[]; detached: string[]; jobLines: string[][] } = ${JSON.stringify(input)}
 test('replay', () => {
   const out = {
     started: DATA.started.map(t => !!parseStarted(t)),
+    detached: DATA.detached.map(t => !!parseDetached(t)),
     notes: DATA.notes.map(t => parseNotes(t, 0).length),
     // The record each note names, as parseNotes takes it.
     noteRecords: DATA.notes.flatMap(t => parseNotes(t, 0).map(n => [n.id, n.record ?? null])),
@@ -186,6 +197,9 @@ function report(data, res) {
   p(`Subchats in the last ${days === Infinity ? 'all' : days} days: ${data.started.length} chats started, ${data.notes.length} app notes.`)
   p(`  Starts parseStarted can't read: ${badStart.length}`)
   for (const s of badStart.slice(0, 10)) p(`    [${projectName(s.project)}] ${short(s.text)}`)
+  const badDetach = data.detached.filter((_, i) => !res.detached[i])
+  p(`  Detaches parseDetached can't read: ${badDetach.length} of ${data.detached.length}`)
+  for (const d of badDetach.slice(0, 10)) p(`    [${projectName(d.project)}] ${short(d.text)}`)
   p(`  Notes parseNotes can't read: ${badNote.length}`)
   for (const n of badNote.slice(0, 10)) p(`    [${projectName(n.project)}] ${short(n.text)}`)
   // A note that names a record parseNotes doesn't take.
@@ -207,7 +221,7 @@ function report(data, res) {
     p(`    [${projectName(r.project)}] ${r.title}: ${r.starts.length} jobs, ${r.ends.length} ended${runningNow.length ? `, no end yet: ${runningNow.map(([id, j]) => `${id} "${j.label}"`).join(', ')}` : ''}${missedStart.length ? `; starts missed: ${missedStart.join(', ')}` : ''}${missedEnd.length ? `; ends missed: ${missedEnd.join(', ')}` : ''}`)
   })
   p(`  Job starts or ends jobsFrom misses: ${jobMiss}`)
-  misses += badStart.length + badNote.length + noRecord.length + jobMiss
+  misses += badStart.length + badDetach.length + badNote.length + noRecord.length + jobMiss
 
   p(misses ? `\n${misses} missed.` : '\nNothing missed.')
 

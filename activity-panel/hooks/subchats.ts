@@ -13,6 +13,12 @@ import type { Job, Subchat, SubchatState } from '../types'
 import { firstLine, plural, redact } from './core'
 
 export const START_TOOL = 'mcp__ccd_session__start_session'
+export const DETACH_TOOL = 'mcp__ccd_session_mgmt__detach_session'
+
+// detach_session's result: 'Session local_… ("T") is now a top-level session. …'. The
+// app sends this chat no more notes about it, so it would read as at work for good.
+export const parseDetached = (said: string): string | undefined =>
+  /Session\s+(local_[0-9a-f-]{8,})\b[^\n]*?is now a top-level session/i.exec(said)?.[1]
 
 // start_session's result: 'Started session "App Design" (session_id: local_…, name: …)'.
 // A proposal (a card the person may start) has no session yet: undefined.
@@ -25,27 +31,35 @@ export const parseStarted = (said: string): { id: string; title: string } | unde
 }
 
 // The app's note when a subchat ends a turn:
-// 'The session "T" you started (local_…) finished a turn [and then reported that it was
-// waiting on the user]. Its Claude Code session is …. It reported (…): "report…'
+// 'The session "T" you started (local_…) finished a turn [(branch "b")] [and then reported
+// that it was waiting on the user]. Its Claude Code session is …. It reported (…): "report…'
+// or, when it was stopped mid-turn (no report):
+// 'The session "T" you started (local_…) was stopped before its turn finished [(branch "b")]. …'
+// A subchat in a worktree gets the branch part (seen: Med Reminder, 20 Dec 2026).
 export type Note = { id: string; title: string; record?: string; state: Pick<SubchatState, 'status' | 'line' | 'at'> }
 
+const NOTE_HEAD = /The session "([^"]*)" you started \((local_[0-9a-f-]{8,})\) (finished a turn|was stopped before its turn finished)(?: \(branch "[^"]*"\))?( and then reported that it was waiting on the user)?\./g
+
 export const parseNotes = (text: string, now: number): Note[] => {
-  const out: Note[] = []
-  const re = /The session "([^"]*)" you started \((local_[0-9a-f-]{8,})\) finished a turn( and then reported that it was waiting on the user)?\.([^]*?)It reported[^:]*:\s*"([^]*?)(?:"\s*(?:$|\n|<)|$)/g
-  for (const m of text.matchAll(re)) {
-    const [, title = '', id = '', waiting, between = '', report = ''] = m
+  const heads = [...text.matchAll(NOTE_HEAD)]
+
+  return heads.map((m, i) => {
+    const [, title = '', id = '', ended = '', waiting] = m
+    // What follows, up to the next note: its record and report.
+    const body = text.slice(m.index! + m[0].length, heads[i + 1]?.index ?? text.length)
     // "Its Claude Code session is <id>.": the file it writes its conversation to.
-    const record = /Its Claude Code session is ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(between)?.[1]
-    out.push({
+    const record = /Its Claude Code session is ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(body)?.[1]
+    const report = /It reported[^:]*:\s*"([^]*?)(?:"\s*(?:$|\n|<)|$)/.exec(body)?.[1] ?? ''
+    // "Waiting on the user" here means its reply ended asking something: it has replied.
+    const status = ended.startsWith('was stopped') ? 'stopped' : waiting ? 'replied' : 'done'
+
+    return {
       id,
       title,
       ...(record ? { record: record.toLowerCase() } : {}),
-      // "Waiting on the user" here means its reply ended asking something: it has replied.
-      state: { status: waiting ? 'replied' : 'done', line: redact(firstLine(report.replace(/\\n/g, '\n'), 300)), at: now },
-    })
-  }
-
-  return out
+      state: { status, line: redact(firstLine(report.replace(/\\n/g, '\n'), 300)), at: now },
+    }
+  })
 }
 
 // A message Main sends one of its subchats: SendMessage (or the app's send_message) to
@@ -97,6 +111,15 @@ class Found {
     }
   }
 
+  // This chat detached it (see parseDetached). One started further back than what was read
+  // is noted too, so the list the panel keeps drops it.
+  detached(said: string) {
+    const id = parseDetached(said)
+    if (!id) return
+    const c = this.byId.get(id) ?? { id, title: 'Subchat', ...this.stamp() }
+    this.byId.set(id, { ...c, isDetached: true })
+  }
+
   list(): Subchat[] {
     return [...this.byId.values()]
   }
@@ -109,23 +132,31 @@ class Found {
 export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
   const found = new Found()
   for (const row of rows) {
-    for (const use of row.toolUses ?? []) if (use.tool === START_TOOL && use.text) found.started(use.text)
+    for (const use of row.toolUses ?? []) {
+      if (use.tool === START_TOOL && use.text) found.started(use.text)
+      if (use.tool === DETACH_TOOL && use.text) found.detached(use.text)
+    }
     if (row.role === 'user' && row.text) found.notes(row.text)
   }
 
   return found.list()
 }
 
-// Where a read of the transcript file got to: the next byte to read, start_session calls
-// whose result hasn't been read yet, and the subchats found so far. `v` 2: read since notes
-// gave each subchat's record (an older read is done again, for them).
+// Where a read of the transcript file got to: the next byte to read, start_session (and
+// detach_session) calls whose result hasn't been read yet, and the subchats found so far.
+// `v` 2: read since notes gave each subchat's record; 3: since detaching was read (an
+// older read is done again, for them).
 export type Scan = { offset: number; startIds: string[]; chats: Subchat[]; at: number; v?: number }
-export const SCAN_V = 2
+export const SCAN_V = 3
 
-// Lines of the transcript file (JSONL) worth parsing: a start_session call, its result,
-// or one of the app's notes. A cheap test before JSON.parse.
+// Lines of the transcript file (JSONL) worth parsing: a start_session or detach_session
+// call, its result, or one of the app's notes. A cheap test before JSON.parse.
 export const isScanLine = (line: string): boolean =>
-  line.includes(START_TOOL) || line.includes('Started session') || line.includes('you started (local_')
+  line.includes(START_TOOL) ||
+  line.includes('Started session') ||
+  line.includes('you started (local_') ||
+  line.includes(DETACH_TOOL) ||
+  line.includes('is now a top-level session')
 
 const blockText = (b: unknown): string => {
   if (typeof b === 'string') return b
@@ -161,7 +192,7 @@ export const fromTranscript = (
     if (row.message.role === 'assistant') {
       for (const b of blocks) {
         const u = b as { type?: string; name?: string; id?: string }
-        if (u?.type === 'tool_use' && u.name === START_TOOL && u.id) startIds.add(u.id)
+        if (u?.type === 'tool_use' && (u.name === START_TOOL || u.name === DETACH_TOOL) && u.id) startIds.add(u.id)
       }
       continue
     }
@@ -169,7 +200,11 @@ export const fromTranscript = (
     for (const b of blocks) {
       const r = b as { type?: string; tool_use_id?: string }
       if (r && typeof r === 'object' && r.type === 'tool_result') {
-        if (r.tool_use_id && startIds.delete(r.tool_use_id)) found.started(blockText(r), at)
+        // Each reads only its own result's wording.
+        if (r.tool_use_id && startIds.delete(r.tool_use_id)) {
+          found.started(blockText(r), at)
+          found.detached(blockText(r))
+        }
       } else found.notes(blockText(b), at)
     }
   }
@@ -194,6 +229,7 @@ export const mergeFound = (list: Subchat[], found: Subchat[]): Subchat[] => {
     }
     if (h.state && (!c.state || h.state.at > c.state.at)) out = { ...out, state: h.state }
     if (h.record && h.record !== c.record && (!c.record || (h.state?.at ?? 0) >= (c.state?.at ?? 0))) out = { ...out, record: h.record }
+    if (h.isDetached && !c.isDetached) out = { ...out, isDetached: true }
     if (out !== c) changed = true
 
     return out

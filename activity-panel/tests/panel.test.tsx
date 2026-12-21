@@ -3538,3 +3538,32 @@ test('Subchats: the transcript file is read back past compactions, in ranges, on
   await settle()
   expect(reads.reduce((a, b) => a + b, 0)).toBeLessThan(100)
 })
+
+test('Subchats: one this chat moves to the top level (detach_session) leaves the panel', async ($, on) => {
+  engine(on, [], new Map())
+  on('tool.call', (_: unknown, e: { tool: string }) =>
+    ({
+      result: {},
+      text:
+        e.tool === 'mcp__ccd_session__start_session'
+          ? `Started session "Clue Game: ongoing development" (session_id: ${CHAT}, name: clue). It runs on its own.`
+          : e.tool === 'mcp__ccd_session_mgmt__detach_session'
+            ? `Session ${CHAT} ("Clue Game: ongoing development") is now a top-level session. It no longer nests under this session, is not archived along with it, and you are no longer told when its turns end or woken when it finishes.`
+            : '',
+    }) as never,
+  )
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Hand the game off', turnId: 't1' })
+  await $.tool.call({ tool: 'mcp__ccd_session__start_session', tool_use_id: 's1', initiation: 'user_asked', title: 'Clue Game: ongoing development', prompt: 'Carry on.' } as never)
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/Subchats[^]*Clue Game: ongoing development/)
+  await ui.unmount()
+  await $.tool.call({ tool: 'mcp__ccd_session_mgmt__detach_session', tool_use_id: 'd1', session_id: CHAT } as never)
+  // Hours later, with no note from it (the app sends none once detached): not shown.
+  clock += 18 * 3_600_000
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all).not.toContain('Clue Game')
+  expect(all).not.toMatch(/Subchats/)
+  await ui.unmount()
+})

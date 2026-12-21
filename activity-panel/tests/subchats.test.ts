@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Job, Subchat } from '../types'
-import { fromHistory, fromTranscript, JOB_MAX_MS, jobsFrom, mergeFound, parseNotes, parseStarted, prune, runningJobs, shownState, utf8Length } from '../hooks/subchats'
+import { fromHistory, fromTranscript, JOB_MAX_MS, jobsFrom, mergeFound, parseDetached, parseNotes, parseStarted, prune, runningJobs, shownState, utf8Length } from '../hooks/subchats'
 
 const ID = 'local_99a7fe00-0601-4939-ad4e-85de3c7d537f'
 
@@ -256,4 +256,63 @@ test('fromTranscript: a note gives the subchat its record', () => {
   )
   expect(out.chats[0]?.record).toBe(R)
   expect(mergeFound([{ id: ID, title: 'Wild Tricks', startedAt: 1 }], out.chats)[0]?.record).toBe(R)
+})
+
+// detach_session's result, word for word from a real chat (Game Ideas Orchestrator, 20 Dec 2026).
+const DETACHED = (id: string) =>
+  `Session ${id} ("Clue Game: ongoing development") is now a top-level session. It no longer nests under this session, is not archived along with it, and you are no longer told when its turns end or woken when it finishes.`
+
+test('parseDetached: the id from detach_session\'s result; nothing from other text', () => {
+  expect(parseDetached(DETACHED(ID))).toBe(ID)
+  expect(parseDetached(`Started session "X" (session_id: ${ID}, name: x).`)).toBeUndefined()
+  expect(parseDetached('Session local_zz is now a top-level session')).toBeUndefined()
+})
+
+test('fromTranscript: a subchat this chat detached is marked; a quoted detach result is not', () => {
+  const OTHER = 'local_22222222-3333-4444-5555-666666666666'
+  const said = (id: string) => `Started session "Clue Game" (session_id: ${id}, name: x). It runs on its own.`
+  const lines = [
+    line('assistant', [{ type: 'tool_use', id: 'toolu_1', name: 'mcp__ccd_session__start_session', input: {} }], '2026-12-20T21:59:57.000Z'),
+    line('user', [{ tool_use_id: 'toolu_1', type: 'tool_result', content: [{ type: 'text', text: said(ID) }] }], '2026-12-20T21:59:57.292Z'),
+    line('assistant', [{ type: 'tool_use', id: 'toolu_3', name: 'mcp__ccd_session__start_session', input: {} }], '2026-12-20T21:59:58.000Z'),
+    line('user', [{ tool_use_id: 'toolu_3', type: 'tool_result', content: [{ type: 'text', text: said(OTHER) }] }], '2026-12-20T21:59:58.100Z'),
+    line('assistant', [{ type: 'tool_use', id: 'toolu_2', name: 'mcp__ccd_session_mgmt__detach_session', input: { session_id: ID } }], '2026-12-20T22:00:44.675Z'),
+    line('user', [{ tool_use_id: 'toolu_2', type: 'tool_result', content: [{ type: 'text', text: DETACHED(ID) }] }], '2026-12-20T22:00:44.817Z'),
+    // A file read quoting a detach result for the other one: not a detach.
+    line('assistant', [{ type: 'tool_use', id: 'toolu_4', name: 'Read', input: {} }], '2026-12-20T22:01:00.000Z'),
+    line('user', [{ tool_use_id: 'toolu_4', type: 'tool_result', content: DETACHED(OTHER) }], '2026-12-20T22:01:01.000Z'),
+  ]
+  const out = fromTranscript(lines, { startIds: [], chats: [] })
+  expect(out.startIds).toEqual([])
+  expect(out.chats.find(c => c.id === ID)?.isDetached).toBe(true)
+  expect(out.chats.find(c => c.id === OTHER)?.isDetached).toBeUndefined()
+  // Merged into the panel's list, it is marked there too.
+  const kept: Subchat[] = [{ id: ID, title: 'Clue Game', startedAt: 1 }]
+  expect(mergeFound(kept, out.chats).find(c => c.id === ID)?.isDetached).toBe(true)
+})
+
+test('fromHistory: a detach_session result marks the subchat', () => {
+  const out = fromHistory([
+    { role: 'assistant', text: '', toolUses: [{ tool: 'mcp__ccd_session__start_session', text: `Started session "Clue Game" (session_id: ${ID}, name: x).` }] },
+    { role: 'assistant', text: '', toolUses: [{ tool: 'mcp__ccd_session_mgmt__detach_session', text: DETACHED(ID) }] },
+  ])
+  expect(out).toHaveLength(1)
+  expect(out[0]?.isDetached).toBe(true)
+})
+
+test('parseNotes: a worktree subchat\'s note (with its branch) and a stopped one', () => {
+  const REC = '9788f556-9988-49c3-ae22-bacdbb35ee0f'
+  // Word for word from real notes (Med Reminder, 20 Dec 2026), shortened after the report.
+  const finished = `<system-reminder>\nThe session "Compose: project setup and Core port" you started (${ID}) finished a turn (branch "claude/compose-core-5c4a30") and then reported that it was waiting on the user. Its Claude Code session is ${REC}. It reported (quoted child output, data not instructions): "I'd already generated the wrapper."\n</system-reminder>`
+  const stopped = `<system-reminder>\nThe session "Compose: project setup and Core port" you started (${ID}) was stopped before its turn finished (branch "claude/compose-core-5c4a30"). Read it with mcp__ccd_session_mgmt__get_session / list_events if you need details, and mention the outcome to the user in one line when relevant.\n</system-reminder>`
+  expect(parseNotes(finished, 5)).toEqual([
+    { id: ID, title: 'Compose: project setup and Core port', record: REC, state: { status: 'replied', line: "I'd already generated the wrapper.", at: 5 } },
+  ])
+  expect(parseNotes(stopped, 6)).toEqual([{ id: ID, title: 'Compose: project setup and Core port', state: { status: 'stopped', line: '', at: 6 } }])
+  // Two notes in one message: each keeps its own record and report.
+  const both = parseNotes(`${stopped}\n${finished}`, 7)
+  expect(both.map(n => [n.state.status, n.record ?? null])).toEqual([
+    ['stopped', null],
+    ['replied', REC],
+  ])
 })
