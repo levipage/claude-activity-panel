@@ -265,8 +265,9 @@ export type Subchat = {
   jobs?: Job[]
   /** When its record was last written (the file's time), as last read. */
   recordAt?: number
-  /** This chat moved it to the top level (detach_session): no longer its subchat, not shown. */
-  isDetached?: true
+  /** This chat moved it to the top level (detach_session) or archived it (archive_session):
+   *  no longer its subchat, not shown. */
+  isGone?: true
 }
 
 /** A background job a subchat started (a command or a background helper), from its record. */

@@ -6,7 +6,8 @@
 //   node tools/replay/replay.js [--days 30] [--all]
 //
 // Checks: start_session results that say a chat started but parseStarted can't read;
-// detach_session results (the chat moved a subchat to the top level) parseDetached can't read;
+// detach_session and archive_session results (the chat moved a subchat to the top level, or
+// archived it) parseGone can't read;
 // subchat turns (a start, or a message to one, until its note) longer than the 6 hours after
 // which a subchat with no word leaves the panel (QUIET_MAX_MS);
 // app notes about a started chat that parseNotes can't read, or whose record (its "Its
@@ -29,6 +30,7 @@ const days = args.includes('--all') ? Infinity : Number(args[args.indexOf('--day
 const since = Date.now() - days * 86_400_000
 const START_TOOL = 'mcp__ccd_session__start_session'
 const DETACH_TOOL = 'mcp__ccd_session_mgmt__detach_session'
+const ARCHIVE_TOOL = 'mcp__ccd_session_mgmt__archive_session'
 
 function transcripts() {
   const root = path.join(os.homedir(), '.claude', 'projects')
@@ -94,13 +96,13 @@ function extract(files) {
       for (const b of c) {
         if (b.type === 'tool_use') {
           if (b.name === START_TOOL) startIds.set(b.id, String((b.input && b.input.prompt) || ''))
-          if (b.name === DETACH_TOOL) detachIds.add(b.id)
+          if (b.name === DETACH_TOOL || b.name === ARCHIVE_TOOL) detachIds.add(b.id)
           const to = b.input && (b.input.to || b.input.session_id)
           if (!j.isSidechain && at && (b.name === 'SendMessage' || /send_message$/.test(b.name)) && /^local_/.test(to || '') && !open.has(to)) open.set(to, at)
         }
         if (b.type === 'tool_result' && detachIds.has(b.tool_use_id)) {
           const t = textOf(b.content)
-          if (/top-level session/i.test(t)) detached.push({ project, text: t.slice(0, 2000) })
+          if (/top-level session|^\s*Archived session/i.test(t)) detached.push({ project, text: t.slice(0, 2000) })
         }
         if (b.type === 'tool_result' && startIds.has(b.tool_use_id)) {
           const t = textOf(b.content)
@@ -174,12 +176,12 @@ function run(data) {
   fs.writeFileSync(
     path.join(dir, 'tests', 'replay.test.ts'),
     `import { test } from 'claude-code/testing'
-import { jobsFrom, parseDetached, parseNotes, parseStarted } from '../hooks/subchats'
+import { jobsFrom, parseGone, parseNotes, parseStarted } from '../hooks/subchats'
 const DATA: { started: string[]; records: (string | null)[]; notes: string[]; detached: string[]; jobLines: string[][] } = ${JSON.stringify(input)}
 test('replay', () => {
   const out = {
     started: DATA.started.map(t => !!parseStarted(t)),
-    detached: DATA.detached.map(t => !!parseDetached(t)),
+    detached: DATA.detached.map(t => !!parseGone(t)),
     notes: DATA.notes.map(t => parseNotes(t, 0).length),
     // The record each note names, as parseNotes takes it.
     noteRecords: DATA.notes.flatMap(t => parseNotes(t, 0).map(n => [n.id, n.record ?? null])),
@@ -211,7 +213,7 @@ function report(data, res) {
   p(`  Starts parseStarted can't read: ${badStart.length}`)
   for (const s of badStart.slice(0, 10)) p(`    [${projectName(s.project)}] ${short(s.text)}`)
   const badDetach = data.detached.filter((_, i) => !res.detached[i])
-  p(`  Detaches parseDetached can't read: ${badDetach.length} of ${data.detached.length}`)
+  p(`  Detaches and archives parseGone can't read: ${badDetach.length} of ${data.detached.length}`)
   for (const d of badDetach.slice(0, 10)) p(`    [${projectName(d.project)}] ${short(d.text)}`)
   p(`  Notes parseNotes can't read: ${badNote.length}`)
   for (const n of badNote.slice(0, 10)) p(`    [${projectName(n.project)}] ${short(n.text)}`)

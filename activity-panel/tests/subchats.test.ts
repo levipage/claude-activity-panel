@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Job, Subchat } from '../types'
-import { fromHistory, fromTranscript, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, parseDetached, parseNotes, parseStarted, prune, runningJobs, shownState, utf8Length } from '../hooks/subchats'
+import { fromHistory, fromTranscript, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, parseDetached, parseGone, parseNotes, parseStarted, prune, runningJobs, shownState, utf8Length } from '../hooks/subchats'
 
 const ID = 'local_99a7fe00-0601-4939-ad4e-85de3c7d537f'
 
@@ -284,11 +284,11 @@ test('fromTranscript: a subchat this chat detached is marked; a quoted detach re
   ]
   const out = fromTranscript(lines, { startIds: [], chats: [] })
   expect(out.startIds).toEqual([])
-  expect(out.chats.find(c => c.id === ID)?.isDetached).toBe(true)
-  expect(out.chats.find(c => c.id === OTHER)?.isDetached).toBeUndefined()
+  expect(out.chats.find(c => c.id === ID)?.isGone).toBe(true)
+  expect(out.chats.find(c => c.id === OTHER)?.isGone).toBeUndefined()
   // Merged into the panel's list, it is marked there too.
   const kept: Subchat[] = [{ id: ID, title: 'Clue Game', startedAt: 1 }]
-  expect(mergeFound(kept, out.chats).find(c => c.id === ID)?.isDetached).toBe(true)
+  expect(mergeFound(kept, out.chats).find(c => c.id === ID)?.isGone).toBe(true)
 })
 
 test('fromHistory: a detach_session result marks the subchat', () => {
@@ -297,7 +297,7 @@ test('fromHistory: a detach_session result marks the subchat', () => {
     { role: 'assistant', text: '', toolUses: [{ tool: 'mcp__ccd_session_mgmt__detach_session', text: DETACHED(ID) }] },
   ])
   expect(out).toHaveLength(1)
-  expect(out[0]?.isDetached).toBe(true)
+  expect(out[0]?.isGone).toBe(true)
 })
 
 test('parseNotes: a worktree subchat\'s note (with its branch) and a stopped one', () => {
@@ -317,7 +317,7 @@ test('parseNotes: a worktree subchat\'s note (with its branch) and a stopped one
   ])
 })
 
-test('isQuiet: at work with no word for 6 hours; never once it has reported', () => {
+test('isQuiet: at work with no word for 6 hours; finished, 12 hours after it ended', () => {
   const H = 3600_000
   const at = (state?: Subchat['state'], extra: Partial<Subchat> = {}): Subchat => ({ id: ID, title: 'X', startedAt: 0, ...(state ? { state } : {}), ...extra })
   // Started, no note yet: by its start.
@@ -327,8 +327,36 @@ test('isQuiet: at work with no word for 6 hours; never once it has reported', ()
   const working = { status: 'working' as const, line: '', since: 10 * H, at: 10 * H }
   expect(isQuiet(at(working), 15 * H)).toBe(false)
   expect(isQuiet(at(working), 16 * H)).toBe(true)
-  // Done, Replied, Stopped: what it last said stays, however old.
-  for (const status of ['done', 'replied', 'stopped', 'failed'] as const) expect(isQuiet(at({ status, line: '', since: 0, at: 0 }), 100 * H)).toBe(false)
+  // Done, Replied, Stopped, Failed: shown for 12 hours after its turn ended.
+  for (const status of ['done', 'replied', 'stopped', 'failed'] as const) {
+    const ended = { status, line: '', since: 0, endedAt: 20 * H, at: 20 * H }
+    expect(isQuiet(at(ended), 31 * H)).toBe(false)
+    expect(isQuiet(at(ended), 32 * H)).toBe(true)
+  }
+  // Found in the conversation with no times: when it ended isn't known, so it stays.
+  expect(isQuiet(at({ status: 'done', line: '', since: 0, endedAt: 0, at: 0 }, { startedAt: 2, isUntimed: true }), 100 * H)).toBe(false)
+  // Ended, but a background job of its still runs: shown (it reads Running).
+  const job = { id: 'b1', kind: 'command' as const, startedAt: 30 * H, label: 'Serve the app' }
+  expect(isQuiet(at({ status: 'done', line: '', since: 0, endedAt: 20 * H, at: 20 * H }, { jobs: [job], recordAt: 33 * H }), 34 * H)).toBe(false)
   // Found with no time and no note: its start was beyond what was read.
   expect(isQuiet(at(undefined, { startedAt: 3, isUntimed: true }), 0)).toBe(true)
+})
+
+test('parseArchived and parseGone: archive_session\'s result, word for word (Med Reminder, 20 Dec 2026)', () => {
+  const said = `Archived session ${ID} ("Compose: project setup and Core port").`
+  expect(parseGone(said)).toBe(ID)
+  expect(parseGone(DETACHED(ID))).toBe(ID)
+  // A sentence that only mentions archiving: not a result.
+  expect(parseGone(`I archived session ${ID} earlier.`)).toBeUndefined()
+  expect(parseGone(`Started session "X" (session_id: ${ID}, name: x).`)).toBeUndefined()
+  // In the transcript, an archive_session result marks it; fromHistory likewise.
+  const out = fromTranscript(
+    [
+      line('assistant', [{ type: 'tool_use', id: 'toolu_a', name: 'mcp__ccd_session_mgmt__archive_session', input: { session_id: ID } }], '2026-12-20T20:00:00.000Z'),
+      line('user', [{ tool_use_id: 'toolu_a', type: 'tool_result', content: [{ type: 'text', text: said }] }], '2026-12-20T20:00:01.000Z'),
+    ],
+    { startIds: [], chats: [] },
+  )
+  expect(out.chats.find(c => c.id === ID)?.isGone).toBe(true)
+  expect(fromHistory([{ role: 'assistant', text: '', toolUses: [{ tool: 'mcp__ccd_session_mgmt__archive_session', text: said }] }])[0]?.isGone).toBe(true)
 })

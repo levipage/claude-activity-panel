@@ -14,11 +14,18 @@ import { firstLine, plural, redact } from './core'
 
 export const START_TOOL = 'mcp__ccd_session__start_session'
 export const DETACH_TOOL = 'mcp__ccd_session_mgmt__detach_session'
+export const ARCHIVE_TOOL = 'mcp__ccd_session_mgmt__archive_session'
 
 // detach_session's result: 'Session local_… ("T") is now a top-level session. …'. The
 // app sends this chat no more notes about it, so it would read as at work for good.
 export const parseDetached = (said: string): string | undefined =>
   /Session\s+(local_[0-9a-f-]{8,})\b[^\n]*?is now a top-level session/i.exec(said)?.[1]
+
+// archive_session's result: 'Archived session local_… ("T").' Archived, it is done with.
+export const parseArchived = (said: string): string | undefined => /^\s*Archived session\s+(local_[0-9a-f-]{8,})\b/i.exec(said)?.[1]
+
+// This chat detached or archived it: the id, from either tool's result.
+export const parseGone = (said: string): string | undefined => parseDetached(said) ?? parseArchived(said)
 
 // start_session's result: 'Started session "App Design" (session_id: local_…, name: …)'.
 // A proposal (a card the person may start) has no session yet: undefined.
@@ -111,13 +118,13 @@ class Found {
     }
   }
 
-  // This chat detached it (see parseDetached). One started further back than what was read
-  // is noted too, so the list the panel keeps drops it.
-  detached(said: string) {
-    const id = parseDetached(said)
+  // This chat detached or archived it (see parseGone). One started further back than what
+  // was read is noted too, so the list the panel keeps drops it.
+  gone(said: string) {
+    const id = parseGone(said)
     if (!id) return
     const c = this.byId.get(id) ?? { id, title: 'Subchat', ...this.stamp() }
-    this.byId.set(id, { ...c, isDetached: true })
+    this.byId.set(id, { ...c, isGone: true })
   }
 
   list(): Subchat[] {
@@ -134,7 +141,7 @@ export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
   for (const row of rows) {
     for (const use of row.toolUses ?? []) {
       if (use.tool === START_TOOL && use.text) found.started(use.text)
-      if (use.tool === DETACH_TOOL && use.text) found.detached(use.text)
+      if ((use.tool === DETACH_TOOL || use.tool === ARCHIVE_TOOL) && use.text) found.gone(use.text)
     }
     if (row.role === 'user' && row.text) found.notes(row.text)
   }
@@ -143,20 +150,22 @@ export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
 }
 
 // Where a read of the transcript file got to: the next byte to read, start_session (and
-// detach_session) calls whose result hasn't been read yet, and the subchats found so far.
-// `v` 2: read since notes gave each subchat's record; 3: since detaching was read (an
+// detach_session, archive_session) calls whose result hasn't been read yet, and the subchats found so far.
+// `v` 2: read since notes gave each subchat's record; 4: since detaching and archiving were read (an
 // older read is done again, for them).
 export type Scan = { offset: number; startIds: string[]; chats: Subchat[]; at: number; v?: number }
-export const SCAN_V = 3
+export const SCAN_V = 4
 
-// Lines of the transcript file (JSONL) worth parsing: a start_session or detach_session
-// call, its result, or one of the app's notes. A cheap test before JSON.parse.
+// Lines of the transcript file (JSONL) worth parsing: a start_session, detach_session or
+// archive_session call, its result, or one of the app's notes. A cheap test before JSON.parse.
 export const isScanLine = (line: string): boolean =>
   line.includes(START_TOOL) ||
   line.includes('Started session') ||
   line.includes('you started (local_') ||
   line.includes(DETACH_TOOL) ||
-  line.includes('is now a top-level session')
+  line.includes('is now a top-level session') ||
+  line.includes(ARCHIVE_TOOL) ||
+  line.includes('Archived session')
 
 const blockText = (b: unknown): string => {
   if (typeof b === 'string') return b
@@ -192,7 +201,7 @@ export const fromTranscript = (
     if (row.message.role === 'assistant') {
       for (const b of blocks) {
         const u = b as { type?: string; name?: string; id?: string }
-        if (u?.type === 'tool_use' && (u.name === START_TOOL || u.name === DETACH_TOOL) && u.id) startIds.add(u.id)
+        if (u?.type === 'tool_use' && (u.name === START_TOOL || u.name === DETACH_TOOL || u.name === ARCHIVE_TOOL) && u.id) startIds.add(u.id)
       }
       continue
     }
@@ -203,7 +212,7 @@ export const fromTranscript = (
         // Each reads only its own result's wording.
         if (r.tool_use_id && startIds.delete(r.tool_use_id)) {
           found.started(blockText(r), at)
-          found.detached(blockText(r))
+          found.gone(blockText(r))
         }
       } else found.notes(blockText(b), at)
     }
@@ -229,7 +238,7 @@ export const mergeFound = (list: Subchat[], found: Subchat[]): Subchat[] => {
     }
     if (h.state && (!c.state || h.state.at > c.state.at)) out = { ...out, state: h.state }
     if (h.record && h.record !== c.record && (!c.record || (h.state?.at ?? 0) >= (c.state?.at ?? 0))) out = { ...out, record: h.record }
-    if (h.isDetached && !c.isDetached) out = { ...out, isDetached: true }
+    if (h.isGone && !c.isGone) out = { ...out, isGone: true }
     if (out !== c) changed = true
 
     return out
@@ -378,14 +387,23 @@ export const runningJobs = (jobs: Job[] | undefined, now: number, recordAt = 0):
 // about 20 started or messaged chats never sent a note back (moved to the top level from
 // the sidebar, which leaves no trace here, or closed). Its note, if one comes, shows it
 // again. One found with no time (its start beyond what was read) is long past it too.
+// One that has reported (Done, Replied, Stopped, Failed) is shown for 12 hours after its
+// turn ended, to read what it said, unless background jobs of its still run; it is shown
+// again when Main messages it or another note comes. (Archived from the sidebar, a chat
+// leaves no trace here: yesterday's rows otherwise stayed for good.)
 export const QUIET_MAX_MS = 6 * 3600_000
+export const ENDED_SHOWN_MS = 12 * 3600_000
 export const isQuiet = (c: Subchat, now: number): boolean => {
   const st = c.state
-  if (st && st.status !== 'working') return false
-  if (!st && c.isUntimed) return true
-  const heard = st ? st.at : c.startedAt
+  if (!st) return c.isUntimed || now - c.startedAt >= QUIET_MAX_MS
+  if (st.status === 'working') return now - st.at >= QUIET_MAX_MS
+  if (runningJobs(c.jobs, now, c.recordAt).length) return false
+  // Found in the conversation, which holds no times: when it ended isn't known, so it is
+  // kept (the transcript read gives the time).
+  const ended = st.endedAt || st.at
+  if (!ended) return false
 
-  return now - heard >= QUIET_MAX_MS
+  return now - ended >= ENDED_SHOWN_MS
 }
 
 // A subchat's row as shown. Its turn ended (the app's note) while background jobs it

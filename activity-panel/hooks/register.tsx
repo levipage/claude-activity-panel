@@ -81,7 +81,7 @@ import {
   withContext,
 } from './core'
 import type { VerifyKind } from './core'
-import { DETACH_TOOL, fromHistory, fromTranscript, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, messagedId, parseDetached, parseNotes, parseStarted, prune, runningJobs, SCAN_V, shownState, START_TOOL, utf8Length } from './subchats'
+import { ARCHIVE_TOOL, DETACH_TOOL, fromHistory, fromTranscript, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, messagedId, parseGone, parseNotes, parseStarted, prune, runningJobs, SCAN_V, shownState, START_TOOL, utf8Length } from './subchats'
 import type { JobsRead, Scan } from './subchats'
 import { adbCandidates, applyList, takeLists } from './devices'
 
@@ -959,7 +959,7 @@ async function watchRecords($: EngineInterface, all = false) {
 async function watchPass($: EngineInterface, all: boolean) {
   const t = await $.clock.now()
   for (const c of await read($, subchatsAtom)) {
-    if (!c.record || c.isDetached) continue
+    if (!c.record || c.isGone) continue
     const known = records.get(c.record)
     const heard = c.state?.at || (c.isUntimed ? 0 : c.startedAt)
     const due = all || (!known ? t - heard < JOB_MAX_MS : !!known.path && runningJobs(c.jobs, t, c.recordAt).length > 0)
@@ -2035,10 +2035,10 @@ export const register: Register = on => {
       const said = 'text' in result ? str(result.text) : ''
       await recordStarted($, e as unknown as Record<string, unknown>, said).catch(() => undefined)
     }
-    // Main detached one of its subchats: it is no longer one.
-    if (String(e.tool) === DETACH_TOOL && e.agentId === undefined && !('deny' in result && result.deny !== undefined)) {
-      const gone = parseDetached('text' in result ? str(result.text) : '')
-      if (gone) await update($, subchatsAtom, l => l.map(c => (c.id === gone ? { ...c, isDetached: true as const } : c))).catch(() => undefined)
+    // Main detached or archived one of its subchats: it is no longer one.
+    if ((String(e.tool) === DETACH_TOOL || String(e.tool) === ARCHIVE_TOOL) && e.agentId === undefined && !('deny' in result && result.deny !== undefined)) {
+      const gone = parseGone('text' in result ? str(result.text) : '')
+      if (gone) await update($, subchatsAtom, l => l.map(c => (c.id === gone ? { ...c, isGone: true as const } : c))).catch(() => undefined)
     }
     // Main sent one of its subchats a message: it is at work again.
     const messaged = e.agentId === undefined && !('deny' in result && result.deny !== undefined) ? messagedId(String(e.tool), e as unknown as Record<string, unknown>) : undefined
@@ -2142,8 +2142,8 @@ export const register: Register = on => {
     // Commands' temp paths shortened as drawn, whenever they were recorded.
     const s = withShortCommands(await read($, snap))
     const p = await read($, prefs)
-    // One this chat detached is no longer its subchat (and the app sends no more notes).
-    const chatsKept = (await read($, subchatsAtom)).filter(c => !c.isDetached)
+    // One this chat detached or archived is no longer its subchat.
+    const chatsKept = (await read($, subchatsAtom)).filter(c => !c.isGone)
     // Devices adb sees (sample ones in the demo); one dropped before this task began is
     // no longer shown.
     const devices = (s.isDemo ? demoDevices() : await read($, devicesAtom)).filter(
