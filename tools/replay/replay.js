@@ -7,6 +7,8 @@
 //
 // Checks: start_session results that say a chat started but parseStarted can't read;
 // detach_session results (the chat moved a subchat to the top level) parseDetached can't read;
+// subchat turns (a start, or a message to one, until its note) longer than the 6 hours after
+// which a subchat with no word leaves the panel (QUIET_MAX_MS);
 // app notes about a started chat that parseNotes can't read, or whose record (its "Its
 // Claude Code session is …") it doesn't take; and each subchat's own record (its
 // transcript) read for background jobs: a job the record started or ended (the app's own
@@ -68,7 +70,9 @@ function extract(files) {
   const started = []
   const notes = []
   const detached = []
+  const turns = []
   for (const { project, file } of files) {
+    const open = new Map()
     const startIds = new Map()
     const detachIds = new Set()
     for (const line of linesOf(file)) {
@@ -77,15 +81,22 @@ function extract(files) {
       try { j = JSON.parse(line) } catch { continue }
       const c = j.message && j.message.content
       // A compaction summary only quotes notes: not the app's own.
+      const at = Date.parse(j.timestamp)
       if (j.type === 'user' && !j.isMeta && !j.isCompactSummary) {
         const t = textOf(c)
         if (/you started \(/.test(t)) notes.push({ project, text: t.slice(0, 4000) })
+        if (!j.isSidechain && at) for (const m of t.matchAll(/you started \((local_[0-9a-f-]+)\) (?:finished a turn|was stopped)/g)) {
+          if (open.has(m[1])) turns.push({ project, id: m[1], ms: at - open.get(m[1]) })
+          open.delete(m[1])
+        }
       }
       if (!Array.isArray(c)) continue
       for (const b of c) {
         if (b.type === 'tool_use') {
           if (b.name === START_TOOL) startIds.set(b.id, String((b.input && b.input.prompt) || ''))
           if (b.name === DETACH_TOOL) detachIds.add(b.id)
+          const to = b.input && (b.input.to || b.input.session_id)
+          if (!j.isSidechain && at && (b.name === 'SendMessage' || /send_message$/.test(b.name)) && /^local_/.test(to || '') && !open.has(to)) open.set(to, at)
         }
         if (b.type === 'tool_result' && detachIds.has(b.tool_use_id)) {
           const t = textOf(b.content)
@@ -93,6 +104,8 @@ function extract(files) {
         }
         if (b.type === 'tool_result' && startIds.has(b.tool_use_id)) {
           const t = textOf(b.content)
+          const sid = (t.match(/session_id:\s*(local_[0-9a-f-]+)/) || [])[1]
+          if (sid && at && !j.isSidechain) open.set(sid, at)
           if (/Started session/i.test(t)) started.push({ project, text: t.slice(0, 2000), prompt: startIds.get(b.tool_use_id).slice(0, 2000) })
         }
       }
@@ -137,7 +150,7 @@ function extract(files) {
     records.push({ project: path.basename(path.dirname(file)), title: (x.text.match(/Started session "([^"]*)"/) || [])[1] || id, lines, starts: [...starts], ends: [...ends].filter(e => starts.has(e)) })
   }
 
-  return { started, notes, records, detached }
+  return { started, notes, records, detached, turns }
 
 }
 
@@ -221,6 +234,15 @@ function report(data, res) {
     p(`    [${projectName(r.project)}] ${r.title}: ${r.starts.length} jobs, ${r.ends.length} ended${runningNow.length ? `, no end yet: ${runningNow.map(([id, j]) => `${id} "${j.label}"`).join(', ')}` : ''}${missedStart.length ? `; starts missed: ${missedStart.join(', ')}` : ''}${missedEnd.length ? `; ends missed: ${missedEnd.join(', ')}` : ''}`)
   })
   p(`  Job starts or ends jobsFrom misses: ${jobMiss}`)
+  // The mod hides a subchat at work with no word for 6 hours; a real turn that long would
+  // vanish while it worked.
+  const QUIET = 6 * 3600_000
+  const long = data.turns.filter(t => t.ms >= QUIET)
+  const sorted = data.turns.map(t => t.ms).sort((a, b) => a - b)
+  const longest = sorted.length ? (sorted[sorted.length - 1] / 3600_000).toFixed(1) : '0'
+  p(`  Subchat turns: ${data.turns.length}, longest ${longest} h; over 6 h (would leave the panel while working): ${long.length}`)
+  for (const t of long.slice(0, 10)) p(`    [${projectName(t.project)}] ${t.id}: ${(t.ms / 3600_000).toFixed(1)} h`)
+  misses += long.length
   misses += badStart.length + badDetach.length + badNote.length + noRecord.length + jobMiss
 
   p(misses ? `\n${misses} missed.` : '\nNothing missed.')

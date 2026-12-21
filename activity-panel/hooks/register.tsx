@@ -81,7 +81,7 @@ import {
   withContext,
 } from './core'
 import type { VerifyKind } from './core'
-import { DETACH_TOOL, fromHistory, fromTranscript, JOB_MAX_MS, jobsFrom, mergeFound, messagedId, parseDetached, parseNotes, parseStarted, prune, runningJobs, SCAN_V, shownState, START_TOOL, utf8Length } from './subchats'
+import { DETACH_TOOL, fromHistory, fromTranscript, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, messagedId, parseDetached, parseNotes, parseStarted, prune, runningJobs, SCAN_V, shownState, START_TOOL, utf8Length } from './subchats'
 import type { JobsRead, Scan } from './subchats'
 import { adbCandidates, applyList, takeLists } from './devices'
 
@@ -2877,7 +2877,7 @@ export const register: Register = on => {
           ]
         : s.isDemo
           ? []
-          : chatsKept
+          : chatsKept.filter(c => !isQuiet(c, t))
       ).map(c => ({ ...c, state: shownState(c, t) }))
     // No word from it yet (just started): shown as started.
     const chatActive = (c: Subchat) => !c.state || c.state.status === 'working' || c.state.status === 'running'

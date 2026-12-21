@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Job, Subchat } from '../types'
-import { fromHistory, fromTranscript, JOB_MAX_MS, jobsFrom, mergeFound, parseDetached, parseNotes, parseStarted, prune, runningJobs, shownState, utf8Length } from '../hooks/subchats'
+import { fromHistory, fromTranscript, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, parseDetached, parseNotes, parseStarted, prune, runningJobs, shownState, utf8Length } from '../hooks/subchats'
 
 const ID = 'local_99a7fe00-0601-4939-ad4e-85de3c7d537f'
 
@@ -315,4 +315,20 @@ test('parseNotes: a worktree subchat\'s note (with its branch) and a stopped one
     ['stopped', null],
     ['replied', REC],
   ])
+})
+
+test('isQuiet: at work with no word for 6 hours; never once it has reported', () => {
+  const H = 3600_000
+  const at = (state?: Subchat['state'], extra: Partial<Subchat> = {}): Subchat => ({ id: ID, title: 'X', startedAt: 0, ...(state ? { state } : {}), ...extra })
+  // Started, no note yet: by its start.
+  expect(isQuiet(at(), 5 * H)).toBe(false)
+  expect(isQuiet(at(), 6 * H)).toBe(true)
+  // Working after Main messaged it: by that message.
+  const working = { status: 'working' as const, line: '', since: 10 * H, at: 10 * H }
+  expect(isQuiet(at(working), 15 * H)).toBe(false)
+  expect(isQuiet(at(working), 16 * H)).toBe(true)
+  // Done, Replied, Stopped: what it last said stays, however old.
+  for (const status of ['done', 'replied', 'stopped', 'failed'] as const) expect(isQuiet(at({ status, line: '', since: 0, at: 0 }), 100 * H)).toBe(false)
+  // Found with no time and no note: its start was beyond what was read.
+  expect(isQuiet(at(undefined, { startedAt: 3, isUntimed: true }), 0)).toBe(true)
 })

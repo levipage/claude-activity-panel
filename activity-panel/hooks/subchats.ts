@@ -373,6 +373,21 @@ export const JOB_MAX_MS = 12 * 3600_000
 export const runningJobs = (jobs: Job[] | undefined, now: number, recordAt = 0): Job[] =>
   (jobs ?? []).filter(j => j.endedAt === undefined && now - Math.max(j.startedAt, recordAt) < JOB_MAX_MS)
 
+// A subchat at work (Started, or Working after Main messaged it) with no word for this
+// long is no longer shown: in 113 real turns the longest ran 2.6 hours, none over 4, while
+// about 20 started or messaged chats never sent a note back (moved to the top level from
+// the sidebar, which leaves no trace here, or closed). Its note, if one comes, shows it
+// again. One found with no time (its start beyond what was read) is long past it too.
+export const QUIET_MAX_MS = 6 * 3600_000
+export const isQuiet = (c: Subchat, now: number): boolean => {
+  const st = c.state
+  if (st && st.status !== 'working') return false
+  if (!st && c.isUntimed) return true
+  const heard = st ? st.at : c.startedAt
+
+  return now - heard >= QUIET_MAX_MS
+}
+
 // A subchat's row as shown. Its turn ended (the app's note) while background jobs it
 // started still run: Running, with what runs as its line, timed from its turn's start.
 // Once they end, it reads as the note said, ended when its last job of that turn did.
