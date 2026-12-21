@@ -67,6 +67,12 @@ export type Usage = {
   contextPct?: number
   contextTokens?: number
   contextWindow?: number
+  /**
+   * The window the session compacts at (the /context breakdown's `rawMaxTokens`): the
+   * person's own limit, such as 400K on a 1M model. The app's meter measures against
+   * it, so the panel does too whenever it is smaller than the model's window.
+   */
+  compactWindow?: number
   /** Model requests the main loop made in this task. */
   requests?: number
   /** Session cost so far, as /cost totals it (an estimate). */

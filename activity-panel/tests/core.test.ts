@@ -26,6 +26,7 @@ import {
   taskCost,
   tickOff,
   unresolvedKeys,
+  withContext,
 } from '../hooks/core'
 
 // The pure logic in hooks/core.ts, called directly (no engine, no pane).
@@ -319,4 +320,34 @@ test('withShortCommands: commands recorded with a long temp path read short when
   expect(out.actions[0]?.label).toBe('L="…/Temp/scratchpad"; cat $L/s3.log')
   expect(out.actions[1]?.label).toBe('Read …/Temp/x.ts')
   expect(s.actions[0]?.label).toBe(long) // what is stored stays as it was
+})
+
+test('withContext: measured against the compaction window when it is smaller, as the app meter is', () => {
+  // The real report: 285.7K on a 1M model whose session compacts at 400K. The app says 71%.
+  const s = snapOf({})
+  const u = withContext(s, 29, 285_700, 1_000_000, 400_000)
+  expect(Math.round(u.contextPct ?? 0)).toBe(71)
+  expect(u.contextWindow).toBe(400_000)
+  expect(u.compactWindow).toBe(400_000)
+  // A later reading with no breakdown (session.measure) keeps the kept window.
+  const later = withContext({ ...s, usage: u }, 30, 300_000, 1_000_000)
+  expect(later.contextPct).toBe(75)
+  expect(later.contextWindow).toBe(400_000)
+})
+
+test('withContext: the model window when no smaller compaction window is known', () => {
+  const s = snapOf({})
+  expect(withContext(s, 20, 200_000, 1_000_000).contextPct).toBe(20)
+  // A compaction window equal to the model's (no limit of the person's) changes nothing.
+  const same = withContext(s, 20, 200_000, 1_000_000, 1_000_000)
+  expect(same.contextPct).toBe(20)
+  expect(same.contextWindow).toBe(1_000_000)
+  // No tokens yet (just compacted): no figure is made up.
+  expect(withContext(s, undefined, undefined, 1_000_000, 400_000).contextPct).toBeUndefined()
+})
+
+test('withContext: a stale pre-compaction reading is still ignored', () => {
+  const s = snapOf({ ctxStaleAbove: 360_000 })
+  const base = { ...s, usage: { ...s.usage, contextPct: 35, contextTokens: 140_000, contextWindow: 400_000 } }
+  expect(withContext(base, 37, 367_000, 1_000_000, 400_000).contextPct).toBe(35)
 })

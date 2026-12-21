@@ -723,14 +723,16 @@ async function finishAutomatedTurn($: EngineInterface, reason?: EndReason) {
 
 async function refreshUsage($: EngineInterface) {
     try {
-      const u = await $.session.usage()
+      // `summary` counts locally and sends nothing; its rawMaxTokens is the window the
+      // session compacts at, which the app's meter measures against.
+      const u = await $.session.usage({ breakdown: 'summary' }).catch(() => $.session.usage())
       const t = await $.clock.now()
       const reported = u.rateLimits.map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt }))
       saveLimits($, reported, t)
       await update($, snap, s => ({
         ...s,
         usage: {
-          ...withContext(s, u.context.percent, u.context.tokens, u.context.window),
+          ...withContext(s, u.context.percent, u.context.tokens, u.context.window, u.context.breakdown?.rawMaxTokens ?? s.usage.compactWindow),
           limits: keepLimits(reported, s.usage.limits, t),
           costUsd: u.cost?.usd,
         },
@@ -1059,7 +1061,7 @@ async function endCompaction($: EngineInterface, out: { tokensBefore?: number; t
     let stale = s.ctxStaleAbove
     if (isDone && after !== undefined) {
       const win = window ?? s.usage.contextWindow
-      usage = { ...usage, contextTokens: after, contextPct: win ? (after / win) * 100 : usage.contextPct, contextWindow: win }
+      usage = { ...usage, contextTokens: after, contextPct: win ? (after / win) * 100 : usage.contextPct, contextWindow: win, compactWindow: window ?? usage.compactWindow }
       stale = out?.tokensBefore ?? s.usage.contextTokens ?? stale
     }
     const base: Snap = { ...s, compactingSince: undefined, usage, ctxStaleAbove: stale }
@@ -1416,7 +1418,7 @@ export const register: Register = on => {
     if (!arg && s.isDemo) {
       // Clear the sample task, but keep the session's own facts (model, effort,
       // mode, usage): they are real, and the next view shows them again.
-      await update($, snap, x => ({ ...EMPTY, mainModel: x.mainModel, mainEffort: x.mainEffort, permissionMode: x.permissionMode, usage: { ...EMPTY.usage, contextPct: x.usage.contextPct, contextTokens: x.usage.contextTokens, contextWindow: x.usage.contextWindow, limits: x.usage.limits, costUsd: x.usage.costUsd } }))
+      await update($, snap, x => ({ ...EMPTY, mainModel: x.mainModel, mainEffort: x.mainEffort, permissionMode: x.permissionMode, usage: { ...EMPTY.usage, contextPct: x.usage.contextPct, contextTokens: x.usage.contextTokens, contextWindow: x.usage.contextWindow, compactWindow: x.usage.compactWindow, limits: x.usage.limits, costUsd: x.usage.costUsd } }))
 
       return { text: 'Activity panel demo cleared.' }
     }
@@ -1615,7 +1617,7 @@ export const register: Register = on => {
               // The new task keeps the post-compaction figure while the engine's is stale.
               const c = withContext(s, u?.context.percent, u?.context.tokens, u?.context.window)
 
-              return { contextPct: c.contextPct, contextTokens: c.contextTokens, contextWindow: c.contextWindow }
+              return { contextPct: c.contextPct, contextTokens: c.contextTokens, contextWindow: c.contextWindow, compactWindow: c.compactWindow }
             })(),
             // Shown limits stay until a report brings some (none before the first reply).
             // The task's share is still measured from real reported figures only

@@ -720,12 +720,18 @@ export const taskCost = (s: Snap): number | undefined =>
 
 // A context reading applied to the usage, unless it is the stale pre-compaction
 // figure the engine keeps reporting until the next model request.
-export function withContext(s: Snap, pct: number | undefined, tokens: number | undefined, window: number | undefined): Usage {
-  const win = window ?? s.usage.contextWindow
-  const tok = tokens ?? (pct !== undefined && win ? (pct * win) / 100 : undefined)
-  if (s.ctxStaleAbove !== undefined && tok !== undefined && tok >= s.ctxStaleAbove * 0.9) return s.usage
+// The engine's percent is against the model's whole window (1M), but a session can
+// compact sooner (the person's 400K limit); the app's meter measures against that, so
+// the reading is too whenever it is smaller.
+export function withContext(s: Snap, pct: number | undefined, tokens: number | undefined, window: number | undefined, compactWindow: number | undefined = s.usage.compactWindow): Usage {
+  const full = window ?? s.usage.contextWindow
+  const tok = tokens ?? (pct !== undefined && full ? (pct * full) / 100 : undefined)
+  const kept = compactWindow || undefined
+  if (s.ctxStaleAbove !== undefined && tok !== undefined && tok >= s.ctxStaleAbove * 0.9) return { ...s.usage, compactWindow: kept }
+  const win = kept && (!full || kept < full) ? kept : full
+  const p = tok !== undefined && win ? (tok / win) * 100 : pct
 
-  return { ...s.usage, contextPct: pct, contextTokens: tokens ?? s.usage.contextTokens, contextWindow: win }
+  return { ...s.usage, contextPct: p, contextTokens: tokens ?? s.usage.contextTokens, contextWindow: win, compactWindow: kept }
 }
 
 // ---------- task details (Recent tasks, the finished task's line) ----------
