@@ -10,3 +10,6 @@ docs/handoff.md
 
 # Pictures the panel preview makes (tools/preview).
 tools/preview/out/
+
+# Working files for tools and previews (browser profile, mod copies); never on C:.
+.scratch/

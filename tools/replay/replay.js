@@ -160,7 +160,7 @@ function extract(files) {
 function run(data) {
   const exe = process.env.CLAUDE_CODE_EXECPATH
   if (!exe) throw new Error('CLAUDE_CODE_EXECPATH is not set (run this from Claude Code)')
-  const dir = path.join(os.tmpdir(), 'activity-panel-replay')
+  const dir = path.join(__dirname, '..', '..', '.scratch', 'replay')
   fs.rmSync(dir, { recursive: true, force: true })
   const copy = (src, dest) => {
     fs.mkdirSync(dest, { recursive: true })
