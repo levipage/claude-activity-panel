@@ -26,7 +26,8 @@ export const takeLists = (text: string): { lists: string[]; rest: string } => {
     // Not a length (a stray message on stdout): skip that line and read on.
     if (!/^[0-9a-f]{4}$/i.test(head)) {
       const nl = buf.indexOf('\n', at)
-      if (nl < 0) return { lists, rest: '' }
+      // Its end hasn't come yet: kept, so the rest of it isn't read as a list.
+      if (nl < 0) break
       at = nl + 1
       continue
     }

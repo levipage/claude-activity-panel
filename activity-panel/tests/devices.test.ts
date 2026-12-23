@@ -64,3 +64,12 @@ test('applyList: names, how connected, states, and dropped devices', () => {
   expect(d.every(x => x.state === 'gone')).toBe(true)
   expect(d.find(x => x.name === 'Pixel 11')!.goneAt).toBe(t + 1)
 })
+
+test('takeLists: a stray line cut mid-way is kept until its end comes, never read as a length', () => {
+  const a = 'emulator-5554\tdevice\n'
+  const hex = (x: string) => x.length.toString(16).padStart(4, '0')
+  const first = takeLists('* daemon still starting, ')
+  expect(first.lists).toEqual([])
+  expect(first.rest).toBe('* daemon still starting, ')
+  expect(takeLists(first.rest + 'deadbeef retry *\n' + hex(a) + a).lists).toEqual([a])
+})

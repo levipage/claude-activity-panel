@@ -136,6 +136,7 @@ class Found {
 // reload), from its own conversation as the engine gives it: each start_session result,
 // then the app's later notes about it. These rows hold no times. Only since the last
 // compaction: fromTranscript reads further back.
+const SUMMARY_START = /^\s*This session is being continued from a previous conversation/
 export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
   const found = new Found()
   for (const row of rows) {
@@ -143,7 +144,8 @@ export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
       if (use.tool === START_TOOL && use.text) found.started(use.text)
       if ((use.tool === DETACH_TOOL || use.tool === ARCHIVE_TOOL) && use.text) found.gone(use.text)
     }
-    if (row.role === 'user' && row.text) found.notes(row.text)
+    // A compaction's summary (the first row after one) only quotes notes.
+    if (row.role === 'user' && row.text && !SUMMARY_START.test(row.text)) found.notes(row.text)
   }
 
   return found.list()
@@ -187,13 +189,14 @@ export const fromTranscript = (
   const startIds = new Set(prev.startIds)
   for (const line of lines) {
     if (!isScanLine(line)) continue
-    let row: { isSidechain?: boolean; timestamp?: string; message?: { role?: string; content?: unknown } }
+    let row: { isSidechain?: boolean; isCompactSummary?: boolean; timestamp?: string; message?: { role?: string; content?: unknown } }
     try {
       row = JSON.parse(line)
     } catch {
       continue
     }
-    if (row.isSidechain || !row.message) continue
+    // A compaction's summary only quotes notes: not the app's own (the replay leaves it out too).
+    if (row.isSidechain || row.isCompactSummary || !row.message) continue
     const parsed = Date.parse(str(row.timestamp))
     const at = Number.isFinite(parsed) ? parsed : undefined
     const content = row.message.content

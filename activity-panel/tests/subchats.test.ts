@@ -360,3 +360,11 @@ test('parseArchived and parseGone: archive_session\'s result, word for word (Med
   expect(out.chats.find(c => c.id === ID)?.isGone).toBe(true)
   expect(fromHistory([{ role: 'assistant', text: '', toolUses: [{ tool: 'mcp__ccd_session_mgmt__archive_session', text: said }] }])[0]?.isGone).toBe(true)
 })
+
+test("notes quoted in a compaction's summary are not the app's own", () => {
+  const note = 'The session "Old" you started (local_12345678-aaaa) finished a turn. It reported (1 line): "done"'
+  const row = (extra: object) => JSON.stringify({ type: 'user', timestamp: '2026-12-23T10:00:00Z', message: { role: 'user', content: note }, ...extra })
+  expect(fromTranscript([row({ isCompactSummary: true })], { startIds: [], chats: [] }).chats).toEqual([])
+  expect(fromTranscript([row({})], { startIds: [], chats: [] }).chats.length).toBe(1)
+  expect(fromHistory([{ role: 'user', text: 'This session is being continued from a previous conversation that ran out of context.\n' + note }])).toEqual([])
+})

@@ -29,6 +29,9 @@ import {
   tickOff,
   unresolvedKeys,
   withContext,
+  redact as redact2,
+  isTempPath as isTempPath2,
+  applyPlan as applyPlan2,
 } from '../hooks/core'
 
 // The pure logic in hooks/core.ts, called directly (no engine, no pane).
@@ -372,4 +375,68 @@ test('paneNote: a slow drawing gets a quiet line, a real error says so', () => {
   expect(paneNote('timeout', false).isQuiet).toBe(true)
   expect(paneNote('throw', true).isQuiet).toBe(false)
   expect(paneNote(undefined, false).text).toMatch(/couldn't draw its latest update/)
+})
+
+// ---------- fixes from the Dec 23, 2026 review ----------
+
+test('redact: a quoted option value, curl -u, sshpass -p and mysql -pSecret are masked whole', () => {
+  expect(redact2('tool --password "two words" --verbose')).toBe('tool --password ••• --verbose')
+  expect(redact2('curl -u admin:hunter2 https://host/api')).toBe('curl -u admin:••• https://host/api')
+  expect(redact2('curl --user "admin:hunter2" https://host')).not.toContain('hunter2')
+  expect(redact2('sshpass -p hunter2 ssh me@host')).toBe('sshpass -p ••• ssh me@host')
+  expect(redact2('mysql -u root -pHunter2 shop')).toBe('mysql -u root -p••• shop')
+  // Not passwords: left as written.
+  expect(redact2('docker run -u 1000:1000 img')).toBe('docker run -u 1000:1000 img')
+  expect(redact2('git push -u origin main')).toBe('git push -u origin main')
+  expect(redact2('mysql -u root -p shop')).toBe('mysql -u root -p shop')
+})
+
+test('verifyKind: Gradle tasks and plain build tools count; each chained part is judged by itself', () => {
+  expect(verifyKind('./gradlew testDebugUnitTest')).toBe('tests')
+  expect(verifyKind('./gradlew --offline :app:testDebugUnitTest')).toBe('tests')
+  expect(verifyKind('./gradlew :app:assembleDebug')).toBe('build')
+  expect(verifyKind('gradlew.bat lintDebug')).toBe('lint')
+  expect(verifyKind('cmake --build .')).toBe('build')
+  expect(verifyKind('msbuild App.sln')).toBe('build')
+  expect(verifyKind('xcodebuild -scheme App')).toBe('build')
+  expect(verifyKind('mvn -DskipTests package')).toBe('build')
+  expect(verifyKind('cargo fmt && ls build/')).toBeUndefined()
+  expect(verifyKind('go run ./cmd/build')).toBeUndefined()
+  expect(verifyKind('./gradlew clean')).toBeUndefined()
+  expect(verifyKind('npm test 2>&1 | tail -3')).toBe('tests')
+})
+
+test("isTempPath: the system's temp folders only, never a project's own tmp folder", () => {
+  expect(isTempPath2('C:\\Users\\me\\AppData\\Local\\Temp\\claude\\x.js')).toBe(true)
+  expect(isTempPath2('/tmp/x.js')).toBe(true)
+  expect(isTempPath2('/private/var/folders/ab/cd/T/x.js')).toBe(true)
+  expect(isTempPath2('src/tmp/cache.ts')).toBe(false)
+  expect(isTempPath2('tmp/script.rb')).toBe(false)
+  expect(isTempPath2('D:/proj/tmp/a.ts')).toBe(false)
+})
+
+test('applyPlan: a step a stopped reply left stays Stopped through advance; starting it again clears it', () => {
+  const steps = [
+    { title: 'a', status: 'completed' as const, startedAt: 1, endedAt: 2 },
+    { title: 'b', status: 'in_progress' as const, startedAt: 2, endedAt: 5 },
+    { title: 'c', status: 'pending' as const },
+  ]
+  const advanced = applyPlan2(steps, 'mcp__ccd_turn__update_plan', { advance: true }, 9)!
+  expect(advanced[1]).toEqual({ title: 'b', status: 'in_progress', startedAt: 2, endedAt: 5 })
+  expect(advanced[2]?.status).toBe('in_progress')
+  const restarted = applyPlan2(steps, 'mcp__ccd_turn__update_plan', { start: 2 }, 9)!
+  expect(restarted[1]?.endedAt).toBeUndefined()
+})
+
+test('withContext: no reading at all keeps the figure shown', () => {
+  const s = snapOf({})
+  const before = { ...s, usage: { ...s.usage, contextPct: 62, contextTokens: 124000, contextWindow: 200000 } }
+  expect(withContext(before, undefined, undefined, undefined).contextPct).toBe(62)
+})
+
+test('callKey: a connector call is told apart by what it was asked for', () => {
+  const a = describeCall('mcp__Claude_Browser__navigate', { url: 'https://a.example' }, '/repo').key
+  const b = describeCall('mcp__Claude_Browser__navigate', { url: 'https://b.example' }, '/repo').key
+  expect(a).not.toBe(b)
+  expect(describeCall('mcp__x__ping', {}, '/repo').key).toBe('mcp__x__ping')
 })

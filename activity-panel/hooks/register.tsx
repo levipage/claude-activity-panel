@@ -85,7 +85,7 @@ import {
 import type { Durations, VerifyKind } from './core'
 import { ARCHIVE_TOOL, DETACH_TOOL, fromHistory, fromTranscript, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, messagedId, parseGone, parseNotes, parseStarted, prune, runningJobs, SCAN_V, shownState, START_TOOL, utf8Length } from './subchats'
 import type { JobsRead, Scan } from './subchats'
-import { adbCandidates, applyList, takeLists } from './devices'
+import { applyList, takeLists } from './devices'
 
 // Observe-only by design: every tool call goes ahead first and is recorded
 // beside it. Nothing here denies, rewrites or delays what Claude does.
@@ -124,7 +124,10 @@ const devicesAtom = atom({ plugin: 'activity-panel', key: 'devices' } as const, 
 
 // The pane's last drawing that finished, shown again (with a line on top) when a later
 // one can't finish in time, so a busy PC never leaves the pane blank.
-let lastPane: JSX.Element | undefined
+// Kept per surface and placement: a drawing made for the desktop's dock uses elements
+// the terminal (or a widget) can't draw.
+const lastPanes = new Map<string, JSX.Element>()
+const paneKey = (e: { surface?: string; props?: unknown }): string => `${e.surface ?? ''}:${(e.props as { placement?: string } | undefined)?.placement ?? ''}`
 
 // Each helper's latest run (its turn id), so a late or repeated end of an earlier run
 // never stands as the outcome of the current one.
@@ -416,10 +419,34 @@ async function chooseNow($: EngineInterface, id: string, open: boolean) {
   void saveChoice($, id, open).catch(() => undefined)
 }
 
+// The person closed the panel's tab in this chat: remembered for this chat only (by its
+// id, for 30 days), so closing it in one chat doesn't stop it opening in the others.
+const CLOSED_KEEP_MS = 30 * 24 * 3600_000
+async function closedPanes($: EngineInterface): Promise<Record<string, number>> {
+  const m = (await $.store.get('panesClosed').catch(() => undefined)) as Record<string, number> | undefined
+
+  return m && typeof m === 'object' && !Array.isArray(m) ? m : {}
+}
+async function isPaneClosed($: EngineInterface): Promise<boolean> {
+  const chat = await $.session.id().catch(() => undefined)
+
+  return chat !== undefined && typeof (await closedPanes($))[chat] === 'number'
+}
+async function setPaneClosed($: EngineInterface, closed: boolean) {
+  const chat = await $.session.id().catch(() => undefined)
+  if (chat === undefined) return
+  const m = await closedPanes($)
+  // Opening a panel that wasn't closed writes nothing (the bar is pressed often).
+  if (!closed && m[chat] === undefined) return
+  const t = await $.clock.now()
+  const kept = Object.fromEntries(Object.entries(m).filter(([id, at]) => id !== chat && typeof at === 'number' && t - at < CLOSED_KEEP_MS))
+  await $.store.set('panesClosed', closed ? { ...kept, [chat]: t } : kept)
+}
+
 async function openPane($: EngineInterface) {
   const r = await $.ui.open({ id: PANE, title: TITLE })
   await update($, paneOpen, () => true)
-  await $.store.set('paneClosed', false)
+  void setPaneClosed($, false).catch(() => undefined)
 
   return r
 }
@@ -438,6 +465,12 @@ type GitState = { root: string; files: Record<string, string> }
 // holding the turn: a check waits for it instead.
 let gitBase: { startedAt: number; state: Promise<GitState | null> } | null = null
 let lastGitCheck = 0
+// How long to wait between checks while a task runs: 15 s, or ten times what the last
+// check took (5 minutes at most), so a large repository isn't read over and over.
+let gitEvery = 15_000
+// The most files hashed in one check: changed ones first, then new ones. Past it a file
+// is known by name only.
+const GIT_HASH_MAX = 1500
 
 async function gitState($: EngineInterface): Promise<GitState | null> {
   try {
@@ -454,15 +487,19 @@ async function gitState($: EngineInterface): Promise<GitState | null> {
     // Entries: "XY path", NUL-separated; a rename or copy is followed by its old path.
     const entries = st.stdout.split('\0').filter(Boolean)
     const files: Record<string, string> = {}
-    const present: string[] = []
+    const tracked: string[] = []
+    const untracked: string[] = []
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i] as string
       const code = entry.slice(0, 2)
       const path = entry.slice(3)
       if (code[0] === 'R' || code[0] === 'C') i++
       if (code.includes('D')) files[path] = 'deleted'
-      else present.push(path)
+      else (code === '??' ? untracked : tracked).push(path)
     }
+    const every = [...tracked, ...untracked]
+    const present = every.slice(0, GIT_HASH_MAX)
+    for (const p of every.slice(GIT_HASH_MAX)) files[p] = '?'
     if (present.length) {
       const h = await $.process.run(['git', 'hash-object', '--stdin-paths'], { cwd: root, stdin: `${present.join('\n')}\n`, timeoutMs: 20_000 })
       const hashes = h.stdout.split('\n').filter(Boolean)
@@ -570,9 +607,10 @@ const changedNames = (s: Snap): string[] =>
 function taskDetails(s: Snap, chat: string | undefined): Partial<Summary> {
   const VERIFY: Record<string, string> = { tests: 'Tests', types: 'Type check', build: 'Build', lint: 'Lint' }
   const checks = (['tests', 'types', 'build', 'lint'] as const).flatMap(k => {
-    const run = s.actions.filter(a => a.verify?.kind === k && !a.verify.inBackground && a.status !== 'running').at(-1)
+    // A run that was denied never ran: it is no check.
+    const run = s.actions.filter(a => a.verify?.kind === k && !a.verify.inBackground && a.status !== 'running' && a.status !== 'denied').at(-1)
 
-    return run ? [{ kind: VERIFY[k] ?? k, ok: run.status !== 'error' }] : []
+    return run ? [{ kind: VERIFY[k] ?? k, ok: (run.status === 'ok' || run.status === 'fixed') && !((run.verify?.failed ?? 0) > 0) }] : []
   })
   const helpers = helpersText(s.agents.map(a => a.name))
 
@@ -979,8 +1017,17 @@ async function watchPass($: EngineInterface, all: boolean) {
 
 // Each message Main gets: the app's notes about subchats ending a turn, each with the
 // subchat's report and its record, which is then read for jobs still running.
+// Notes already taken, by what they say (a note can reach the panel twice: as a message
+// delivered into a running turn, then in a turn's own text).
+const notesSeen = new Map<string, number>()
 async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
-  const notes = parseNotes(text, t)
+  const notes = parseNotes(text, t).filter(n => {
+    const key = `${n.id}|${n.state.status}|${n.state.line}`
+    const seen = notesSeen.get(key)
+    notesSeen.set(key, t)
+
+    return seen === undefined || t - seen > 10 * 60_000
+  })
   if (!notes.length) return
   await update($, subchatsAtom, l => {
     let next = l
@@ -1170,29 +1217,6 @@ let devPolling = false
 let devLastTry = 0
 const DEV_CHECK_MS = 60_000
 
-// The folders adb usually lives in, from the computer's environment (Windows, then Unix).
-async function adbEnv($: EngineInterface) {
-  const parts = async (argv: string[]) => {
-    const r = await $.process.run(argv, { timeoutMs: 5000 }).catch(() => undefined)
-    return r?.exitCode === 0 ? r.stdout.trim().split(';').map(v => (v.includes('%') ? '' : v.trim())) : undefined
-  }
-  const [localAppData, androidHome, sdkRoot, home] =
-    (await parts(['cmd', '/d', '/c', 'echo %LOCALAPPDATA%;%ANDROID_HOME%;%ANDROID_SDK_ROOT%;%USERPROFILE%'])) ??
-    (await parts(['sh', '-c', 'printf "%s" ";$ANDROID_HOME;$ANDROID_SDK_ROOT;$HOME"'])) ??
-    []
-
-  return { localAppData, androidHome, sdkRoot, home }
-}
-
-async function findAdb($: EngineInterface): Promise<string> {
-  for (const p of adbCandidates('', await adbEnv($))) {
-    const r = await $.process.run([p, 'version'], { timeoutMs: 5000 }).catch(() => undefined)
-    if (r?.exitCode === 0) return p
-  }
-
-  return ''
-}
-
 // adb's server, if one runs: the program's path ('' when it can't be read), undefined when
 // none runs. Read from the process list, so asking starts nothing.
 async function runningAdb($: EngineInterface): Promise<string | undefined> {
@@ -1224,8 +1248,10 @@ async function watchDevices($: EngineInterface) {
   try {
     const server = await runningAdb($)
     if (server === undefined) return void (await clearDevices($))
-    const adb = server || (await findAdb($))
-    if (!adb) return
+    // Its program's path can't be read (a server started with more rights): no adb is run
+    // at all. Another adb, of another version, would stop that server and start its own.
+    if (!server) return
+    const adb = server
     // An adb without track-devices -l: asked for the list at each check instead.
     if (devPolling) {
       const r = await $.process.run([adb, 'devices', '-l'], { timeoutMs: 10_000 })
@@ -1251,7 +1277,9 @@ async function watchDevices($: EngineInterface) {
     // The stream ended: the server went away (the list goes with it), or the stream broke
     // (watched again at once).
     if ((await runningAdb($)) === undefined) await clearDevices($)
-    devLastTry = 0
+    // Only a stream that gave a list: one that ends at once waits for the next check,
+    // or the panel would start adb and PowerShell every second.
+    if (gotList) devLastTry = 0
   } catch {
     // adb couldn't run: tried again at the next check
   } finally {
@@ -1268,6 +1296,10 @@ const demoDevices = (): Device[] => [
 // When the app last said the session went idle (cleared when it is busy or waiting).
 let idleSince: number | undefined
 const IDLE_CLOSE_MS = 5000
+// While turn.complete is finishing Main's reply (its usage and agent reads can take long on
+// a busy PC), the backstop leaves the task to it: else a normal end would read Stopped.
+let endingSince: number | undefined
+const ENDING_MAX_MS = 60_000
 
 async function tick($: EngineInterface) {
     const t = await $.clock.now()
@@ -1293,7 +1325,8 @@ async function tick($: EngineInterface) {
     // a few seconds, yet the task is still open. Its end never reached the panel (a reload
     // mid-turn, a Stop during a compaction), so it would read Working for good and take in
     // the person's next message. Close it as stopped: its steps aren't claimed done.
-    if (s.endedAt === undefined && idleSince !== undefined && t - idleSince >= IDLE_CLOSE_MS) {
+    const isEnding = endingSince !== undefined && t - endingSince < ENDING_MAX_MS
+    if (s.endedAt === undefined && idleSince !== undefined && t - idleSince >= IDLE_CLOSE_MS && !isEnding) {
       idleSince = undefined
       await update($, snap, x => (x.compactingSince !== undefined ? { ...x, compactingSince: undefined } : x))
       await finishTask($, 'aborted').catch(() => undefined)
@@ -1323,9 +1356,13 @@ async function tick($: EngineInterface) {
       await pollAgents($)
     }
     // While a task runs, ask Git every 15 s, so the count moves as work happens.
-    if (gitBase?.startedAt === s.startedAt && t - lastGitCheck >= 15_000) {
-      lastGitCheck = t
+    if (gitBase?.startedAt === s.startedAt && t - lastGitCheck >= gitEvery) {
+      // Held off while it runs; then timed from its end.
+      lastGitCheck = t + 600_000
       await noteGitChanges($, s.startedAt).catch(() => undefined)
+      const ended = await $.clock.now().catch(() => t)
+      gitEvery = Math.max(15_000, Math.min(300_000, (ended - t) * 10))
+      lastGitCheck = ended
     }
     for (const a of s.actions) {
       if (a.status !== 'running' || a.isStalled || !a.key.startsWith('sh:')) continue
@@ -1353,7 +1390,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const out = await next(e)
     cwd = e.cwd ?? ''
-    lastPane = undefined
+    lastPanes.clear()
     // Look for the debug folder afresh (it may have been made or removed since).
     debugDir = undefined
     lastDebugJson = ''
@@ -1397,7 +1434,9 @@ export const register: Register = on => {
       // Open it unless the person closed it last time, and only once something can draw
       // it (a reload can run before the app reattaches; session.attach opens it then).
       const canDraw = (await $.session.surfaces()).length > 0
-      if (canDraw && (await $.store.get('paneClosed')) !== true) void openPane($).catch(() => undefined)
+      if (canDraw && !(await isPaneClosed($))) void openPane($).catch(() => undefined)
+      // The one choice every chat shared, before it was kept per chat.
+      void $.store.delete('paneClosed').catch(() => undefined)
       // Saved limits first, so a report that leaves one out keeps the saved figure.
       await loadSavedLimits($)
       await refreshUsage($)
@@ -1483,6 +1522,12 @@ export const register: Register = on => {
     }
     const out = await next(e)
     if (isImagesOnly && 'drop' in out) imagesOnly = 0
+    // A message delivered into a turn already running starts no turn: the app's note that
+    // a subchat ended its turn is read here, or its row would stay Working.
+    if (e.turnId && e.text.includes('you started (local_') && !('drop' in out)) {
+      const t = await $.clock.now().catch(() => 0)
+      if (t) await subchatsOnTurn($, e.text, t).catch(() => undefined)
+    }
 
     return out
   }).catch(($, e, next) => next(e))
@@ -1792,10 +1837,15 @@ export const register: Register = on => {
         await update($, snap, s => ({ ...s, mainModel: u.model || s.mainModel }))
       }
       if (e.agentId === undefined) {
-        await refreshUsage($)
-        await pollAgents($).catch(() => undefined)
+        endingSince = await $.clock.now()
         const startedAt = before.startedAt
-        await finishTask($, reason)
+        try {
+          await refreshUsage($)
+          await pollAgents($).catch(() => undefined)
+          await finishTask($, reason)
+        } finally {
+          endingSince = undefined
+        }
         // What Git shows changed, checked after the reply rather than holding its end
         // (git can take seconds). The finished task and its Recent entry get the count.
         const checked = noteGitChanges($, startedAt).then(() => patchRecentFiles($, startedAt)).catch(() => undefined)
@@ -1857,7 +1907,7 @@ export const register: Register = on => {
     const out = await next(e)
     try {
       const isUp = (await $.ui.panes()).some(p => p.id === PANE)
-      if (!isUp && (await $.store.get('paneClosed')) !== true) await openPane($)
+      if (!isUp && !(await isPaneClosed($))) await openPane($)
     } catch {
       // the panel is optional
     }
@@ -1871,7 +1921,7 @@ export const register: Register = on => {
       if (e.id === PANE) {
         // Closed by anyone (its tab's ✕ included): the icon shows it closed.
         await update($, paneOpen, () => false)
-        if (e.origin.kind === 'person') await $.store.set('paneClosed', true)
+        if (e.origin.kind === 'person') await setPaneClosed($, true)
       }
     } catch {
       // observe only
@@ -2115,7 +2165,8 @@ export const register: Register = on => {
 
           return { ...s, actions, files, bgTimes }
         })
-        if (!isError && key.startsWith('sh:')) {
+        // A command sent to the background answers at once: that isn't how long it takes.
+        if (!isError && key.startsWith('sh:') && !/^Command running in background\b/.test(said.trim())) {
           const s = await read($, snap)
           const a = s.actions.find(x => x.id === id)
           if (a?.endedAt) {
@@ -3444,8 +3495,11 @@ export const register: Register = on => {
     const runs = VERIFY_ORDER.map(k => latestRun(k)).filter((a): a is Action => a !== undefined)
     const shownRuns = VERIFY_ORDER.map(k => latestRun(k, true)).filter((a): a is Action => a !== undefined)
     const awayRun = shownRuns.find(a => a.verify?.inBackground)
-    const isRunFailed = (a: Action) => a.status === 'error' || a.status === 'dismissed'
-    const isRunPassed = (a: Action) => a.status === 'ok' || a.status === 'fixed'
+    // A run whose output states failures failed, whatever its exit status says
+    // (`npm test | tail` exits with tail's).
+    const saysFailed = (a: Action) => a.status !== 'running' && (a.verify?.failed ?? 0) > 0
+    const isRunFailed = (a: Action) => a.status === 'error' || a.status === 'dismissed' || saysFailed(a)
+    const isRunPassed = (a: Action) => (a.status === 'ok' || a.status === 'fixed') && !saysFailed(a)
     // Code edits this task made (not docs or pictures, not temporary files).
     const EDIT_PREFIX: Record<string, string> = { Edit: 'edit:', MultiEdit: 'edit:', NotebookEdit: 'edit:', Write: 'write:' }
     const editPath = (a: Action) => a.key.slice((EDIT_PREFIX[a.tool] ?? '').length)
@@ -3636,7 +3690,7 @@ export const register: Register = on => {
         {footer}
       </Box>
     )
-    lastPane = body
+    lastPanes.set(paneKey(e), body)
 
     return (
       <Box flexDirection="column" paddingX={2} paddingY={1}>
@@ -3648,14 +3702,15 @@ export const register: Register = on => {
     // the last drawing stays, with a quiet line on top, until the next one finishes in
     // time. A real error says so instead, as it won't pass by itself.
     const { Box, Text } = $.ui.resolve(e)
-    const note = paneNote(next.error?.kind, lastPane !== undefined)
+    const last = lastPanes.get(paneKey(e))
+    const note = paneNote(next.error?.kind, last !== undefined)
 
     return (
       <Box flexDirection="column" paddingX={2} paddingY={1}>
-        <Box key="pane-note" marginBottom={lastPane ? 1 : 0}>
-          <Text color={note.isQuiet ? '#A8A8A7' : 'error'}>{note.text}</Text>
+        <Box key="pane-note" marginBottom={last ? 1 : 0}>
+          <Text color={note.isQuiet ? '#A8A8A7' : '#FF8986'}>{note.text}</Text>
         </Box>
-        {lastPane ?? null}
+        {last ?? null}
       </Box>
     )
   })
@@ -3672,6 +3727,17 @@ export const register: Register = on => {
     if ((e.props as { hasSurvey?: boolean }).hasSurvey) return next(e)
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
+    const B = {
+      working: '#7DBDFF',
+      attention: '#FFBE58',
+      red: '#FF8986',
+      done: '#95AA98',
+      elapsed: '#BBBBBB',
+      muted: '#AAAAAA',
+      panel: '#D4D4D4',
+      // Context from 75%: the footer meters' soft orange (attention is for requests).
+      soft: '#D9A75A',
+    }
     // Before this load has seen a task (a new chat, or one reopened after its process
     // shut down, with nothing in memory), the bar still shows, so the panel can be
     // opened: "Ready" in gray, Context, and the panel icon.
@@ -3681,12 +3747,12 @@ export const register: Register = on => {
         <Box alignItems="center" width="100%">
           <Box gap={4} justifyContent="space-between" alignItems="center" flexGrow={1} flexShrink={1} minWidth={0}>
             <Button key="band-status" plain onPress={() => void openPane($)}>
-              <Text bold color="#AAAAAA">
+              <Text bold color={B.muted}>
                 Ready
               </Text>
             </Button>
             <Box gap={2} flexShrink={0}>
-              {ctx0 !== undefined && <Text color={ctx0 >= 90 ? '#FF8986' : ctx0 >= 75 ? '#D9A75A' : '#AAAAAA'}>Context {Math.round(ctx0)}%</Text>}
+              {ctx0 !== undefined && <Text color={ctx0 >= 90 ? B.red : ctx0 >= 75 ? B.soft : B.muted}>Context {Math.round(ctx0)}%</Text>}
               <Button key="open-panel" plain dimColor={!isPaneOpen} label="◨" onPress={() => void openPane($)} />
             </Box>
           </Box>
@@ -3695,15 +3761,6 @@ export const register: Register = on => {
     }
     const Client =
       e.surface === 'desktop' || e.surface === 'terminal' ? $.ui.resolve(e as typeof e & { surface: 'desktop' }).Client : undefined
-    const B = {
-      working: '#7DBDFF',
-      attention: '#FFBE58',
-      red: '#FF8986',
-      done: '#95AA98',
-      elapsed: '#BBBBBB',
-      muted: '#AAAAAA',
-      panel: '#D4D4D4',
-    }
     const t = Math.max(await $.clock.now(), s.endedAt ?? 0, s.startedAt)
     const cols = (e.props as { bodyColumns?: number }).bodyColumns ?? 100
     const isRunning = s.endedAt === undefined
@@ -3743,7 +3800,7 @@ export const register: Register = on => {
     const ctx = s.usage.contextPct
     // The same two ranges and colours as the footer's meters (Claude's): soft orange from
     // 75%, red from 90%. (B.attention, the brighter orange, is for requests.)
-    const ctxColor = ctx === undefined ? B.muted : ctx >= 90 ? B.red : ctx >= 75 ? '#D9A75A' : B.muted
+    const ctxColor = ctx === undefined ? B.muted : ctx >= 90 ? B.red : ctx >= 75 ? B.soft : B.muted
 
     // Narrow: drop the description first, then compact the step progress.
     const showDescription = cols >= 60

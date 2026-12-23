@@ -12,15 +12,15 @@ What Claude Code reports about the chat the panel is open in: the task you gave,
 
 It also runs read-only `git` commands in the chat's folder to see which files changed, and when a chat starts it reads that chat's own transcript file (the last 64 MB at most, then only what's new) to find the subchats it started earlier. Only those subchats' names, start times and the app's short notes about them are taken from it. For each subchat a chat started, it reads that subchat's own transcript file (its last 16 MB, then only what's new, and only while one of its background jobs runs or a new note arrives), taking only the lines about its background jobs: which started (with their short description) and which ended. Nothing else in it is read or kept.
 
-While a task shows, once a minute, it looks in the process list for adb's server (adb is Android's device tool; `Get-Process adb` in PowerShell, or `pgrep adb`). Only when one runs, it runs that same adb's `track-devices -l` (or `devices -l` at each check, on an older adb; and `adb version`, only when the server's path can't be read), to list the phones, TVs and emulators connected to your computer. It never starts, stops or replaces adb's server, never runs other adb commands, sends nothing to a device, and reads nothing from a chat's commands for this.
+While a task shows, once a minute, it looks in the process list for adb's server (adb is Android's device tool; `Get-Process adb` in PowerShell, or `pgrep adb`). Only when one runs, it runs that same adb's `track-devices -l` (or `devices -l` at each check, on an older adb), to list the phones, TVs and emulators connected to your computer. If it can't tell which adb program the server is, it runs none and lists no devices. It never starts, stops or replaces adb's server, never runs other adb commands, sends nothing to a device, and reads nothing from a chat's commands for this.
 
 ## What it keeps
 
 In Claude Code's own plugin storage on your computer:
 
 - each chat's last 10 finished tasks, for Recent tasks: which chat it was, the first line of your message as the task's name, when it ran, the model and effort, token use and share of your usage limit, the first few changed file names, check results, helpers, skills and connectors;
-- which panel sections you opened or folded;
-- how long commands usually take, to show progress;
+- which panel sections you opened or folded, and which chats you closed the panel in (for 30 days);
+- how long commands usually take, to show progress: the text of up to 1,500 recent commands (passwords and keys masked) with each one's usual time;
 - your last usage limits, so a new chat shows them right away;
 - for chats that one chat starts (subchats): per chat, the subchats found in its transcript (name, start time, the app's last note about each) and how far it was read. These are dropped after two days. Their background jobs are kept only in memory, while the panel runs.
 - for Tools & devices, per chat: the devices adb listed (name, serial, how connected).

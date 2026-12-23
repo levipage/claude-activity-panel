@@ -1,7 +1,8 @@
 // Replays your real chats through the panel's own detection, to find what it misses.
 // Tests use inputs written from the same idea as the code; this uses what chats really
-// did. Reads ~/.claude/projects on this PC only, prints a report, writes nothing to the
-// repo. Never ships: tools/ isn't part of the plugin.
+// did. Reads ~/.claude/projects on this PC only and prints a report. While it runs, a copy
+// of the mod and the chats' lines it checks sit in .scratch/replay (git-ignored); they are
+// deleted when it ends. Never ships: tools/ isn't part of the plugin.
 //
 //   node tools/replay/replay.js [--days 30] [--all]
 //
@@ -193,6 +194,8 @@ test('replay', () => {
 `,
   )
   const r = spawnSync(exe, ['plugin', 'test', dir], { encoding: 'utf8', maxBuffer: 256 << 20 })
+  // The copy holds lines of real chats: not left behind.
+  fs.rmSync(dir, { recursive: true, force: true })
   const out = `${r.stdout || ''}\n${r.stderr || ''}`
   const line = out.split('\n').find(l => l.includes(MARK))
   if (!line) throw new Error(`plugin test failed:\n${out.slice(-3000)}`)

@@ -54,7 +54,14 @@ export const SECRET_PATTERNS: [RegExp, string | ((...m: string[]) => string)][] 
   [/\b([A-Za-z_-]*(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|credentials?))("?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;}]+)/gi, maskValue],
   // Command-line options that carry a secret. (`-p` is left alone: it is `mkdir -p`,
   // `ssh -p 22`, `docker run -p 80:80` far more often than a password.)
-  [/(--(?:pass(?:word)?|token|api[_-]?key|secret|client[_-]?secret))([= ])(\S+)/gi, '$1$2•••'],
+  // The value may be quoted and hold spaces: all of it is masked.
+  [/(--(?:pass(?:word)?|token|api[_-]?key|secret|client[_-]?secret))([= ])("[^"]*"|'[^']*'|\S+)/gi, '$1$2•••'],
+  // `-u name:password` (curl, wget's --user): the name stays, the password goes. Not two
+  // numbers, as in `docker run -u 1000:1000`.
+  [/((?:^|\s)(?:-u|--user)[= ]\s*["']?)(?!\d+:\d+(?:\s|["']|$))([^\s:"']+):[^\s"']+/g, '$1$2:•••'],
+  // `sshpass -p secret`, and a password stuck to mysql's `-p` (`mysql -pSecret`).
+  [/\b(sshpass\s+-p\s*)("[^"]*"|'[^']*'|\S+)/g, '$1•••'],
+  [/\b((?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n|;&]*?\s-p)([^\s-]\S*)/g, '$1•••'],
 ]
 
 export const redact = (text: string): string => {
@@ -411,11 +418,18 @@ export const runnableText = (cmd: string): string =>
 // What a command verifies, from the command alone; undefined when it verifies nothing.
 // Tests first: `npm run test:build` is a test run.
 export const verifyKind = (cmd: string): VerifyKind | undefined => {
-  const c = runnableText(stripCd(cmd)).toLowerCase()
-  if (/\b(pytest|jest|vitest|mocha|rspec|phpunit|unittest|ctest|playwright test|cypress run)\b|\b(go|cargo|dotnet|swift|mix|deno|bun|plugin) test\b|\b(npm|pnpm|yarn)( run)? test\b|\bnode --test\b|\bgradlew? test\b|\bmvn test\b/.test(c)) return 'tests'
-  if (/\b(tsc|mypy|pyright|cargo check)\b|\bplugin validate\b|\b(npm|pnpm|yarn)( run)? (typecheck|type-check|check-types)\b/.test(c)) return 'types'
-  if (/\b(eslint|ruff|flake8|pylint|clippy|stylelint|golangci-lint|rubocop)\b|\b(npm|pnpm|yarn)( run)? lint\b|\bprettier --check\b|\bdotnet format --verify/.test(c)) return 'lint'
-  if (/\b(npm|pnpm|yarn)( run)? build\b|\b(dotnet|cargo|go|swift|gradlew?|mvn|msbuild|xcodebuild|cmake --build)\b.*\bbuild\b|(^|&&|;|\|\|)\s*make\b|\bvite build\b|\bnext build\b/.test(c)) return 'build'
+  // Each chained part is judged by itself (`cargo fmt && ls build/` is no build), and a
+  // pipe's first command is the one that ran the check.
+  const parts = runnableText(stripCd(cmd))
+    .toLowerCase()
+    .split(/&&|\|\||;|\n/)
+    .map(p => (p.split('|')[0] ?? '').trim())
+  const has = (re: RegExp) => parts.some(p => re.test(p))
+  // Gradle names its checks as tasks: `gradlew testDebugUnitTest`, `:app:assembleDebug`.
+  if (has(/\b(pytest|jest|vitest|mocha|rspec|phpunit|unittest|ctest|playwright test|cypress run)\b|\b(go|cargo|dotnet|swift|mix|deno|bun|plugin) test\b|\b(npm|pnpm|yarn)( run)? test\b|\bnode --test\b|\bgradlew?(\.bat)?\b.*\s:?([\w-]+:)*(test\w*|connected\w*test|check)\b|\bmvn\b.*\b(test|verify)\b/)) return 'tests'
+  if (has(/\b(tsc|mypy|pyright|cargo check)\b|\bplugin validate\b|\b(npm|pnpm|yarn)( run)? (typecheck|type-check|check-types)\b/)) return 'types'
+  if (has(/\b(eslint|ruff|flake8|pylint|clippy|stylelint|golangci-lint|rubocop)\b|\b(npm|pnpm|yarn)( run)? lint\b|\bprettier --check\b|\bdotnet format --verify|\bgradlew?(\.bat)?\b.*\s:?([\w-]+:)*(lint\w*|ktlint\w*|detekt)\b/)) return 'lint'
+  if (has(/\b(npm|pnpm|yarn)( run)? build\b|\b(dotnet|cargo|go|swift) build\b|\b(msbuild|xcodebuild)\b|\bcmake --build\b|\bgradlew?(\.bat)?\b.*\s:?([\w-]+:)*(build|assemble\w*|bundle\w*|install\w*|compile\w*)\b|\bmvn\b.*\b(package|install|compile)\b|^make\b|\bvite build\b|\bnext build\b/)) return 'build'
 
   return undefined
 }
@@ -462,11 +476,24 @@ export const withShortCommands = (s: Snap): Snap => ({
 })
 
 // A file in the system's temp folder (a scratch script), not the task's work.
-export const isTempPath = (path: string): boolean =>
-  /(^|\/)(AppData\/Local\/Temp|tmp)\//i.test(path.replace(/\\/g, '/')) || /^\/(private\/)?var\/folders\//.test(path.replace(/\\/g, '/'))
+// Only the system's own folders: a project's `tmp/` or `src/tmp/` holds its work.
+export const isTempPath = (path: string): boolean => {
+  const p = path.replace(/\\/g, '/')
+
+  return /(^|\/)AppData\/Local\/Temp\//i.test(p) || /^(\/|[A-Za-z]:\/)(tmp|temp)\//i.test(p) || /^\/(private\/)?(var\/folders|tmp)\//.test(p)
+}
 
 // Files whose changes call for verification: code, not docs or pictures.
 export const isCodePath = (path: string): boolean => !/\.(md|mdx|markdown|txt|rst|adoc|png|jpe?g|gif|svg|webp|ico|pdf)$/i.test(path)
+
+// A connector's (or any other tool's) call, told apart by what it was asked for: opening
+// page B is not opening page A again, so its success doesn't fix A's failure.
+const CALL_ARGS = ['url', 'uri', 'query', 'q', 'path', 'file_path', 'id', 'ref', 'name', 'command', 'selector', 'text', 'action']
+export const callKey = (tool: string, input: Record<string, unknown>): string => {
+  const arg = CALL_ARGS.map(k => str(input[k])).find(Boolean)
+
+  return arg ? `${tool}:${arg.replace(/\s+/g, ' ').slice(0, 200)}` : tool
+}
 
 export const describeCall = (
   tool: string,
@@ -517,11 +544,11 @@ export const describeCall = (
     return {
       icon: '⇄',
       label: `${connectorName(server) ?? server}: ${name.replace(/_/g, ' ')}`,
-      key: tool,
+      key: callKey(tool, input),
     }
   }
 
-  return { icon: '•', label: tool, key: tool }
+  return { icon: '•', label: tool, key: callKey(tool, input) }
 }
 
 // An action still running, in the present: "Reading RemoteMessage.cs", "Running npm
@@ -591,14 +618,18 @@ export const stepMoves = (old: Step[], next: Step[]): number[] => {
 
 export const applyPlan = (steps: Step[], tool: string, input: Record<string, unknown>, now: number, held: number[] = []): Step[] | undefined => {
   // `prevOf` gives a step's earlier self, whose start and end times it keeps.
-  const mark = (list: Step[], prevOf: (i: number) => Step | undefined = i => steps[i]): Step[] =>
+  // `keepStopped`: a step a stopped reply left (in progress, with an end) stays Stopped
+  // through an update that doesn't touch it; only starting it again (`restarted`) or a
+  // whole new list clears its end.
+  const mark = (list: Step[], prevOf: (i: number) => Step | undefined = i => steps[i], keepStopped = false, restarted = -1): Step[] =>
     list.map((s, i) => {
       const prev = prevOf(i)
       // A step that arrives already done (a plan sent with finished work in it) was never
       // seen running: it has no start, so it shows no time (not "0:00") and stays out
       // of the time-left estimate.
       const startedAt = s.status === 'pending' ? undefined : s.status === 'completed' && prev?.startedAt === undefined ? undefined : prev?.startedAt ?? now
-      const endedAt = s.status === 'completed' ? prev?.endedAt ?? now : undefined
+      const staysStopped = keepStopped && i !== restarted && s.status === 'in_progress' && prev?.status === 'in_progress' && !held.includes(i)
+      const endedAt = s.status === 'completed' ? prev?.endedAt ?? now : staysStopped ? prev?.endedAt : undefined
 
       return { ...s, startedAt, endedAt }
     })
@@ -632,7 +663,7 @@ export const applyPlan = (steps: Step[], tool: string, input: Record<string, unk
     set(input.start - 1, 'in_progress')
   }
 
-  return mark(list)
+  return mark(list, i => steps[i], true, typeof input.start === 'number' ? input.start - 1 : -1)
 }
 
 export const etaText = (steps: Step[], now: number): string | undefined => {
@@ -729,7 +760,8 @@ export function withContext(s: Snap, pct: number | undefined, tokens: number | u
   const kept = compactWindow || undefined
   if (s.ctxStaleAbove !== undefined && tok !== undefined && tok >= s.ctxStaleAbove * 0.9) return { ...s.usage, compactWindow: kept }
   const win = kept && (!full || kept < full) ? kept : full
-  const p = tok !== undefined && win ? (tok / win) * 100 : pct
+  // No reading at all (the engine's didn't come): the figure shown stays.
+  const p = tok !== undefined && win ? (tok / win) * 100 : pct ?? s.usage.contextPct
 
   return { ...s.usage, contextPct: p, contextTokens: tokens ?? s.usage.contextTokens, contextWindow: win, compactWindow: kept }
 }
