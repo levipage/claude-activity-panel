@@ -33,12 +33,14 @@ const EXPLORE = {
 
 let clock = 1_000_000
 let opens = 0
+// A test that needs the clock to fail or stall sets this; it answers clock.now instead.
+let clockNow: (() => unknown) | undefined
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 // `store`, when given, is the store every chat shares (a plain map), so a test can
 // play another chat's writes into it.
 // `usage`, when given, answers session.usage (so a test can move the limits or cost).
 const engine = (on: any, agents: unknown[] | (() => unknown[]) = [], store?: Map<string, unknown>, usage?: () => unknown) => {
-  on('clock.now', () => ({ value: (clock += 1000) }))
+  on('clock.now', () => (clockNow ? clockNow() : { value: (clock += 1000) }))
   on('command.register', () => ({ value: { command: 'activity' } }))
   on('ui.open', () => ((opens += 1), { value: { isPlaced: true } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
@@ -3641,4 +3643,48 @@ test('Subchats: a finished one leaves 12 hours after its note; one this chat arc
   // Main messages it again: back, at work.
   await $.tool.call({ tool: 'SendMessage', tool_use_id: 'm1', to: CHAT, summary: 'One more fix', message: 'Fix the dice' } as never)
   expect(await shown()).toMatch(/Build v2[^]*Working[^]*One more fix/)
+})
+
+// ---------- a drawing that doesn't finish ----------
+
+test('a drawing that errors: the last drawing stays, with a note on top, and its buttons still work', async ($, on) => {
+  let isBroken = false
+  engine(on)
+  // Each drawing reads the clock: a broken one makes that fail.
+  clockNow = () => {
+    if (isBroken) throw new Error('clock gone')
+
+    return { value: (clock += 1000) }
+  }
+  on('tool.call', () => ({ result: {} }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  // Nothing drawn yet: the note alone, never a blank pane.
+  isBroken = true
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toBe("The activity panel couldn't draw its latest update. Claude keeps working normally; tell Claude what you were doing so it can fix the panel.")
+  await ui.unmount()
+  isBroken = false
+  await $.turn.start({ text: 'Fix the login page', turnId: 't1' })
+  await plan($, [{ content: 'Find the bug', status: 'in_progress' }], 'p1')
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const good = await textOf(ui)
+  expect(good).toMatch(/Find the bug/)
+  expect(good).not.toMatch(/couldn't draw/)
+  await ui.unmount()
+  // Broken: the same drawing, with the note first.
+  isBroken = true
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const kept = await textOf(ui)
+  expect(kept.startsWith("The activity panel couldn't draw its latest update.")).toBe(true)
+  expect(kept).toContain(good)
+  // Its fold arrows still answer: folding Task plan shows once drawing works again.
+  expect(await arrow(ui, 'plan')).toBe('⯆')
+  await ui.press({ key: 'sec-plan' } as never)
+  await ui.unmount()
+  isBroken = false
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await arrow(ui, 'plan')).toBe('⯈')
+  expect(await textOf(ui)).not.toMatch(/couldn't draw|Catching up/)
+  await ui.unmount()
+  clockNow = undefined
 })

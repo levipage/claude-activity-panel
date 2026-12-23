@@ -813,3 +813,31 @@ export const taskDetail = (r: Summary, ctx: { now: number; overlapped: boolean }
 
   return rows
 }
+
+// Typical command durations, by command. `at`: when the command last ran (older saves
+// have none). Every chat reads and rewrites the whole store, and an uncapped set had
+// grown to 14,000 commands (4 MB) by Dec 2026, so it keeps the newest DURATIONS_KEPT.
+export type Durations = Record<string, { ms: number; n: number; at?: number }>
+export const DURATIONS_KEPT = 1500
+
+// The newest `keep` commands, by when they last ran, then by how often.
+export function capDurations(d: Durations, keep = DURATIONS_KEPT): Durations {
+  const keys = Object.keys(d)
+  if (keys.length <= keep) return d
+  const kept = keys.sort((a, b) => (d[b]!.at ?? 0) - (d[a]!.at ?? 0) || d[b]!.n - d[a]!.n).slice(0, keep)
+
+  return Object.fromEntries(kept.map(k => [k, d[k]!]))
+}
+
+// The line on top of the pane when a drawing doesn't finish. Too slow (a busy PC) is
+// quiet, as it passes by itself: over the last drawing, or alone before there is one.
+// A real error says so, as it won't pass.
+export function paneNote(kind: 'throw' | 'timeout' | undefined, hasLast: boolean): { text: string; isQuiet: boolean } {
+  if (kind === 'timeout')
+    return {
+      text: hasLast ? 'Catching up: this PC is busy, so the panel may be a few seconds behind.' : 'Activity panel is catching up. This PC is busy right now; it will appear as soon as it can.',
+      isQuiet: true,
+    }
+
+  return { text: "The activity panel couldn't draw its latest update. Claude keeps working normally; tell Claude what you were doing so it can fix the panel.", isQuiet: false }
+}

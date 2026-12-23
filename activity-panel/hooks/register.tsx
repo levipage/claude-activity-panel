@@ -19,6 +19,8 @@ import type {
   Waiting,
 } from '../types'
 import {
+  capDurations,
+  paneNote,
   fileLabel,
   fiveHourShare,
   footerLimits,
@@ -80,7 +82,7 @@ import {
   verifyKind,
   withContext,
 } from './core'
-import type { VerifyKind } from './core'
+import type { Durations, VerifyKind } from './core'
 import { ARCHIVE_TOOL, DETACH_TOOL, fromHistory, fromTranscript, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, messagedId, parseGone, parseNotes, parseStarted, prune, runningJobs, SCAN_V, shownState, START_TOOL, utf8Length } from './subchats'
 import type { JobsRead, Scan } from './subchats'
 import { adbCandidates, applyList, takeLists } from './devices'
@@ -120,7 +122,9 @@ const paneOpen = atom({ plugin: 'activity-panel', key: 'paneOpen' } as const, fa
 const subchatsAtom = atom({ plugin: 'activity-panel', key: 'subchats' } as const, [] as Subchat[], { shape: 'subchats-2' })
 const devicesAtom = atom({ plugin: 'activity-panel', key: 'devices' } as const, [] as Device[])
 
-type Durations = Record<string, { ms: number; n: number }>
+// The pane's last drawing that finished, shown again (with a line on top) when a later
+// one can't finish in time, so a busy PC never leaves the pane blank.
+let lastPane: JSX.Element | undefined
 
 // Each helper's latest run (its turn id), so a late or repeated end of an earlier run
 // never stands as the outcome of the current one.
@@ -635,9 +639,10 @@ async function saveDurations($: EngineInterface) {
   const stored = (await $.store.get('durations').catch(() => undefined)) as Durations | undefined
   const merged: Durations = stored && typeof stored === 'object' ? { ...stored } : {}
   for (const k of durationsLearned) if (durations[k]) merged[k] = durations[k] as Durations[string]
-  await $.store.set('durations', merged)
+  const capped = capDurations(merged)
+  await $.store.set('durations', capped)
   durationsLearned.clear()
-  durations = { ...merged, ...durations }
+  durations = capDurations({ ...capped, ...durations })
 }
 
 async function finishTask($: EngineInterface, reason?: EndReason) {
@@ -1348,6 +1353,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const out = await next(e)
     cwd = e.cwd ?? ''
+    lastPane = undefined
     // Look for the debug folder afresh (it may have been made or removed since).
     debugDir = undefined
     lastDebugJson = ''
@@ -1363,7 +1369,7 @@ export const register: Register = on => {
         argumentHint: '[single | done]',
       })
       const stored = (await $.store.get('durations')) as Durations | undefined
-      if (stored && typeof stored === 'object') durations = stored
+      if (stored && typeof stored === 'object') durations = capDurations(stored)
       const storedPrefs = (await $.store.get('prefs')) as Prefs | undefined
       // A new chat starts with the latest saved choice for each section (read once, never
       // again while it runs). Only the open/folded choices (chosen) carry over; the view
@@ -2115,7 +2121,7 @@ export const register: Register = on => {
           if (a?.endedAt) {
             const ms = a.endedAt - a.startedAt
             const prev = durations[key]
-            durations[key] = prev ? { ms: (prev.ms * prev.n + ms) / (prev.n + 1), n: Math.min(prev.n + 1, 20) } : { ms, n: 1 }
+            durations[key] = prev ? { ms: (prev.ms * prev.n + ms) / (prev.n + 1), n: Math.min(prev.n + 1, 20), at: a.endedAt } : { ms, n: 1, at: a.endedAt }
             durationsLearned.add(key)
           }
         }
@@ -3618,8 +3624,8 @@ export const register: Register = on => {
             recentFold(),
           ]
 
-    return (
-      <Box flexDirection="column" paddingX={2} paddingY={1}>
+    const body = (
+      <Box key="pane-body" flexDirection="column">
         {header}
         {requests}
         {stall}
@@ -3630,15 +3636,26 @@ export const register: Register = on => {
         {footer}
       </Box>
     )
-  }).catch(($, e, next) => {
-    // If drawing ever fails, say so in the pane instead of leaving it blank.
-    const { Box, Text } = $.ui.resolve(e)
-    const why = next.error?.kind === 'timeout' ? 'it took too long' : 'something went wrong'
+    lastPane = body
 
     return (
-      <Box flexDirection="column" paddingX={1}>
-        <Text color="error">The activity panel couldn't draw ({why}).</Text>
-        <Text dimColor>Claude keeps working normally. Tell Claude what you were doing so it can fix the panel.</Text>
+      <Box flexDirection="column" paddingX={2} paddingY={1}>
+        {body}
+      </Box>
+    )
+  }).catch(($, e, next) => {
+    // A drawing that didn't finish: never leave the pane blank. Too slow (a busy PC):
+    // the last drawing stays, with a quiet line on top, until the next one finishes in
+    // time. A real error says so instead, as it won't pass by itself.
+    const { Box, Text } = $.ui.resolve(e)
+    const note = paneNote(next.error?.kind, lastPane !== undefined)
+
+    return (
+      <Box flexDirection="column" paddingX={2} paddingY={1}>
+        <Box key="pane-note" marginBottom={lastPane ? 1 : 0}>
+          <Text color={note.isQuiet ? '#A8A8A7' : 'error'}>{note.text}</Text>
+        </Box>
+        {lastPane ?? null}
       </Box>
     )
   })
@@ -3652,9 +3669,30 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const s = await read($, snap)
     const isPaneOpen = await read($, paneOpen)
-    if ((e.props as { hasSurvey?: boolean }).hasSurvey || s.startedAt === undefined) return next(e)
+    if ((e.props as { hasSurvey?: boolean }).hasSurvey) return next(e)
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
+    // Before this load has seen a task (a new chat, or one reopened after its process
+    // shut down, with nothing in memory), the bar still shows, so the panel can be
+    // opened: "Ready" in gray, Context, and the panel icon.
+    if (s.startedAt === undefined) {
+      const ctx0 = s.usage.contextPct
+      return (
+        <Box alignItems="center" width="100%">
+          <Box gap={4} justifyContent="space-between" alignItems="center" flexGrow={1} flexShrink={1} minWidth={0}>
+            <Button key="band-status" plain onPress={() => void openPane($)}>
+              <Text bold color="#AAAAAA">
+                Ready
+              </Text>
+            </Button>
+            <Box gap={2} flexShrink={0}>
+              {ctx0 !== undefined && <Text color={ctx0 >= 90 ? '#FF8986' : ctx0 >= 75 ? '#D9A75A' : '#AAAAAA'}>Context {Math.round(ctx0)}%</Text>}
+              <Button key="open-panel" plain dimColor={!isPaneOpen} label="◨" onPress={() => void openPane($)} />
+            </Box>
+          </Box>
+        </Box>
+      )
+    }
     const Client =
       e.surface === 'desktop' || e.surface === 'terminal' ? $.ui.resolve(e as typeof e & { surface: 'desktop' }).Client : undefined
     const B = {

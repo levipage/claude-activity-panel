@@ -2,6 +2,8 @@ import { expect, test } from 'claude-code/testing'
 
 import type { Action, AgentRow, Limit, Snap, Summary } from '../types'
 import {
+  capDurations,
+  paneNote,
   describeCall,
   shortTempPaths,
   withShortCommands,
@@ -350,4 +352,24 @@ test('withContext: a stale pre-compaction reading is still ignored', () => {
   const s = snapOf({ ctxStaleAbove: 360_000 })
   const base = { ...s, usage: { ...s.usage, contextPct: 35, contextTokens: 140_000, contextWindow: 400_000 } }
   expect(withContext(base, 37, 367_000, 1_000_000, 400_000).contextPct).toBe(35)
+})
+
+test('capDurations keeps the most recently run commands', () => {
+  const d: Record<string, { ms: number; n: number; at?: number }> = {}
+  for (let i = 0; i < 10; i++) d[`sh:cmd ${i}`] = { ms: 100, n: 1, at: i }
+  d['sh:old busy'] = { ms: 5, n: 20 } // saved before `at`: oldest, but often run
+  d['sh:old once'] = { ms: 5, n: 1 }
+  const kept = capDurations(d, 4)
+  expect(Object.keys(kept).sort()).toEqual(['sh:cmd 6', 'sh:cmd 7', 'sh:cmd 8', 'sh:cmd 9'])
+  expect(Object.keys(capDurations(d, 11))).toContain('sh:old busy')
+  expect(Object.keys(capDurations(d, 11))).not.toContain('sh:old once')
+  expect(capDurations(d, 100)).toBe(d) // under the cap: untouched
+})
+
+test('paneNote: a slow drawing gets a quiet line, a real error says so', () => {
+  expect(paneNote('timeout', true)).toEqual({ text: 'Catching up: this PC is busy, so the panel may be a few seconds behind.', isQuiet: true })
+  expect(paneNote('timeout', false).text).toBe('Activity panel is catching up. This PC is busy right now; it will appear as soon as it can.')
+  expect(paneNote('timeout', false).isQuiet).toBe(true)
+  expect(paneNote('throw', true).isQuiet).toBe(false)
+  expect(paneNote(undefined, false).text).toMatch(/couldn't draw its latest update/)
 })
