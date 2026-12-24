@@ -50,6 +50,7 @@ import {
   isCodePath,
   isHelperActive,
   isMachine,
+  ownText,
   isPastReset,
   isStepStopped,
   isTempPath,
@@ -1596,7 +1597,8 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     // Noted before the prompt enters: its turn (and turn.start, which reads this)
     // starts inside `next(e)`.
-    const isImagesOnly = e.text.trim() === '' && !e.command && !e.isMeta && !e.turnId && (e.attachments?.length ?? 0) > 0
+    // Only the app's notes around it (ownText): still the person's pictures alone.
+    const isImagesOnly = ownText(e.text).trim() === '' && !e.command && !e.isMeta && !e.turnId && (e.attachments?.length ?? 0) > 0
     if (isImagesOnly) {
       imagesOnly = e.attachments?.length ?? 0
       imagesAt = await $.clock.now().catch(() => 0)
@@ -1676,7 +1678,8 @@ export const register: Register = on => {
       // like any other, titled by the command.
       const command = slashCommand(e.text)
       const text = command ?? e.text
-      const isApp = command === undefined && isMachine(e.text)
+      // The person's pictures make it theirs, whatever notes of the app's come with them.
+      const isApp = command === undefined && images === 0 && isMachine(e.text)
       if (isApp) {
         if (s.startedAt === undefined || s.isDemo) return out
         if (!(s.isCompaction && s.endedAt !== undefined)) {
@@ -3480,16 +3483,14 @@ export const register: Register = on => {
       )
     }
     const metrics: { key: string; label: string; pct: number; detail: string }[] = [
-      ...(s.usage.contextPct !== undefined
-        ? [
-            {
-              key: 'ctx',
-              label: 'Context',
-              pct: s.usage.contextPct,
-              detail: s.usage.contextTokens !== undefined && s.usage.contextWindow ? `${kTokens(s.usage.contextTokens)} / ${kTokens(s.usage.contextWindow)}` : '',
-            },
-          ]
-        : []),
+      // Context always shows: 0% until the engine reports it (after the first response; a
+      // new chat had no Context at all until then, which read as missing).
+      {
+        key: 'ctx',
+        label: 'Context',
+        pct: s.usage.contextPct ?? 0,
+        detail: s.usage.contextTokens !== undefined && s.usage.contextWindow ? `${kTokens(s.usage.contextTokens)} / ${kTokens(s.usage.contextWindow)}` : '',
+      },
       // A window past its reset time has reset: 0% until a response reports the new one.
       // Room for two: see footerLimits for which, and in what order.
       ...footerLimits(s.usage.limits, t).map(l => ({
@@ -3825,7 +3826,8 @@ export const register: Register = on => {
     // shut down, with nothing in memory), the bar still shows, so the panel can be
     // opened: "Ready" in gray, Context, and the panel icon.
     if (s.startedAt === undefined) {
-      const ctx0 = s.usage.contextPct
+      // 0% until the engine reports it, as in the footer.
+      const ctx0 = s.usage.contextPct ?? 0
       return (
         <Box alignItems="center" width="100%">
           <Box gap={4} justifyContent="space-between" alignItems="center" flexGrow={1} flexShrink={1} minWidth={0}>
@@ -3880,7 +3882,7 @@ export const register: Register = on => {
     const stepNo = stepAt >= 0 ? stepAt + 1 : s.steps.filter(x => x.status === 'completed').length
     const stepTitle = stepAt >= 0 ? s.steps[stepAt]?.title : undefined
     const changed = s.files.filter(f => f.isChanged && !isTempPath(f.path)).length
-    const ctx = s.usage.contextPct
+    const ctx = s.usage.contextPct ?? 0
     // The same two ranges and colours as the footer's meters (Claude's): soft orange from
     // 75%, red from 90%. (B.attention, the brighter orange, is for requests.)
     const ctxColor = ctx === undefined ? B.muted : ctx >= 90 ? B.red : ctx >= 75 ? B.soft : B.muted

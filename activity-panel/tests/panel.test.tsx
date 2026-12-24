@@ -1758,6 +1758,33 @@ test('with chats on an older panel saving figures with no time, a reloaded chat 
   expect(store.get('limits')).toEqual([{ kind: 'seven_day', pct: 30, resetsAt: later }])
 })
 
+test('in a chat with no folder, the first message is a task, though the app puts its note before it', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/scratch', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: '<system-reminder>\nThe user started this session without choosing a project folder, so …\n</system-reminder>\nwhat are the top 20 cool things people have done with AI?', turnId: 't1' })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const all = await textOf(ui)
+  expect(all.startsWith('Working')).toBe(true)
+  expect(all).toContain('what are the top 20 cool things people have done with AI?')
+  expect(all).not.toContain('system-reminder')
+  await ui.unmount()
+})
+
+test('before the first response reports it, Context shows 0%, in the footer and the band', async ($, on) => {
+  engine(on, [], undefined, () => ({ startedAt: 0, context: { window: 200000 }, rateLimits: [] }))
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/Context \| 0%/)
+  await ui.unmount()
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  expect(await textOf(band)).toContain('Context 0%')
+  await band.unmount()
+})
+
 test('a choice saved in one chat does not undo a choice another chat made', async ($, on) => {
   const store = new Map<string, unknown>()
   engine(on, [], store)

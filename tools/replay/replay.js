@@ -74,6 +74,10 @@ function extract(files) {
   const notes = []
   const detached = []
   const turns = []
+  // Messages the app marks as typed by the person (origin human), and its own (task
+  // notifications, notes alone in a reminder): the panel must tell them apart.
+  const typed = []
+  const appOwn = []
   for (const { project, file } of files) {
     const open = new Map()
     const startIds = new Map()
@@ -87,6 +91,12 @@ function extract(files) {
       const at = Date.parse(j.timestamp)
       if (j.type === 'user' && !j.isMeta && !j.isCompactSummary) {
         const t = textOf(c)
+        const kind = j.origin && j.origin.kind
+        const isResult = Array.isArray(c) && c.some(b => b && b.type === 'tool_result')
+        if (j.isSidechain || isResult) {
+          // a helper's line or a tool's result: neither
+        } else if (t.trim() && kind === 'human' && !/<command-name>/.test(t)) typed.push({ project, text: t.slice(0, 6000), image: Array.isArray(c) && c.some(b => b && b.type === 'image') })
+        else if (kind === 'task-notification') appOwn.push({ project, text: t.slice(0, 2000) })
         if (/you started \(/.test(t)) notes.push({ project, text: t.slice(0, 4000) })
         if (!j.isSidechain && at) for (const m of t.matchAll(/you started \((local_[0-9a-f-]+)\) (?:finished a turn|was stopped)/g)) {
           if (open.has(m[1])) turns.push({ project, id: m[1], ms: at - open.get(m[1]) })
@@ -153,7 +163,7 @@ function extract(files) {
     records.push({ project: path.basename(path.dirname(file)), title: (x.text.match(/Started session "([^"]*)"/) || [])[1] || id, lines, starts: [...starts], ends: [...ends].filter(e => starts.has(e)) })
   }
 
-  return { started, notes, records, detached, turns }
+  return { started, notes, records, detached, turns, typed, appOwn }
 
 }
 
@@ -173,14 +183,18 @@ function run(data) {
   }
   copy(MOD, dir)
   fs.mkdirSync(path.join(dir, 'tests'))
-  const input = { started: data.started.map(s => s.text), records: data.started.map(s => s.record), notes: data.notes.map(n => n.text), detached: data.detached.map(d => d.text), jobLines: data.records.map(r => r.lines) }
+  const input = { typed: data.typed.map(x => x.text), typedImage: data.typed.map(x => !!x.image), appOwn: data.appOwn.map(x => x.text), started: data.started.map(s => s.text), records: data.started.map(s => s.record), notes: data.notes.map(n => n.text), detached: data.detached.map(d => d.text), jobLines: data.records.map(r => r.lines) }
   fs.writeFileSync(
     path.join(dir, 'tests', 'replay.test.ts'),
     `import { test } from 'claude-code/testing'
 import { jobsFrom, parseGone, parseNotes, parseStarted } from '../hooks/subchats'
-const DATA: { started: string[]; records: (string | null)[]; notes: string[]; detached: string[]; jobLines: string[][] } = ${JSON.stringify(input)}
+import { isMachine } from '../hooks/core'
+const DATA: { typed: string[]; typedImage: boolean[]; appOwn: string[]; started: string[]; records: (string | null)[]; notes: string[]; detached: string[]; jobLines: string[][] } = ${JSON.stringify(input)}
 test('replay', () => {
   const out = {
+    // A picture the person sent makes the message theirs (the panel counts it so).
+    typed: DATA.typed.map((t, i) => DATA.typedImage[i] || !isMachine(t)),
+    appOwn: DATA.appOwn.map(t => isMachine(t)),
     started: DATA.started.map(t => !!parseStarted(t)),
     detached: DATA.detached.map(t => !!parseGone(t)),
     notes: DATA.notes.map(t => parseNotes(t, 0).length),
@@ -248,6 +262,15 @@ function report(data, res) {
   p(`  Subchat turns: ${data.turns.length}, longest ${longest} h; over 6 h (would leave the panel while working): ${long.length}`)
   for (const t of long.slice(0, 10)) p(`    [${projectName(t.project)}] ${t.id}: ${(t.ms / 3600_000).toFixed(1)} h`)
   misses += long.length
+  // The person's own messages the panel would take for the app's, and the reverse.
+  const lostTyped = data.typed.filter((_, i) => !res.typed[i])
+  const lostApp = data.appOwn.filter((_, i) => !res.appOwn[i])
+  p(`Messages: ${data.typed.length} typed by the person, ${data.appOwn.length} the app's task notifications.`)
+  p(`  Typed ones read as the app's (no task shown): ${lostTyped.length}`)
+  for (const x of lostTyped.slice(0, 10)) p(`    [${projectName(x.project)}] ${short(x.text)}`)
+  p(`  The app's read as the person's (a task of their own): ${lostApp.length}`)
+  for (const x of lostApp.slice(0, 10)) p(`    [${projectName(x.project)}] ${short(x.text)}`)
+  misses += lostTyped.length + lostApp.length
   misses += badStart.length + badDetach.length + badNote.length + noRecord.length + jobMiss
 
   p(misses ? `\n${misses} missed.` : '\nNothing missed.')

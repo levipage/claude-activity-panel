@@ -8,6 +8,7 @@ import {
   shortTempPaths,
   withShortCommands,
   isMachine,
+  messageTitle,
   fileLabel,
   fiveHourShare,
   footerLimits,
@@ -439,4 +440,21 @@ test('callKey: a connector call is told apart by what it was asked for', () => {
   const b = describeCall('mcp__Claude_Browser__navigate', { url: 'https://b.example' }, '/repo').key
   expect(a).not.toBe(b)
   expect(describeCall('mcp__x__ping', {}, '/repo').key).toBe('mcp__x__ping')
+})
+
+test("isMachine and messageTitle: the person's message after the app's leading reminders is theirs", () => {
+  // A chat with no folder: the app's note, then what the person typed (seen 24 Dec 2026).
+  const noFolder = '<system-reminder>\nThe user started this session without choosing a project folder, so …\n</system-reminder>\nwhat are the top 20 cool things people have done with AI?'
+  expect(isMachine(noFolder)).toBe(false)
+  expect(messageTitle(noFolder)).toBe('what are the top 20 cool things people have done with AI?')
+  const twoNotes = '<system-reminder>\nThe user started your suggested background task task_1\n</system-reminder>\n<system-reminder>\nmore\n</system-reminder>\nsounds good. do it'
+  expect(isMachine(twoNotes)).toBe(false)
+  expect(messageTitle(twoNotes)).toBe('sounds good. do it')
+  // Text the person pasted after a note is theirs too.
+  expect(isMachine('<system-reminder>\nnote\n</system-reminder>\n<pasted_content id="1">log</pasted_content>')).toBe(false)
+  // The app's own: reminders alone, or followed by another tag of the app's.
+  expect(isMachine('<system-reminder>\nThe session "X" you started (local_1) finished a turn.\n</system-reminder>')).toBe(true)
+  expect(isMachine('<system-reminder>\nnote\n</system-reminder>\n<side-sessions-event>None</side-sessions-event>')).toBe(true)
+  expect(isMachine('<system-reminder>\nnote\n</system-reminder>\n<task-notification><task-id>b1</task-id></task-notification>')).toBe(true)
+  expect(isMachine('<task-notification><task-id>b1</task-id></task-notification>')).toBe(true)
 })

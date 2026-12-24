@@ -265,7 +265,20 @@ export const stripCd = (cmd: string): string => {
 export const PASTED = /<\/?pasted_content\b[^>]*>/gi
 export const MACHINE_TAG =
   /^\s*<(task-notification|system-reminder|local-command-[a-z]+|command-(?:name|message|args)|agent-message|teammate-message|cross-session-message|user-prompt-submit-hook|bash-(?:input|stdout|stderr)|[a-z-]+-event)[\s>]/i
-export const isMachine = (text: string): boolean => MACHINE_TAG.test(text.replace(PASTED, ''))
+// The app puts its own notes before the person's message, in <system-reminder> blocks:
+// in a chat with no folder ("The user started this session without choosing a project
+// folder…"), after the person started a suggested task, after a move. Seen on 37 of the
+// person's messages in 14 days (Dec 2026), each one read as the app's. What follows
+// those blocks is the message; the app's own messages have nothing after them, or
+// another tag of the app's.
+const LEADING_REMINDERS = /^(?:\s*<system-reminder>[^]*?<\/system-reminder>)+\s*/i
+export const ownText = (text: string): string => text.replace(LEADING_REMINDERS, '')
+export const isMachine = (text: string): boolean => {
+  const plain = text.replace(PASTED, '')
+  const rest = plain.replace(LEADING_REMINDERS, '')
+
+  return rest !== plain ? rest.trim() === '' || MACHINE_TAG.test(rest) : MACHINE_TAG.test(plain)
+}
 
 // A command sent to the background answers at once with its job's id ("Command running
 // in background with ID: bqj74pz4c. Output is being written to: …").
@@ -302,7 +315,7 @@ export const slashCommand = (text: string): string | undefined => {
 }
 
 export const messageTitle = (text: string): string => {
-  const plain = text.replace(PASTED, '')
+  const plain = ownText(text).replace(PASTED, '')
   const line = plain.split('\n').map(l => l.trim()).find(l => l !== '') ?? ''
 
   return line.replace(/^#+\s*/, '')
