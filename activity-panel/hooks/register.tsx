@@ -140,6 +140,11 @@ const runOf = new Map<string, string>()
 let cwd = ''
 let durations: Durations = {}
 let lastAgentPoll = 0
+// git as the panel runs it: never a command the repository's own config names. A cloned
+// repository can set core.fsmonitor (run by status) and clean filters (run by
+// hash-object) to programs of its own; the panel's hashes only compare with each other,
+// so the files are hashed as they are.
+const GIT = ['git', '-c', 'core.fsmonitor=false']
 let lastRefresh = 0
 let lastTick = 0
 // When the shared limits were last read while this chat waits (see adoptSavedLimits).
@@ -161,6 +166,10 @@ const debugRaw: DebugRaw = {}
 let debugDir: string | null | undefined // undefined: not looked up yet
 let lastDebugJson = ''
 let lastDebugAt = 0
+
+// Every string in a value, masked (see redact).
+const redactDeep = (v: unknown): unknown =>
+  typeof v === 'string' ? redact(v) : Array.isArray(v) ? v.map(redactDeep) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactDeep(x)])) : v
 
 async function findDebugDir($: EngineInterface): Promise<string | null> {
   if (debugDir !== undefined) return debugDir
@@ -188,10 +197,13 @@ async function writeDebug($: EngineInterface, force = false) {
       title: s.title,
       startedAt: s.startedAt,
       endedAt: s.endedAt,
-      shown: { agents: s.agents.map(a => ({ id: a.id, name: a.name, status: a.status, endedAt: a.endedAt })), background: s.background ?? [], waiting: s.waiting },
+      shown: { agents: s.agents.map(a => ({ id: a.id, name: a.name, status: a.status, endedAt: a.endedAt })), background: s.background ?? [], waiting: s.waiting, limits: s.usage.limits },
       raw: debugRaw,
     }
-    const json = redact(JSON.stringify(body, null, 2))
+    // Each string masked before it becomes JSON: in JSON text quotes are escaped (\\"),
+    // which the patterns for quoted values and name=value pairs no longer match. The whole
+    // text is masked too, for a field named like a secret ("password": "…").
+    const json = redact(JSON.stringify(redactDeep(body), null, 2))
     if (json === lastDebugJson) return
     lastDebugJson = json
     lastDebugAt = t
@@ -478,12 +490,12 @@ const GIT_HASH_MAX = 1500
 
 async function gitState($: EngineInterface): Promise<GitState | null> {
   try {
-    const top = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { timeoutMs: 10_000 })
+    const top = await $.process.run([...GIT, 'rev-parse', '--show-toplevel'], { timeoutMs: 10_000 })
     if (top.exitCode !== 0) return null
     const root = top.stdout.trim()
     // --no-optional-locks: a status run beside Claude's own git commands must never take
     // the index lock, or Claude's `git add` / `commit` could fail on index.lock.
-    const st = await $.process.run(['git', '--no-optional-locks', '-c', 'core.quotepath=off', 'status', '--porcelain=v1', '-z', '--untracked-files=all'], {
+    const st = await $.process.run([...GIT, '--no-optional-locks', '-c', 'core.quotepath=off', 'status', '--porcelain=v1', '-z', '--untracked-files=all'], {
       cwd: root,
       timeoutMs: 20_000,
     })
@@ -505,7 +517,7 @@ async function gitState($: EngineInterface): Promise<GitState | null> {
     const present = every.slice(0, GIT_HASH_MAX)
     for (const p of every.slice(GIT_HASH_MAX)) files[p] = '?'
     if (present.length) {
-      const h = await $.process.run(['git', 'hash-object', '--stdin-paths'], { cwd: root, stdin: `${present.join('\n')}\n`, timeoutMs: 20_000 })
+      const h = await $.process.run([...GIT, 'hash-object', '--no-filters', '--stdin-paths'], { cwd: root, stdin: `${present.join('\n')}\n`, timeoutMs: 20_000 })
       const hashes = h.stdout.split('\n').filter(Boolean)
       if (h.exitCode === 0 && hashes.length === present.length) {
         present.forEach((p, k) => {
@@ -520,7 +532,7 @@ async function gitState($: EngineInterface): Promise<GitState | null> {
             files[p] = '?'
             continue
           }
-          const one = await $.process.run(['git', 'hash-object', '--', p], { cwd: root, timeoutMs: 10_000 }).catch(() => undefined)
+          const one = await $.process.run([...GIT, 'hash-object', '--no-filters', '--', p], { cwd: root, timeoutMs: 10_000 }).catch(() => undefined)
           files[p] = one && one.exitCode === 0 ? one.stdout.trim() : `unhashable:${p}`
         }
       }
@@ -560,7 +572,7 @@ async function noteGitChanges($: EngineInterface, startedAt: number | undefined)
     const same = new Set<string>()
     for (const p of gone.slice(0, 300)) {
       const was = start.files[p]
-      const h = await $.process.run(['git', 'hash-object', '--', p], { cwd: now.root, timeoutMs: 10_000 }).catch(() => undefined)
+      const h = await $.process.run([...GIT, 'hash-object', '--no-filters', '--', p], { cwd: now.root, timeoutMs: 10_000 }).catch(() => undefined)
       if (!h) continue
       // A deletion committed: still gone. Otherwise, the same content as at the start.
       if (was === 'deleted' ? h.exitCode !== 0 : h.exitCode === 0 && h.stdout.trim() === was) same.add(p)
@@ -855,7 +867,7 @@ async function recordStarted($: EngineInterface, input: Record<string, unknown>,
   const started = parseStarted(said)
   if (!started) return
   const t = await $.clock.now()
-  const title = started.title || str(input.title) || 'Subchat'
+  const title = started.title || redact(str(input.title)) || 'Subchat'
   await update($, subchatsAtom, l => [...l.filter(c => c.id !== started.id), { id: started.id, title, startedAt: t }])
 }
 
@@ -1090,6 +1102,7 @@ async function adoptSavedLimits($: EngineInterface, now: number) {
   if (!newer) return
   if (reportedAt(stored) > reportedAt(savedLimits ? (JSON.parse(savedLimits) as Limit[]) : [])) savedLimits = JSON.stringify(stored)
   await update($, snap, x => (newerSaved(newer, x.usage.limits) ? { ...x, usage: { ...x.usage, limits: newer } } : x))
+  await writeDebug($, true)
 }
 
 const COMPACT_TITLE = /^\/compact\b/i
@@ -1257,7 +1270,10 @@ async function runningAdb($: EngineInterface): Promise<string | undefined> {
   }
   const out =
     (await ask(['powershell', '-NoProfile', '-NonInteractive', '-Command', "$p = Get-Process adb -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { 'running:' + $p.Path }"])) ??
-    (await ask(['sh', '-c', 'p=$(pgrep -x adb | head -n 1); [ -n "$p" ] && echo "running:$(readlink /proc/$p/exe 2>/dev/null || ps -o comm= -p $p)"; true']))
+    // Linux reads the path from /proc, macOS from ps (which gives the whole path there). A
+    // bare name (Linux's ps) is no path: '', so no adb is run (another one off the PATH
+    // could be another version, which would restart the server).
+    (await ask(['sh', '-c', 'p=$(pgrep -x adb | head -n 1); [ -n "$p" ] || exit 0; x=$(readlink /proc/$p/exe 2>/dev/null || ps -o comm= -p $p); case "$x" in /*) ;; *) x="" ;; esac; echo "running:$x"']))
   const m = out?.match(/running:(.*)/)
 
   return m ? m[1]!.trim() : undefined

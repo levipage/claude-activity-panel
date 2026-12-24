@@ -32,7 +32,7 @@ export const parseGone = (said: string): string | undefined => parseDetached(sai
 export const parseStarted = (said: string): { id: string; title: string } | undefined => {
   const id = /session_id:\s*(local_[0-9a-f-]{8,})/i.exec(said)?.[1]
   if (!id) return undefined
-  const title = /Started session\s+"([^"]*)"/i.exec(said)?.[1] ?? ''
+  const title = redact(/Started session\s+"([^"]*)"/i.exec(said)?.[1] ?? '')
 
   return { id, title }
 }
@@ -47,7 +47,14 @@ export type Note = { id: string; title: string; record?: string; state: Pick<Sub
 
 const NOTE_HEAD = /The session "([^"]*)" you started \((local_[0-9a-f-]{8,})\) (finished a turn|was stopped before its turn finished)(?: \(branch "[^"]*"\))?( and then reported that it was waiting on the user)?\./g
 
-export const parseNotes = (text: string, now: number): Note[] => {
+// What another session or a helper relays into this chat (a message it sent) is its
+// words, never the app's note, even where it quotes or imitates one: such a fake note
+// would make the panel read some other chat's record.
+const RELAYED = /<(cross-session-message|agent-message|teammate-message)\b[^>]*>[^]*?(?:<\/\1>|$)/gi
+export const withoutRelayed = (text: string): string => text.replace(RELAYED, '')
+
+export const parseNotes = (raw: string, now: number): Note[] => {
+  const text = withoutRelayed(raw)
   const heads = [...text.matchAll(NOTE_HEAD)]
 
   return heads.map((m, i) => {
@@ -62,7 +69,7 @@ export const parseNotes = (text: string, now: number): Note[] => {
 
     return {
       id,
-      title,
+      title: redact(title),
       ...(record ? { record: record.toLowerCase() } : {}),
       state: { status, line: redact(firstLine(report.replace(/\\n/g, '\n'), 300)), at: now },
     }
@@ -345,7 +352,7 @@ export const jobsFrom = (lines: string[], prev: JobsRead): JobsRead => {
     if (row.type === 'assistant') {
       for (const b of blocks) {
         const u = b as { type?: string; id?: string; input?: { run_in_background?: unknown; description?: unknown; command?: unknown } }
-        if (u?.type === 'tool_use' && u.id && u.input?.run_in_background === true) labels[u.id] = firstLine(str(u.input.description) || str(u.input.command), 120)
+        if (u?.type === 'tool_use' && u.id && u.input?.run_in_background === true) labels[u.id] = redact(firstLine(str(u.input.description) || str(u.input.command), 120))
       }
       continue
     }
@@ -361,7 +368,7 @@ export const jobsFrom = (lines: string[], prev: JobsRead): JobsRead => {
     const isTask = r.isAsync === true && !!str(r.agentId)
     const id = str(r.backgroundTaskId) || (isTask ? str(r.agentId) : '')
     if (id && !jobs.has(id)) {
-      jobs.set(id, { id, kind: isTask ? 'task' : 'command', startedAt: parsed, label: firstLine(str(r.description), 120) || (useId ? (labels[useId] ?? '') : '') })
+      jobs.set(id, { id, kind: isTask ? 'task' : 'command', startedAt: parsed, label: redact(firstLine(str(r.description), 120)) || (useId ? (labels[useId] ?? '') : '') })
     }
     if (useId) delete labels[useId]
     if (str(r.task_id) && /^Successfully stopped task/.test(str(r.message))) end(str(r.task_id), parsed)

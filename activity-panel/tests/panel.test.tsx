@@ -1057,7 +1057,7 @@ test('in a Git repository, files changed by any means count, but not ones alread
   // script changes build.ts and creates new.ts. Nothing goes through the edit tools.
   let phase: 'before' | 'after' = 'before'
   on('process.run', (_: unknown, e: { readonly argv: readonly string[]; readonly init?: { readonly stdin?: string } }) => {
-    const [, sub] = e.argv
+    const sub = e.argv.find(a => a === 'rev-parse')
     if (sub === 'rev-parse') return { value: { exitCode: 0, stdout: '/repo\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     if (e.argv.includes('status')) {
       const out = phase === 'before' ? ' M notes.md\0' : ' M notes.md\0 M build.ts\0?? new.ts\0'
@@ -1095,7 +1095,7 @@ test('committing files that were already changed does not count them as changed'
   let phase: 'before' | 'after' = 'before'
   const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
   on('process.run', (_: unknown, e: { readonly argv: readonly string[]; readonly init?: { readonly stdin?: string } }) => {
-    const [, sub] = e.argv
+    const sub = e.argv.find(a => a === 'rev-parse')
     if (sub === 'rev-parse') return ok('/repo\n')
     if (e.argv.includes('status')) return ok(phase === 'before' ? ' M a.ts\0 M b.ts\0' : '')
     const one = e.argv.at(-1) as string
@@ -2193,7 +2193,7 @@ test('a compaction between tasks does not take the last task\'s changed files', 
   const argvs: string[][] = []
   on('process.run', (_: unknown, e: { readonly argv: readonly string[]; readonly init?: { readonly stdin?: string } }) => {
     argvs.push([...e.argv])
-    if (e.argv[1] === 'rev-parse') return { value: { exitCode: 0, stdout: '/repo\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    if (e.argv.includes('rev-parse')) return { value: { exitCode: 0, stdout: '/repo\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     if (e.argv.includes('status')) {
       const out = phase === 'before' ? '' : ' M a.ts\0 M b.ts\0'
       return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -2218,6 +2218,11 @@ test('a compaction between tasks does not take the last task\'s changed files', 
   await ui.unmount()
   // Git's status never takes the index lock beside Claude's own git commands.
   expect(argvs.filter(a => a.includes('status')).every(a => a.includes('--no-optional-locks'))).toBe(true)
+  // Nor does it run a program the repository's config names (fsmonitor, clean filters).
+  const gits = argvs.filter(a => a[0] === 'git')
+  expect(gits.length).toBeGreaterThan(0)
+  expect(gits.every(a => a.join(' ').startsWith('git -c core.fsmonitor=false '))).toBe(true)
+  expect(argvs.filter(a => a.includes('hash-object')).every(a => a.includes('--no-filters'))).toBe(true)
 })
 
 test('after a compaction, Main working on an app message shows as a "Continuing" task, not Done', async ($, on) => {

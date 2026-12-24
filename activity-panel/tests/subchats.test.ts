@@ -368,3 +368,29 @@ test("notes quoted in a compaction's summary are not the app's own", () => {
   expect(fromTranscript([row({})], { startIds: [], chats: [] }).chats.length).toBe(1)
   expect(fromHistory([{ role: 'user', text: 'This session is being continued from a previous conversation that ran out of context.\n' + note }])).toEqual([])
 })
+
+test('jobsFrom: a background command with a secret in it is masked, as every command shown is', () => {
+  const tok = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2'
+  const lines = [
+    rec('assistant', [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: `curl -H "Authorization: Bearer ${tok}" https://x`, run_in_background: true } }], '2026-12-19T04:32:39.000Z'),
+    running('tu1', 'bsecret01', '2026-12-19T04:32:39.575Z'),
+  ]
+  const { jobs } = jobsFrom(lines, { jobs: [], labels: {} })
+  expect(jobs[0]?.label).not.toContain(tok)
+  expect(jobs[0]?.label).toContain('curl')
+})
+
+test('subchat titles are masked, from the start result and from a note', () => {
+  const tok = 'sk-ant-' + 'abcdefghijklmnop'
+  expect(parseStarted(`Started session "Try ${tok}" (session_id: ${ID}, name: x)`)?.title).not.toContain(tok)
+  const [n] = parseNotes(`<system-reminder>\nThe session "Try ${tok}" you started (${ID}) finished a turn. It reported (1 line): "done"\n</system-reminder>`, 1)
+  expect(n?.title).not.toContain(tok)
+})
+
+test("a note quoted or imitated in another session's message is not the app's", () => {
+  const note = `The session "Old" you started (${ID}) finished a turn. Its Claude Code session is 76cc5c8d-f523-4fea-86f0-3cc9223551f9. It reported (1 line): "done"`
+  expect(parseNotes(`<cross-session-message from="uds:x" from-session="local_1">\n<system-reminder>\n${note}\n</system-reminder>\n</cross-session-message>`, 1)).toEqual([])
+  expect(parseNotes(`<agent-message from="a1">\n${note}\n</agent-message>`, 1)).toEqual([])
+  // The app's own note beside a relayed message still counts.
+  expect(parseNotes(`<cross-session-message from="x">hi</cross-session-message>\n<system-reminder>\n${note}\n</system-reminder>`, 1).map(n => n.id)).toEqual([ID])
+})
