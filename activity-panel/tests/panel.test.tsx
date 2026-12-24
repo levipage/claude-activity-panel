@@ -1559,7 +1559,7 @@ test('a chat that opens before its first reply shows the last limits any chat sa
   ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   expect(await textOf(ui)).toMatch(/5-hour \| 43%/)
   await ui.unmount()
-  expect(store.get('limits')).toEqual([{ kind: 'five_hour', pct: 43, resetsAt: later }])
+  expect(store.get('limits')).toEqual([{ kind: 'five_hour', pct: 43, resetsAt: later, at: expect.any(Number) }])
 })
 
 test('a report that leaves out a reset 5-hour window keeps it in the footer at 0%', async ($, on) => {
@@ -1578,6 +1578,8 @@ test('a report that leaves out a reset 5-hour window keeps it in the footer at 0
   expect(text).toMatch(/5-hour \| 0%/)
   expect(text).toMatch(/Weekly \| 21%/)
   await ui.unmount()
+  // Saved only from a reply: figures of unknown age never go into the shared copy.
+  await $.session.measure({ changed: [], context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported } as never)
   // Saved with both, so the next chat has the 5-hour limit too.
   expect((store.get('limits') as { kind: string }[]).map(l => l.kind).sort()).toEqual(['five_hour', 'seven_day'])
 })
@@ -1598,6 +1600,8 @@ test('a 5-hour window left out for 5 hours after its reset goes from the footer'
   expect(text).not.toMatch(/5-hour/)
   expect(text).toMatch(/Weekly \| 16%/)
   await ui.unmount()
+  // Saved only from a reply: figures of unknown age never go into the shared copy.
+  await $.session.measure({ changed: [], context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported } as never)
   expect((store.get('limits') as { kind: string }[]).map(l => l.kind)).toEqual(['seven_day'])
 })
 
@@ -1632,6 +1636,8 @@ test('after a plan change drops the 5-hour window, its old figure goes before it
   expect(text).not.toMatch(/5-hour/)
   expect(text).toMatch(/Weekly \| 0%/)
   await ui.unmount()
+  // Saved only from a reply: figures of unknown age never go into the shared copy.
+  await $.session.measure({ changed: [], context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported } as never)
   expect((store.get('limits') as { kind: string }[]).map(l => l.kind)).toEqual(['seven_day'])
 })
 
@@ -1650,7 +1656,65 @@ test('after switching to an account billed by spend, the old 5-hour and Weekly f
   expect(text).toMatch(/Spend \| 12%/)
   expect(text).not.toMatch(/5-hour|Weekly/)
   await ui.unmount()
+  // Saved only from a reply: figures of unknown age never go into the shared copy.
+  await $.session.measure({ changed: [], context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported } as never)
   expect((store.get('limits') as { kind: string }[]).map(l => l.kind)).toEqual(['spend_limit'])
+})
+
+// The panel's once-a-second tick, fired by hand (see the idle backstop's test).
+const handTick = (on: any) => {
+  let fire: (() => void) | undefined
+  on('clock.every', () => new Promise(r => (fire = () => r({ value: undefined }))) as never)
+
+  return async () => {
+    fire?.()
+    await settle()
+  }
+}
+
+test('an idle chat takes the newer limits another chat saved; its own stay while they are newer', async ($, on) => {
+  const later = new Date(50_000_000_000).toISOString()
+  const store = new Map<string, unknown>()
+  let reported: unknown[] = []
+  engine(on, [], store, () => ({ startedAt: 0, context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported }))
+  on('tool.call', () => ({ result: {} }) as never)
+  const tickOnce = handTick(on)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  // This chat's reply: Weekly at 9%.
+  reported = [{ kind: 'seven_day', percentUsed: 9, resetsAt: later }]
+  await $.session.measure({ changed: [], context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported } as never)
+  // An older figure in the shared copy doesn't replace this chat's own.
+  store.set('limits', [{ kind: 'seven_day', pct: 5, resetsAt: later, at: clock - 60_000 }])
+  clock += 30_000
+  await tickOnce()
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/Weekly \| 9%/)
+  await ui.unmount()
+  // Another chat replies later with 14%: this chat, sending nothing, shows it.
+  store.set('limits', [{ kind: 'seven_day', pct: 14, resetsAt: later, at: clock + 1 }])
+  clock += 30_000
+  await tickOnce()
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/Weekly \| 14%/)
+  await ui.unmount()
+})
+
+test('a chat that reloads never shows or saves its older figures over a newer saved one', async ($, on) => {
+  const later = new Date(50_000_000_000).toISOString()
+  // Another chat's reply a minute ago: Weekly at 14%.
+  const saved = [{ kind: 'seven_day', pct: 14, resetsAt: later, at: clock - 60_000 }]
+  const store = new Map<string, unknown>([['limits', saved]])
+  // This chat's engine still holds the figure from its last reply, hours ago: 9%.
+  engine(on, [], store, () => ({ startedAt: 0, context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: [{ kind: 'seven_day', percentUsed: 9, resetsAt: later }] }))
+  on('tool.call', () => ({ result: {} }) as never)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Go', turnId: 't1' })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/Weekly \| 14%/)
+  await ui.unmount()
+  expect(store.get('limits')).toEqual(saved)
 })
 
 test('a choice saved in one chat does not undo a choice another chat made', async ($, on) => {

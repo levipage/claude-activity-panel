@@ -61,7 +61,11 @@ export type AgentRow = {
   isHeld?: boolean
 }
 
-export type Limit = { kind: string; pct: number; resetsAt?: string }
+/**
+ * `at`: when a response reported the figure (ms). Missing when its age isn't known (the
+ * engine's figures before this chat's first response since the panel loaded).
+ */
+export type Limit = { kind: string; pct: number; resetsAt?: string; at?: number }
 
 export type Usage = {
   contextPct?: number

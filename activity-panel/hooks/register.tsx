@@ -60,6 +60,8 @@ import {
   lines,
   liveText,
   messageTitle,
+  newerSaved,
+  reportedAt,
   modeName,
   modelName,
   pctText,
@@ -140,6 +142,8 @@ let durations: Durations = {}
 let lastAgentPoll = 0
 let lastRefresh = 0
 let lastTick = 0
+// When the shared limits were last read while this chat waits (see adoptSavedLimits).
+let lastLimitsRead = 0
 // How many images the last message carried when it had no text (0 otherwise), and
 // when it was sent: the turn it starts follows at once, so an older one is stale (a
 // message that never started a turn must not make a later continuation a new task).
@@ -770,13 +774,13 @@ async function refreshUsage($: EngineInterface) {
       // session compacts at, which the app's meter measures against.
       const u = await $.session.usage({ breakdown: 'summary' }).catch(() => $.session.usage())
       const t = await $.clock.now()
-      const reported = u.rateLimits.map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt }))
+      const reported = engineLimits(u.rateLimits, lastMeasured)
       saveLimits($, reported, t)
       await update($, snap, s => ({
         ...s,
         usage: {
           ...withContext(s, u.context.percent, u.context.tokens, u.context.window, u.context.breakdown?.rawMaxTokens ?? s.usage.compactWindow),
-          limits: keepLimits(reported, s.usage.limits, t),
+          limits: newerLimits(reported, s.usage.limits, t),
           costUsd: u.cost?.usd,
         },
       }))
@@ -790,10 +794,24 @@ async function refreshUsage($: EngineInterface) {
 // are kept in the store: a chat that opens shows them until its own first reply brings
 // fresh ones. (A figure past its reset time already shows 0%: see isPastReset.)
 // Saved only when they change, without waiting (the store is shared and can be slow).
+// Each figure carries when it was reported (`at`), and the newest any chat saw wins: a
+// chat that has sent nothing for a while would otherwise show its own old figure (9%
+// beside another chat's 14%), and one reloading would save its old figure over a newer.
+// Figures of unknown age (the engine's, before this chat's first response since the panel
+// loaded) are shown only when nothing newer is, and never saved.
 let savedLimits = ''
+// When this chat last had a response (session.measure), which is how old the engine's
+// figures are; undefined before the first one since the panel loaded.
+let lastMeasured: number | undefined
+const engineLimits = (rs: { kind: string; percentUsed: number; resetsAt?: string }[], at: number | undefined): Limit[] =>
+  rs.map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt, ...(at !== undefined ? { at } : {}) }))
+// A report replaces what is shown unless what is shown is newer.
+const newerLimits = (reported: Limit[], shown: Limit[], now: number): Limit[] =>
+  reportedAt(reported) >= reportedAt(shown) ? keepLimits(reported, shown, now) : shown
 function saveLimits($: EngineInterface, reported: Limit[], now: number) {
-  if (!reported.length) return
+  if (!reported.length || !reportedAt(reported)) return
   const before = savedLimits ? (JSON.parse(savedLimits) as Limit[]) : []
+  if (reportedAt(reported) < reportedAt(before)) return
   const limits = keepLimits(reported, before, now)
   const json = JSON.stringify(limits)
   if (json === savedLimits) return
@@ -1061,6 +1079,19 @@ async function loadSavedLimits($: EngineInterface) {
   await update($, snap, s => (s.usage.limits.length ? s : { ...s, usage: { ...s.usage, limits } }))
 }
 
+// While this chat sends nothing, other chats keep reporting the account's limits: take
+// their saved figures once they are newer than the ones shown (see saveLimits).
+async function adoptSavedLimits($: EngineInterface, now: number) {
+  const stored = (await $.store.get('limits').catch(() => undefined)) as Limit[] | undefined
+  if (!Array.isArray(stored)) return
+  const s = await read($, snap)
+  if (s.isDemo) return
+  const newer = newerSaved(stored.filter(l => !longGone(l, now)), s.usage.limits)
+  if (!newer) return
+  if (reportedAt(stored) > reportedAt(savedLimits ? (JSON.parse(savedLimits) as Limit[]) : [])) savedLimits = JSON.stringify(stored)
+  await update($, snap, x => (newerSaved(newer, x.usage.limits) ? { ...x, usage: { ...x.usage, limits: newer } } : x))
+}
+
 const COMPACT_TITLE = /^\/compact\b/i
 
 // A compaction is starting. Mid-task (an automatic one) it is noted on the task;
@@ -1316,6 +1347,12 @@ async function tick($: EngineInterface) {
     }
     // Devices: adb's server looked for once a minute while a task shows (see watchDevices).
     if (s.startedAt !== undefined && !s.isDemo) void watchDevices($).catch(() => undefined)
+    // The account's limits as other chats last saw them, every 20 s: the newest wins, so
+    // this chat's own figures stay while they are the latest.
+    if (t - lastLimitsRead >= 20_000) {
+      lastLimitsRead = t
+      void adoptSavedLimits($, t).catch(() => undefined)
+    }
     if (!isTaskRunning && (resetPassed || t - lastRefresh >= 60_000)) {
       lastRefresh = t
       await update($, nowAtom, () => t)
@@ -1673,7 +1710,7 @@ export const register: Register = on => {
             // Shown limits stay until a report brings some (none before the first reply).
             // The task's share is still measured from real reported figures only
             // (limitsAtStart above), never from saved ones.
-            limits: keepLimits((u?.rateLimits ?? []).map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt })), s.usage.limits, t),
+            limits: newerLimits(engineLimits(u?.rateLimits ?? [], lastMeasured), s.usage.limits, t),
             costUsd: u?.cost?.usd,
           },
         }
@@ -1865,14 +1902,16 @@ export const register: Register = on => {
   on('session.measure', async ($, e, next) => {
     const out = await next(e)
     try {
-      const limits = e.rateLimits.map((r): Limit => ({ kind: r.kind, pct: r.percentUsed, resetsAt: r.resetsAt }))
       const t = await $.clock.now()
+      // A response: its figures are as new as can be.
+      lastMeasured = t
+      const limits = engineLimits(e.rateLimits, t)
       saveLimits($, limits, t)
       await update($, snap, s => ({
         ...s,
         usage: {
           ...withContext(s, e.context.percent, e.context.tokens, e.context.window),
-          limits: keepLimits(limits, s.usage.limits, t),
+          limits: newerLimits(limits, s.usage.limits, t),
           costUsd: e.cost?.usd ?? s.usage.costUsd,
         },
       }))

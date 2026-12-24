@@ -171,6 +171,14 @@ export const isPastReset = (l: Limit, now: number): boolean => {
   return Number.isFinite(at) && at <= now
 }
 
+// When a set of limits was reported: its newest stamp, 0 when none has one (age unknown).
+export const reportedAt = (ls: Limit[]): number => ls.reduce((m, l) => Math.max(m, l.at ?? 0), 0)
+
+// Limits that are newer than the ones shown: the shared copy another chat saved, once it
+// holds a later report than this chat's. Undefined when what is shown is as new.
+export const newerSaved = (saved: Limit[], shown: Limit[]): Limit[] | undefined =>
+  saved.length && reportedAt(saved) > reportedAt(shown) ? saved : undefined
+
 // The footer's line under a limit: "Resets in 2h 6m" while the window runs; once its
 // reset time has passed, when it reset ("Reset at 3:00 PM", or "Reset Mon 3:00 PM" on
 // an earlier day), until the next response reports the new window.
