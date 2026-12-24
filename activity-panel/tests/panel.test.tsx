@@ -51,7 +51,18 @@ const engine = (on: any, agents: unknown[] | (() => unknown[]) = [], store?: Map
   }))
   on('agent.list', () => ({ value: typeof agents === 'function' ? agents() : agents }))
   on('store.set', (_: unknown, e: { key: string; value: unknown }) => (store?.set(e.key, e.value), { value: undefined }))
-  on('store.get', (_: unknown, e: { key: string }) => ({ value: store?.get(e.key) }))
+  // A versioned read gets a version that goes up whenever the value changed, however it
+  // was written (this chat's set, or a test playing another chat's write into the map).
+  const seen = new Map<string, { json: string; version: number }>()
+  const versionOf = (key: string) => {
+    const json = JSON.stringify(store?.get(key) ?? null)
+    const was = seen.get(key) ?? { json: 'null', version: 0 }
+    const now = json === was.json ? was : { json, version: was.version + 1 }
+    seen.set(key, now)
+
+    return now.version
+  }
+  on('store.get', (_: unknown, e: { key: string; isVersioned?: true }) => (e.isVersioned ? { value: store?.get(e.key), version: versionOf(e.key) } : { value: store?.get(e.key) }))
   on('session.measure', (_: unknown, e: { changed: string[] }) => ({ changed: e.changed }))
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
@@ -1573,6 +1584,8 @@ test('a report that leaves out a reset 5-hour window keeps it in the footer at 0
   on('tool.call', () => ({ result: {} }) as never)
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  // The first reply brings this account's figures (until then the saved ones show).
+  await $.session.measure({ changed: [], context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported } as never)
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const text = await textOf(ui)
   expect(text).toMatch(/5-hour \| 0%/)
@@ -1631,6 +1644,8 @@ test('after a plan change drops the 5-hour window, its old figure goes before it
   on('tool.call', () => ({ result: {} }) as never)
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  // The first reply brings this account's figures (until then the saved ones show).
+  await $.session.measure({ changed: [], context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported } as never)
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const text = await textOf(ui)
   expect(text).not.toMatch(/5-hour/)
@@ -1651,6 +1666,8 @@ test('after switching to an account billed by spend, the old 5-hour and Weekly f
   on('tool.call', () => ({ result: {} }) as never)
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  // The first reply brings this account's figures (until then the saved ones show).
+  await $.session.measure({ changed: [], context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: reported } as never)
   const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   const text = await textOf(ui)
   expect(text).toMatch(/Spend \| 12%/)
@@ -1715,6 +1732,30 @@ test('a chat that reloads never shows or saves its older figures over a newer sa
   expect(await textOf(ui)).toMatch(/Weekly \| 14%/)
   await ui.unmount()
   expect(store.get('limits')).toEqual(saved)
+})
+
+test('with chats on an older panel saving figures with no time, a reloaded chat still shows and follows the shared copy', async ($, on) => {
+  const later = new Date(50_000_000_000).toISOString()
+  // An older panel saved Weekly at 28%, with no time.
+  const store = new Map<string, unknown>([['limits', [{ kind: 'seven_day', pct: 28, resetsAt: later }]]])
+  // This chat's engine still holds 5% from its last reply, long ago (seen: the BJJ chats).
+  engine(on, [], store, () => ({ startedAt: 0, context: { window: 200000, percent: 10, tokens: 20000 }, rateLimits: [{ kind: 'seven_day', percentUsed: 5, resetsAt: later }] }))
+  on('tool.call', () => ({ result: {} }) as never)
+  const tickOnce = handTick(on)
+
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/Weekly \| 28%/)
+  await ui.unmount()
+  // Another chat on the older panel replies: 30%, again with no time. Taken at the next read.
+  store.set('limits', [{ kind: 'seven_day', pct: 30, resetsAt: later }])
+  clock += 30_000
+  await tickOnce()
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  expect(await textOf(ui)).toMatch(/Weekly \| 30%/)
+  await ui.unmount()
+  // Nothing saved over it from this chat's old figure.
+  expect(store.get('limits')).toEqual([{ kind: 'seven_day', pct: 30, resetsAt: later }])
 })
 
 test('a choice saved in one chat does not undo a choice another chat made', async ($, on) => {
