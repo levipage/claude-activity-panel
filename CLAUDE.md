@@ -12,7 +12,7 @@ Check every look change against this before any mockup, and say in the message w
 - **Section summaries** (right of a heading) are secondary gray. A summary takes a status colour only when the whole summary is the alert ("2 failed" red, "Changes after tests" amber); never colour a normal count, and never mix two colours in one summary.
 - **Columns:** a row's state goes in the shared Status column (left-aligned, the same place as Working, Done, Running), and times in the time column after it. Keep state words short: the Status column widens for every section to fit the longest.
 - **Type:** the app's font everywhere; monospace (Consolas) only for clocks, numbers, commands and paths. Four levels: status title, section headings (heading size, semibold), rows (body), sub-labels (body, semibold gray).
-- **Marks:** no emoji, no dots or outlines around things, fold arrows ⯈ ⯆ only on sections that expand.
+- **Marks:** no emoji, no dots or outlines around things, fold arrows ⯈ ⯆ only on sections that expand. One icon is allowed: the outline cloud after a cloud subchat's name, in secondary gray (the person's choice, 25 Dec 2026; "· Cloud" in the terminal). It is not a reason to add others.
 - **New colours** need a reason and go into the palette in `hooks/register.tsx` and the list in `tests/style.test.tsx`; the style tests fail on any colour not listed.
 
 ## Mockups

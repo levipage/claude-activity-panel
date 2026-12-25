@@ -7,6 +7,10 @@
 //    Code session id: the transcript file it writes);
 //  - that record lists the background jobs it started and the app's word as each ended,
 //    so a subchat whose reply ended while its jobs run shows Running.
+// A cloud subchat (start_session with target "cloud") has none of these: its start's
+// result names only the app's task ("Requested a cloud session … (task_id: task_…)"), the
+// app's note as its first turn ends names its cloud session, and from then on what it said
+// comes from the app's reader of cloud sessions (list_events), read by register.tsx.
 // Pure functions only; register.tsx does the reading.
 
 import type { Job, Subchat, SubchatState } from '../types'
@@ -35,6 +39,82 @@ export const parseStarted = (said: string): { id: string; title: string } | unde
   const title = redact(/Started session\s+"([^"]*)"/i.exec(said)?.[1] ?? '')
 
   return { id, title }
+}
+
+// start_session's result for a cloud session: 'Requested a cloud session for "T" (task_id:
+// task_…). The app creates it …'. Kept by its task id until the app names its session.
+export const parseCloudRequested = (said: string): { id: string; title: string } | undefined => {
+  // 'Requested a cloud session on owner/repo for "T" …' when it names another repository.
+  const m = /Requested a cloud session(?: on [^\s"]+)? for "([^"]*)" \(task_id:\s*(task_[0-9a-f]{6,})\)/i.exec(said)
+  if (!m) return undefined
+
+  return { id: m[2]!, title: redact(m[1] ?? '') }
+}
+
+// The app's notes about a cloud subchat (seen: Wild Tricks, Game Ideas, App Ideas,
+// 20–25 Dec 2026), each for its task (task_…, "T"):
+//  - started: 'The user started your suggested background task task_… ("T") in a separate
+//    cloud session.' (a proposal the person started);
+//  - first, turn: 'The cloud session for task task_… ("T") [has] ended its first turn.' or
+//    '… ended a turn after your message.', then '… list_events takes session_id session_…;'
+//    (its cloud session);
+//  - asked: '… stopped to ask the user something. Unless they have answered since, it
+//    still waits' (mid-turn: only the person can answer, in that session).
+// No note comes on a later turn unless this chat messaged it.
+export type CloudNote = { id: string; title: string; kind: 'started' | 'first' | 'turn' | 'asked'; cloud?: string }
+const CLOUD_STARTED = /The user started your suggested background task (task_[0-9a-f]{6,}) \("([^"]*)"\) in a separate cloud session/g
+const CLOUD_ENDED = /The cloud session for task (task_[0-9a-f]{6,}) \("([^"]*)"\) (?:has )?ended (its first turn|a turn after your message)\.[^<]*?session_id ((?:session|cse)_[A-Za-z0-9]{8,})/g
+const CLOUD_ASKED = /The cloud session for task (task_[0-9a-f]{6,}) \("([^"]*)"\) stopped to ask the user something/g
+export const parseCloudNotes = (raw: string): CloudNote[] => {
+  const text = withoutRelayed(raw)
+
+  return [
+    ...[...text.matchAll(CLOUD_STARTED)].map(m => ({ id: m[1]!, title: redact(m[2] ?? ''), kind: 'started' as const })),
+    ...[...text.matchAll(CLOUD_ENDED)].map(m => ({ id: m[1]!, title: redact(m[2] ?? ''), kind: m[3]!.startsWith('its') ? ('first' as const) : ('turn' as const), cloud: m[4]! })),
+    ...[...text.matchAll(CLOUD_ASKED)].map(m => ({ id: m[1]!, title: redact(m[2] ?? ''), kind: 'asked' as const })),
+  ]
+}
+
+// Whether a message holds any of the app's notes about subchats, local or cloud.
+export const hasSubchatNote = (text: string): boolean =>
+  text.includes('you started (local_') || text.includes('in a separate cloud session') || text.includes('The cloud session for task')
+
+// A cloud session's latest events as the app's reader gives them: rows headed
+// '[Claude 2026-12-25 00:55 UTC]', '[Claude calls WrapUp …]', '[tool output …]',
+// '[turn ended …]', each followed by its lines indented. The newest row a turn's end: its
+// turn ended (Replied when that turn's WrapUp asked the person something, else Done);
+// any other: still at work. Its line: the start of the last thing it said. The turn's
+// start: the row after the previous turn's end, when the page reaches it.
+// Undefined when the page shows no rows (all of them hidden or cut).
+export type CloudRead = { status: 'working' | 'replied' | 'done'; line: string; lastAt: number; endedAt?: number; turnStart?: number }
+const ROW = /^\[([^\]\n]*?) (\d{4}-\d\d-\d\d) (\d\d:\d\d)(?::\d\d)? UTC\]\s*$/
+export const parseCloudEvents = (text: string): CloudRead | undefined => {
+  const rows: { head: string; at: number; body: string[] }[] = []
+  for (const raw of text.split('\n')) {
+    const m = ROW.exec(raw)
+    if (m) {
+      const at = Date.parse(`${m[2]}T${m[3]}:00Z`)
+      rows.push({ head: m[1]!.trim(), at: Number.isFinite(at) ? at : 0, body: [] })
+    } else if (rows.length && /^\s/.test(raw)) rows[rows.length - 1]!.body.push(raw.trim())
+  }
+  if (!rows.length) return undefined
+  const last = rows[rows.length - 1]!
+  const ended = last.head === 'turn ended'
+  // This turn's rows: after the previous turn's end.
+  let from = -1
+  for (let i = rows.length - 2; i >= 0; i--) if (rows[i]!.head === 'turn ended') { from = i; break }
+  const turn = rows.slice(from + 1)
+  const said = [...turn].reverse().find(r => r.head === 'Claude')
+  const asked = turn.some(r => r.head === 'Claude calls WrapUp' && /"ask"\s*:\s*"[^"]/.test(r.body.join(' ')))
+  const turnStart = from >= 0 ? turn[0]?.at : undefined
+
+  return {
+    status: ended ? (asked ? 'replied' : 'done') : 'working',
+    line: said ? redact(firstLine(said.body.join('\n'), 300)) : '',
+    lastAt: last.at,
+    ...(ended ? { endedAt: last.at } : {}),
+    ...(turnStart ? { turnStart } : {}),
+  }
 }
 
 // The app's note when a subchat ends a turn:
@@ -88,6 +168,27 @@ export const messagedId = (tool: string, input: Record<string, unknown>): string
 // The rows of this chat's own conversation, as far as this file reads them.
 export type HistoryRow = { role: string; text: string; toolUses?: { tool: string; input?: Record<string, unknown>; text?: string }[] }
 
+// A cloud note on a subchat. A turn's end gives its cloud session and, until the app's
+// reader says more, a Done state (its first turn timed from its start); a later note's
+// state replaces an older one. Stopped to ask: Replied, and `cloudAskedAt` holds it so
+// while the reader shows nothing newer (mid-turn, it reads as at work).
+export const CLOUD_FIRST_LINE = 'Ended its first turn'
+export const CLOUD_ASKED_LINE = 'Waiting for your answer in that session'
+export const applyCloudNote = (c: Subchat, n: CloudNote, at: number): Subchat => {
+  const base: Subchat = { ...c, isCloud: true, ...(n.cloud ? { cloud: n.cloud } : {}) }
+  const newer = !c.state || (at > 0 && at > c.state.at)
+  if (n.kind === 'started' || !newer) return base
+  if (n.kind === 'asked') {
+    const since = c.state?.status === 'working' ? c.state.since : !c.state && at > 0 && !c.isUntimed ? c.startedAt : 0
+
+    return { ...base, cloudAskedAt: at, state: { status: 'replied', line: CLOUD_ASKED_LINE, since, endedAt: at, at } }
+  }
+  const first = n.kind === 'first' && !c.state && at > 0 && !c.isUntimed
+  const { cloudAskedAt: _, ...rest } = base
+
+  return { ...rest, state: { status: 'done', line: n.kind === 'first' ? CLOUD_FIRST_LINE : 'Ended a turn', since: first ? c.startedAt : 0, endedAt: at, at } }
+}
+
 // Subchats being gathered from what this chat said earlier, by id. A known time (`at`) is
 // kept; without one (the engine's rows hold none) the subchat is `isUntimed`, and
 // startedAt only orders it (oldest lowest, far below any real time).
@@ -107,9 +208,11 @@ class Found {
   }
 
   started(said: string, at?: number) {
-    const s = parseStarted(said)
+    const local = parseStarted(said)
+    const cloud = local ? undefined : parseCloudRequested(said)
+    const s = local ?? cloud
     if (!s || this.byId.has(s.id)) return
-    this.byId.set(s.id, { id: s.id, title: s.title || 'Subchat', ...this.stamp(at) })
+    this.byId.set(s.id, { id: s.id, title: s.title || 'Subchat', ...(cloud ? { isCloud: true as const } : {}), ...this.stamp(at) })
   }
 
   // The app's notes in one message; the latest note of each subchat wins.
@@ -122,6 +225,10 @@ class Found {
       // message this read doesn't see, so it has no time (since 0), never days' worth.
       const timed = at !== undefined && !c.isUntimed && !c.state
       this.byId.set(n.id, { ...c, ...(n.record ? { record: n.record } : {}), state: { ...n.state, since: timed ? c.startedAt : 0, endedAt: at ?? 0 } })
+    }
+    for (const n of parseCloudNotes(text)) {
+      const c = this.byId.get(n.id) ?? { id: n.id, title: n.title || 'Subchat', isCloud: true as const, ...this.stamp(at) }
+      this.byId.set(n.id, applyCloudNote(c, n, at ?? 0))
     }
   }
 
@@ -174,7 +281,10 @@ export const isScanLine = (line: string): boolean =>
   line.includes(DETACH_TOOL) ||
   line.includes('is now a top-level session') ||
   line.includes(ARCHIVE_TOOL) ||
-  line.includes('Archived session')
+  line.includes('Archived session') ||
+  line.includes('Requested a cloud session') ||
+  line.includes('in a separate cloud session') ||
+  line.includes('The cloud session for task')
 
 const blockText = (b: unknown): string => {
   if (typeof b === 'string') return b
@@ -249,6 +359,8 @@ export const mergeFound = (list: Subchat[], found: Subchat[]): Subchat[] => {
     if (h.state && (!c.state || h.state.at > c.state.at)) out = { ...out, state: h.state }
     if (h.record && h.record !== c.record && (!c.record || (h.state?.at ?? 0) >= (c.state?.at ?? 0))) out = { ...out, record: h.record }
     if (h.isGone && !c.isGone) out = { ...out, isGone: true }
+    if (h.isCloud && !c.isCloud) out = { ...out, isCloud: true }
+    if (h.cloud && h.cloud !== c.cloud) out = { ...out, cloud: h.cloud }
     if (out !== c) changed = true
 
     return out

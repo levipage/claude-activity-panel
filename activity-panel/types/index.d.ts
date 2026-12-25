@@ -262,8 +262,15 @@ export type Device = {
 
 /** A chat this chat started (the app's start_session), as the main chat keeps it. */
 export type Subchat = {
-  /** The app's session id (local_…). */
+  /** The app's session id (local_…), or for a cloud subchat the app's task id (task_…). */
   id: string
+  /** Started in the cloud (start_session's target "cloud"). */
+  isCloud?: true
+  /** A cloud subchat's cloud session (session_…), from the app's note as its first turn ended. */
+  cloud?: string
+  /** A cloud subchat stopped mid-turn to ask the person (the app's note): when. Its row
+   *  reads Replied until the app's reader shows it went on. */
+  cloudAskedAt?: number
   title: string
   startedAt: number
   /** Found in this chat's conversation, which holds no times: no time is shown. */

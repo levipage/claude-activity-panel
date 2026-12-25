@@ -85,7 +85,7 @@ import {
   withContext,
 } from './core'
 import type { Durations, VerifyKind } from './core'
-import { ARCHIVE_TOOL, DETACH_TOOL, fromHistory, fromTranscript, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, messagedId, parseGone, parseNotes, parseStarted, prune, runningJobs, SCAN_V, shownState, START_TOOL, utf8Length } from './subchats'
+import { applyCloudNote, ARCHIVE_TOOL, CLOUD_FIRST_LINE, DETACH_TOOL, fromHistory, hasSubchatNote, parseCloudEvents, parseCloudNotes, parseCloudRequested, fromTranscript, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, messagedId, parseGone, parseNotes, parseStarted, prune, runningJobs, SCAN_V, shownState, START_TOOL, utf8Length } from './subchats'
 import type { JobsRead, Scan } from './subchats'
 import { applyList, takeLists } from './devices'
 
@@ -198,7 +198,7 @@ async function writeDebug($: EngineInterface, force = false) {
       startedAt: s.startedAt,
       endedAt: s.endedAt,
       shown: { agents: s.agents.map(a => ({ id: a.id, name: a.name, status: a.status, endedAt: a.endedAt })), background: s.background ?? [], waiting: s.waiting, limits: s.usage.limits },
-      raw: debugRaw,
+      raw: { ...debugRaw, ...(Object.keys(cloudDebug).length ? { cloud: cloudDebug } : {}) },
     }
     // Each string masked before it becomes JSON: in JSON text quotes are escaped (\\"),
     // which the patterns for quoted values and name=value pairs no longer match. The whole
@@ -873,15 +873,21 @@ const windowLength = (l: Limit) => (/five|5h|session/i.test(l.kind) ? 5 : 7 * 24
 
 // ---------- subchats (see subchats.ts) ----------
 
+// The outline cloud after a cloud subchat's name, in the secondary gray (#A8A8A7).
+const CLOUD_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#A8A8A7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>'
+
 let lastChatsRead = 0
 
 // start_session's result: a subchat started.
 async function recordStarted($: EngineInterface, input: Record<string, unknown>, said: string) {
-  const started = parseStarted(said)
+  const local = parseStarted(said)
+  const cloud = local ? undefined : parseCloudRequested(said)
+  const started = local ?? cloud
   if (!started) return
   const t = await $.clock.now()
   const title = started.title || redact(str(input.title)) || 'Subchat'
-  await update($, subchatsAtom, l => [...l.filter(c => c.id !== started.id), { id: started.id, title, startedAt: t }])
+  await update($, subchatsAtom, l => [...l.filter(c => c.id !== started.id), { id: started.id, title, startedAt: t, ...(cloud ? { isCloud: true as const } : {}) }])
 }
 
 // Main sent a subchat a message (see messagedId): it is at work again, timed from now,
@@ -1064,6 +1070,27 @@ async function watchPass($: EngineInterface, all: boolean) {
 // delivered into a running turn, then in a turn's own text).
 const notesSeen = new Map<string, number>()
 async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
+  // A note can reach the panel twice (see notesSeen): taken once.
+  const cloudNotes = parseCloudNotes(text).filter(n => {
+    const key = `cloud|${n.id}|${n.kind}|${n.cloud ?? ''}`
+    const seen = notesSeen.get(key)
+    notesSeen.set(key, t)
+
+    return seen === undefined || t - seen > 10 * 60_000
+  })
+  if (cloudNotes.length) {
+    await update($, subchatsAtom, l => {
+      let next = l
+      for (const n of cloudNotes) {
+        const c = next.find(x => x.id === n.id)
+        const base: Subchat = c ?? { id: n.id, title: n.title || 'Subchat', startedAt: t, isCloud: true }
+        next = c ? next.map(x => (x.id === n.id ? applyCloudNote(base, n, t) : x)) : [...next, applyCloudNote(base, n, t)]
+      }
+
+      return next
+    })
+    void watchCloud($, true).catch(() => undefined)
+  }
   const notes = parseNotes(text, t).filter(n => {
     const key = `${n.id}|${n.state.status}|${n.state.line}`
     const seen = notesSeen.get(key)
@@ -1091,6 +1118,67 @@ async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
     return next
   })
   await watchRecords($, true)
+}
+
+// Cloud subchats: what each said, from the app's reader of cloud sessions (list_events on
+// its claude-code-remote server; no note comes after a cloud session's first turn). Read
+// every 2 minutes while one is at work, every 15 once its turn ended (Main or the person
+// may give it another), not at all once it no longer shows (isQuiet) or is gone. A read
+// that fails (the reader not in this session, or refused) waits 15 minutes. One pass at a
+// time. What it says is that session's text: only its first line is kept, masked.
+const CLOUD_SERVER = 'claude-code-remote'
+const CLOUD_BUSY_MS = 2 * 60_000
+const CLOUD_IDLE_MS = 15 * 60_000
+const cloudReadAt = new Map<string, number>()
+// Each cloud session's last read, for the debug file: when, and what came of it.
+const cloudDebug: Record<string, { at: number; result: string }> = {}
+let cloudPass: Promise<void> | undefined
+
+async function watchCloud($: EngineInterface, now = false) {
+  if (cloudPass) return
+  cloudPass = cloudWatchPass($, now).finally(() => {
+    cloudPass = undefined
+  })
+  await cloudPass
+}
+
+async function cloudWatchPass($: EngineInterface, now: boolean) {
+  const t = await $.clock.now()
+  for (const c of await read($, subchatsAtom)) {
+    if (!c.cloud || c.isGone || isQuiet(c, t)) continue
+    const last = cloudReadAt.get(c.cloud)
+    const wait = c.state?.status === 'working' ? CLOUD_BUSY_MS : CLOUD_IDLE_MS
+    if (last !== undefined && !(now && t - last >= 10_000) && t - last < wait) continue
+    cloudReadAt.set(c.cloud, t)
+    const got = await $.mcp.call(CLOUD_SERVER, 'list_events', { session_id: c.cloud, limit: 20 }).catch(() => undefined)
+    cloudDebug[c.cloud] = { at: t, result: !got ? 'call failed' : got.isError ? 'error' : (parseCloudEvents(got.content.map(b => (b && typeof b === 'object' && 'text' in b && typeof b.text === 'string' ? b.text : '')).join('\n'))?.status ?? 'no rows') }
+    if (!got || got.isError) {
+      // Try again in 15 minutes, whatever it was doing.
+      cloudReadAt.set(c.cloud, t + CLOUD_IDLE_MS - wait)
+      continue
+    }
+    const text = got.content.map(b => (b && typeof b === 'object' && 'text' in b && typeof b.text === 'string' ? b.text : '')).join('\n')
+    const ev = parseCloudEvents(text)
+    if (!ev) continue
+    await update($, subchatsAtom, l =>
+      l.map(x => {
+        if (x.id !== c.id) return x
+        const prev = x.state
+        // Its turn's start: from the page when it reaches the previous turn's end; its
+        // first turn from its start; otherwise unknown (no time), as for local subchats.
+        // Stopped to ask the person: Replied until the reader shows something newer.
+        if (x.cloudAskedAt && ev.status === 'working' && ev.lastAt <= x.cloudAskedAt + 60_000) return x
+        const { cloudAskedAt: _, ...rest } = x
+        const firstTurn = !prev || prev.line === CLOUD_FIRST_LINE
+        const since = ev.turnStart ?? (firstTurn && !x.isUntimed ? x.startedAt : prev?.status === 'working' ? prev.since : 0)
+        // The reader gives minutes: an end never before the start.
+        const state: SubchatState = { status: ev.status, line: ev.line || prev?.line || '', since, at: t, ...(ev.endedAt ? { endedAt: Math.max(ev.endedAt, since) } : {}) }
+        const same = prev && prev.status === state.status && prev.line === state.line && prev.endedAt === state.endedAt && prev.since === state.since
+
+        return same && !x.cloudAskedAt ? x : { ...rest, state }
+      }),
+    )
+  }
 }
 
 // The shared copy's version as this chat last read it (see adoptSavedLimits).
@@ -1389,6 +1477,7 @@ async function tick($: EngineInterface) {
     if (t - lastChatsRead >= 3000) {
       lastChatsRead = t
       void watchRecords($).catch(() => undefined)
+      void watchCloud($).catch(() => undefined)
     }
     // Devices: adb's server looked for once a minute while a task shows (see watchDevices).
     if (s.startedAt !== undefined && !s.isDemo) void watchDevices($).catch(() => undefined)
@@ -1607,7 +1696,7 @@ export const register: Register = on => {
     if (isImagesOnly && 'drop' in out) imagesOnly = 0
     // A message delivered into a turn already running starts no turn: the app's note that
     // a subchat ended its turn is read here, or its row would stay Working.
-    if (e.turnId && e.text.includes('you started (local_') && !('drop' in out)) {
+    if (e.turnId && hasSubchatNote(e.text) && !('drop' in out)) {
       const t = await $.clock.now().catch(() => 0)
       if (t) await subchatsOnTurn($, e.text, t).catch(() => undefined)
     }
@@ -3028,8 +3117,9 @@ export const register: Register = on => {
     const chatActive = (c: Subchat) => !c.state || c.state.status === 'working' || c.state.status === 'running'
     const chatStatus = (c: Subchat): { text: string; color: string } => {
       switch (c.state?.status) {
+        // A cloud one the app hasn't named a session for yet: still being set up.
         case undefined:
-          return { text: 'Started', color: C.sub }
+          return { text: c.isCloud ? 'Starting' : 'Started', color: C.sub }
         // Its reply ended asking something; nothing is open in it: neutral, not amber.
         case 'replied':
           return { text: 'Replied', color: C.text }
@@ -3056,16 +3146,26 @@ export const register: Register = on => {
     const chatEntry = (c: Subchat, isLast: boolean) => {
       const st = chatStatus(c)
       const ended = !chatActive(c)
-      const line = c.state?.line || (c.state ? '' : 'No update from it yet')
+      const line = c.state?.line || (c.state ? '' : c.isCloud ? 'Being set up in the cloud' : 'No update from it yet')
 
       return (
         <Box key={`sc-${c.id}`} flexDirection="column" paddingBottom={isLast ? 0 : 1}>
           <Box justifyContent="space-between" gap={2} alignItems="center">
-            <Box flexShrink={1} minWidth={0}>
+            <Box flexShrink={1} minWidth={0} alignItems="center">
               {/* White (each is the main agent of its own chat); gray once ended. */}
               <Text wrap="truncate-end" weight="semibold" bold color={ended ? DONE.text : C.text}>
                 {c.title}
               </Text>
+              {/* A cloud subchat: an outline cloud after its name (the person's choice, 25 Dec
+                  2026); in the terminal, which draws no pictures, the word. */}
+              {c.isCloud &&
+                (Svg ? (
+                  <Box flexShrink={0} paddingLeft={1}>
+                    <Svg source={CLOUD_ICON} alt="Cloud session" width={16} height={16} />
+                  </Box>
+                ) : (
+                  <Text color={C.sub}> · Cloud</Text>
+                ))}
             </Box>
             <Box flexShrink={0}>
               <Box width={statusW} flexShrink={0}>

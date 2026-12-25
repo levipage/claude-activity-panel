@@ -22,7 +22,7 @@ In Claude Code's own plugin storage on your computer:
 - which panel sections you opened or folded, and which chats you closed the panel in (for 30 days);
 - how long commands usually take, to show progress: the text of up to 1,500 recent commands (passwords and keys masked) with each one's usual time;
 - your last usage limits, so a new chat shows them right away;
-- for chats that one chat starts (subchats): per chat, the subchats found in its transcript (name, start time, the app's last note about each) and how far it was read. These are dropped after two days. Their background jobs are kept only in memory, while the panel runs.
+- for chats that one chat starts (subchats): per chat, the subchats found in its transcript (name, start time, the app's last note about each) and how far it was read. These are dropped after two days. Their background jobs are kept only in memory, while the panel runs. For a subchat started in the cloud, the panel asks the app's own reader of your cloud sessions what it last did (every 2 minutes while it works, every 15 once its turn ended), through the app's connection, and keeps only its state and the first line of its last message, masked like commands.
 - for Tools & devices, per chat: the devices adb listed (name, serial, how connected).
 
 None of this is used to build a profile of you or to change how Claude behaves.

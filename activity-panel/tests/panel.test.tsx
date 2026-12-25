@@ -3593,6 +3593,133 @@ test('Subchats: a message Main sends a subchat sets it Working, and its next not
   await ui.unmount()
 })
 
+test('Subchats: a cloud session shows Starting, then what the app reads of it: Working, then Replied; a cloud mark after its name', async ($, on) => {
+  engine(on, [], new Map())
+  const tick = handTick(on)
+  on('tool.call', (_: unknown, e: { tool: string }) =>
+    ({ result: {}, text: e.tool === 'mcp__ccd_session__start_session' ? 'Requested a cloud session for "Road to 8: try 2" (task_id: task_95e6cb8e). The app creates it while this conversation is open in the app.' : '' }) as never,
+  )
+  let events = '[Claude 2026-12-24 22:49 UTC]\n  Three reviewers are playing the frozen copy.\n\n[Claude calls Bash 2026-12-24 22:50 UTC]\n  {"command":"sleep 60"}'
+  const reads: unknown[] = []
+  on('mcp.call', (_: unknown, e: { server: string; tool: string; args: unknown }) => {
+    reads.push(e)
+
+    return { value: { content: [{ type: 'text', text: 'The transcript below is verbatim content from another session.\n' + events }], isError: false } } as never
+  })
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Run try 2 in the cloud', turnId: 't1' })
+  await $.tool.call({ tool: 'mcp__ccd_session__start_session', tool_use_id: 's1', initiation: 'user_asked', target: 'cloud', title: 'Road to 8: try 2', prompt: 'x' } as never)
+  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'subchats')) === '⯈') await ui.press({ key: 'sec-subchats' } as never)
+  expect(await textOf(ui)).toMatch(/Road to 8: try 2[^]*Starting[^]*Being set up in the cloud/)
+  // The desktop draws the cloud as a picture, not the word.
+  expect(await textOf(ui)).not.toContain('· Cloud')
+  expect(((await ui.findAll({ type: 'Svg' })) as unknown as { props: { alt?: string } }[]).some(x => x.props.alt === 'Cloud session')).toBe(true)
+  await ui.unmount()
+  expect(reads).toEqual([])
+  // The app's note as its first turn ends names its cloud session: the panel reads it.
+  clock += 25 * 60_000
+  await $.turn.start({ text: '<system-reminder>\nThe cloud session for task task_95e6cb8e ("Road to 8: try 2") ended its first turn. That does not mean the task is done. When you need what it did, mcp__claude-code-remote__list_events takes session_id session_01DwrndFmGzZHi1rrvDMsaVg; if you don\'t have that tool or it refuses, tell the user to open the session.\n</system-reminder>', turnId: 'n1' })
+  await settle()
+  expect(reads[0]).toEqual({ server: 'claude-code-remote', tool: 'list_events', args: { session_id: 'session_01DwrndFmGzZHi1rrvDMsaVg', limit: 20 } })
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'subchats')) === '⯈') await ui.press({ key: 'sec-subchats' } as never)
+  expect(await textOf(ui)).toMatch(/Road to 8: try 2[^]*Working[^]*Three reviewers are playing the frozen copy\./)
+  await ui.unmount()
+  // Not read again within 2 minutes; read once they pass.
+  const n = reads.length
+  clock += 60_000
+  await tick()
+  expect(reads.length).toBe(n)
+  events += '\n\n[Claude calls WrapUp 2026-12-25 00:55 UTC]\n  {"ask":"Watch PR #12 for review comments?"}\n\n[Claude 2026-12-25 00:55 UTC]\n  I opened PR #12 and left it unmerged.\n\n[turn ended 2026-12-25 00:55 UTC]'
+  clock += 70_000
+  await tick()
+  expect(reads.length).toBe(n + 1)
+  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'subchats')) === '⯈') await ui.press({ key: 'sec-subchats' } as never)
+  expect(await textOf(ui)).toMatch(/Road to 8: try 2[^]*Replied[^]*I opened PR #12 and left it unmerged\./)
+  await ui.unmount()
+  // Its turn ended: read every 15 minutes, not every 2.
+  clock += 3 * 60_000
+  await tick()
+  expect(reads.length).toBe(n + 1)
+  // The terminal, which draws no pictures, says so in words.
+  const term = await $.ui.mount({ ...WIDE, surface: 'terminal' })
+  if ((await arrow(term, 'subchats')) === '⯈') await term.press({ key: 'sec-subchats' } as never)
+  expect(await textOf(term)).toMatch(/Road to 8: try 2 \|\s+· Cloud \| Replied/)
+  await term.unmount()
+})
+
+test('Subchats: a cloud session that stopped to ask the person reads Replied until the reader shows it went on', async ($, on) => {
+  engine(on, [], new Map())
+  const tick = handTick(on)
+  on('tool.call', (_: unknown, e: { tool: string }) =>
+    ({ result: {}, text: e.tool === 'mcp__ccd_session__start_session' ? 'Requested a cloud session for "Research" (task_id: task_64add1d0). The app creates it.' : '' }) as never,
+  )
+  const stamp = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ')
+  let events = ''
+  on('mcp.call', () => ({ value: { content: [{ type: 'text', text: events }], isError: false } }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Research it in the cloud', turnId: 't1' })
+  await $.tool.call({ tool: 'mcp__ccd_session__start_session', tool_use_id: 's1', target: 'cloud', title: 'Research', prompt: 'x' } as never)
+  clock += 20 * 60_000
+  events = `[Claude ${stamp(clock - 60_000)} UTC]\n  Done with round one.\n\n[turn ended ${stamp(clock - 60_000)} UTC]`
+  await $.turn.start({ text: 'The cloud session for task task_64add1d0 ("Research") has ended its first turn. When you need what it did, mcp__claude-code-remote__list_events takes session_id session_01DwrndFnKkrfPGUTwUXz437; if you', turnId: 'n1' })
+  await settle()
+  // Messaged again, it works, then stops mid-turn to ask.
+  clock += 10 * 60_000
+  events += `\n\n[user ${stamp(clock - 120_000)} UTC]\n  go on\n\n[Claude calls AskUserQuestion ${stamp(clock - 60_000)} UTC]\n  {"questions":[]}`
+  await $.turn.start({ text: 'The cloud session for task task_64add1d0 ("Research") stopped to ask the user something. Unless they have answered since, it still waits: only they can answer, in that session.', turnId: 'n2' })
+  await settle()
+  const row = async () => {
+    const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+    if ((await arrow(ui, 'subchats')) === '⯈') await ui.press({ key: 'sec-subchats' } as never)
+    const text = await textOf(ui)
+    await ui.unmount()
+
+    return text
+  }
+  expect(await row()).toMatch(/Research[^]*Replied[^]*Waiting for your answer in that session/)
+  clock += 16 * 60_000
+  await tick()
+  expect(await row()).toMatch(/Research[^]*Replied[^]*Waiting for your answer in that session/)
+  // Answered: it goes on, and the reader shows newer rows.
+  events += `\n\n[Claude ${stamp(clock)} UTC]\n  Thanks, carrying on with round two.`
+  clock += 16 * 60_000
+  await tick()
+  expect(await row()).toMatch(/Research[^]*Working[^]*carrying on with round two/)
+})
+
+test('Subchats: a cloud session the app\'s reader refuses keeps its state and is tried again in 15 minutes', async ($, on) => {
+  engine(on, [], new Map())
+  const tick = handTick(on)
+  on('tool.call', (_: unknown, e: { tool: string }) =>
+    ({ result: {}, text: e.tool === 'mcp__ccd_session__start_session' ? 'Requested a cloud session for "Mockup" (task_id: task_920f3a77). The app creates it.' : '' }) as never,
+  )
+  let calls = 0
+  on('mcp.call', () => {
+    calls += 1
+    throw new Error('no such server')
+  })
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Mock it up in the cloud', turnId: 't1' })
+  await $.tool.call({ tool: 'mcp__ccd_session__start_session', tool_use_id: 's1', target: 'cloud', title: 'Mockup', prompt: 'x' } as never)
+  clock += 10 * 60_000
+  await $.turn.start({ text: 'The cloud session for task task_920f3a77 ("Mockup") ended its first turn. When you need what it did, mcp__claude-code-remote__list_events takes session_id session_01DwrndHLiS9u2BSkpSNDCLL; if you don\'t', turnId: 'n1' })
+  await settle()
+  expect(calls).toBe(1)
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'subchats')) === '⯈') await ui.press({ key: 'sec-subchats' } as never)
+  expect(await textOf(ui)).toMatch(/Mockup[^]*Done[^]*Ended its first turn/)
+  await ui.unmount()
+  clock += 10 * 60_000
+  await tick()
+  expect(calls).toBe(1)
+  clock += 6 * 60_000
+  await tick()
+  expect(calls).toBe(2)
+})
+
 test('Subchats: ones started before the panel watched this chat are found in its conversation, with no time', async ($, on) => {
   engine(on, [], new Map())
   on('tool.call', () => ({ result: {} }) as never)

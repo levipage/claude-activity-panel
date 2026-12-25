@@ -78,7 +78,13 @@ function extract(files) {
   // notifications, notes alone in a reminder): the panel must tell them apart.
   const typed = []
   const appOwn = []
+  // Cloud subchats: start_session results that requested one, the app's notes about them,
+  // and what the app's reader of cloud sessions (list_events) returned.
+  const cloudStarts = []
+  const cloudNotes = []
+  const cloudReads = []
   for (const { project, file } of files) {
+    const readIds = new Set()
     const open = new Map()
     const startIds = new Map()
     const detachIds = new Set()
@@ -98,6 +104,7 @@ function extract(files) {
         } else if (t.trim() && kind === 'human' && !/<command-name>/.test(t)) typed.push({ project, text: t.slice(0, 6000), image: Array.isArray(c) && c.some(b => b && b.type === 'image') })
         else if (kind === 'task-notification') appOwn.push({ project, text: t.slice(0, 2000) })
         if (/you started \(/.test(t)) notes.push({ project, text: t.slice(0, 4000) })
+        if (!j.isSidechain && !isResult && /in a separate cloud session|The cloud session for task/.test(t)) cloudNotes.push({ project, text: t.slice(0, 8000) })
         if (!j.isSidechain && at) for (const m of t.matchAll(/you started \((local_[0-9a-f-]+)\) (?:finished a turn|was stopped)/g)) {
           if (open.has(m[1])) turns.push({ project, id: m[1], ms: at - open.get(m[1]) })
           open.delete(m[1])
@@ -107,6 +114,7 @@ function extract(files) {
       for (const b of c) {
         if (b.type === 'tool_use') {
           if (b.name === START_TOOL) startIds.set(b.id, String((b.input && b.input.prompt) || ''))
+          if (b.name === 'mcp__claude-code-remote__list_events' && !j.isSidechain) readIds.add(b.id)
           if (b.name === DETACH_TOOL || b.name === ARCHIVE_TOOL) detachIds.add(b.id)
           const to = b.input && (b.input.to || b.input.session_id)
           if (!j.isSidechain && at && (b.name === 'SendMessage' || /send_message$/.test(b.name)) && /^local_/.test(to || '') && !open.has(to)) open.set(to, at)
@@ -115,8 +123,10 @@ function extract(files) {
           const t = textOf(b.content)
           if (/top-level session|^\s*Archived session/i.test(t)) detached.push({ project, text: t.slice(0, 2000) })
         }
+        if (b.type === 'tool_result' && readIds.has(b.tool_use_id) && !b.is_error) cloudReads.push({ project, text: textOf(b.content).slice(0, 60000) })
         if (b.type === 'tool_result' && startIds.has(b.tool_use_id)) {
           const t = textOf(b.content)
+          if (/Requested a cloud session/i.test(t)) cloudStarts.push({ project, text: t.slice(0, 2000) })
           const sid = (t.match(/session_id:\s*(local_[0-9a-f-]+)/) || [])[1]
           if (sid && at && !j.isSidechain) open.set(sid, at)
           if (/Started session/i.test(t)) started.push({ project, text: t.slice(0, 2000), prompt: startIds.get(b.tool_use_id).slice(0, 2000) })
@@ -163,7 +173,7 @@ function extract(files) {
     records.push({ project: path.basename(path.dirname(file)), title: (x.text.match(/Started session "([^"]*)"/) || [])[1] || id, lines, starts: [...starts], ends: [...ends].filter(e => starts.has(e)) })
   }
 
-  return { started, notes, records, detached, turns, typed, appOwn }
+  return { started, notes, records, detached, turns, typed, appOwn, cloudStarts, cloudNotes, cloudReads }
 
 }
 
@@ -183,13 +193,13 @@ function run(data) {
   }
   copy(MOD, dir)
   fs.mkdirSync(path.join(dir, 'tests'))
-  const input = { typed: data.typed.map(x => x.text), typedImage: data.typed.map(x => !!x.image), appOwn: data.appOwn.map(x => x.text), started: data.started.map(s => s.text), records: data.started.map(s => s.record), notes: data.notes.map(n => n.text), detached: data.detached.map(d => d.text), jobLines: data.records.map(r => r.lines) }
+  const input = { typed: data.typed.map(x => x.text), typedImage: data.typed.map(x => !!x.image), appOwn: data.appOwn.map(x => x.text), started: data.started.map(s => s.text), records: data.started.map(s => s.record), notes: data.notes.map(n => n.text), detached: data.detached.map(d => d.text), jobLines: data.records.map(r => r.lines), cloudStarts: data.cloudStarts.map(x => x.text), cloudNotes: data.cloudNotes.map(x => x.text), cloudReads: data.cloudReads.map(x => x.text) }
   fs.writeFileSync(
     path.join(dir, 'tests', 'replay.test.ts'),
     `import { test } from 'claude-code/testing'
-import { jobsFrom, parseGone, parseNotes, parseStarted } from '../hooks/subchats'
+import { jobsFrom, parseCloudEvents, parseCloudNotes, parseCloudRequested, parseGone, parseNotes, parseStarted } from '../hooks/subchats'
 import { isMachine } from '../hooks/core'
-const DATA: { typed: string[]; typedImage: boolean[]; appOwn: string[]; started: string[]; records: (string | null)[]; notes: string[]; detached: string[]; jobLines: string[][] } = ${JSON.stringify(input)}
+const DATA: { typed: string[]; typedImage: boolean[]; appOwn: string[]; started: string[]; records: (string | null)[]; notes: string[]; detached: string[]; jobLines: string[][]; cloudStarts: string[]; cloudNotes: string[]; cloudReads: string[] } = ${JSON.stringify(input)}
 test('replay', () => {
   const out = {
     // A picture the person sent makes the message theirs (the panel counts it so).
@@ -201,6 +211,9 @@ test('replay', () => {
     // The record each note names, as parseNotes takes it.
     noteRecords: DATA.notes.flatMap(t => parseNotes(t, 0).map(n => [n.id, n.record ?? null])),
     // Each record's jobs, as jobsFrom reads them.
+    cloudStarts: DATA.cloudStarts.map(t => parseCloudRequested(t)?.id ?? null),
+    cloudNotes: DATA.cloudNotes.map(t => parseCloudNotes(t).map(n => [n.id, n.cloud ?? null])),
+    cloudReads: DATA.cloudReads.map(t => parseCloudEvents(t)?.status ?? null),
     jobs: DATA.jobLines.map(lines => jobsFrom(lines, { jobs: [], labels: {} }).jobs.map(j => [j.id, j.endedAt !== undefined, j.label])),
   }
   console.log(${JSON.stringify(MARK)} + JSON.stringify(out))
@@ -272,6 +285,33 @@ function report(data, res) {
   for (const x of lostApp.slice(0, 10)) p(`    [${projectName(x.project)}] ${short(x.text)}`)
   misses += lostTyped.length + lostApp.length
   misses += badStart.length + badDetach.length + badNote.length + noRecord.length + jobMiss
+  // Cloud subchats, checked against what the app's own words say, read here apart from
+  // the mod's code: each request's task id, each note's task and cloud session, and each
+  // reader result's newest row (a turn's end, or still at work).
+  const badCloudStart = data.cloudStarts.filter((x, i) => res.cloudStarts[i] !== ((x.text.match(/task_id:\s*(task_[0-9a-f]+)/) || [])[1] || null))
+  p(`Cloud subchats: ${data.cloudStarts.length} requested, ${data.cloudNotes.length} messages with the app's notes, ${data.cloudReads.length} reads of a cloud session.`)
+  p(`  Requests parseCloudRequested misreads: ${badCloudStart.length}`)
+  for (const x of badCloudStart.slice(0, 10)) p(`    [${projectName(x.project)}] ${short(x.text)}`)
+  const badCloudNote = data.cloudNotes.filter((x, i) => {
+    const want = [
+      ...[...x.text.matchAll(/background task (task_[0-9a-f]+) \("[^"]*"\) in a separate cloud session/g)].map(m => [m[1], null]),
+      ...[...x.text.matchAll(/The cloud session for task (task_[0-9a-f]+) [^<]*?session_id ((?:session|cse)_[A-Za-z0-9]+)/g)].map(m => [m[1], m[2]]),
+      ...[...x.text.matchAll(/The cloud session for task (task_[0-9a-f]+) \("[^"]*"\) stopped to ask the user/g)].map(m => [m[1], null]),
+    ]
+    const got = res.cloudNotes[i]
+    return want.length !== got.length || want.some(w => !got.some(g => g[0] === w[0] && g[1] === w[1]))
+  })
+  p(`  Messages whose cloud notes parseCloudNotes misreads: ${badCloudNote.length}`)
+  for (const x of badCloudNote.slice(0, 10)) p(`    [${projectName(x.project)}] ${short(x.text.slice(x.text.search(/cloud session/)))}`)
+  const badRead = data.cloudReads.filter((x, i) => {
+    const rows = x.text.split('\n').filter(l => /^\[[^\]]* \d{4}-\d\d-\d\d \d\d:\d\d(:\d\d)? UTC\]\s*$/.test(l))
+    const want = !rows.length ? null : /^\[turn ended /.test(rows[rows.length - 1]) ? 'ended' : 'working'
+    const got = res.cloudReads[i]
+    return (want === null) !== (got === null) || (want === 'working') !== (got === 'working')
+  })
+  p(`  Reads parseCloudEvents misreads (at work or not): ${badRead.length}`)
+  for (const x of badRead.slice(0, 10)) p(`    [${projectName(x.project)}] ${short(x.text.slice(-300))}`)
+  misses += badCloudStart.length + badCloudNote.length + badRead.length
 
   p(misses ? `\n${misses} missed.` : '\nNothing missed.')
 
