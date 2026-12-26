@@ -29,3 +29,9 @@ Tests and reviews check the code against the same idea it was written from. Most
 - **Prefer what the app or a tool reports over reading commands.** Working out what a command does from its text (which device, which script) has no end of forms to chase and is never reliable; Devices tried it and dropped it. Show only what a reliable source says, and leave out what it doesn't.
 - **Try it in one real chat** that uses the feature before asking to commit: look in `~/.claude/projects` for one, or use the chat the user named. Say what was checked in the real app and what wasn't.
 - **Each chat loads the panel itself.** `/reload-plugins` reloads it only in the chat where it's typed, and a chat resumed after a restart starts with nothing in memory. Check that a feature still works after both.
+
+## Fixing bugs
+
+Use the `skills:fix-bug` skill. For this project:
+- **Tests:** from `activity-panel/`, `claude plugin validate .` and `claude plugin test .`; then the replay above for anything
+  that reads chats. A bug from a real chat gets a test in `tests/` and, if it's about reading chats, a check in the replay.
