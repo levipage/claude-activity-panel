@@ -50,6 +50,7 @@ import {
   isCodePath,
   isHelperActive,
   isMachine,
+  isSame,
   ownText,
   isPastReset,
   isStepStopped,
@@ -130,6 +131,56 @@ const devicesAtom = atom({ plugin: 'activity-panel', key: 'devices' } as const, 
 // the terminal (or a widget) can't draw.
 const lastPanes = new Map<string, JSX.Element>()
 const paneKey = (e: { surface?: string; props?: unknown }): string => `${e.surface ?? ''}:${(e.props as { placement?: string } | undefined)?.placement ?? ''}`
+
+// Every write redraws whatever reads the value, even one that leaves it as it was (the
+// agents polled every 2 s, a session state heard again). So each value has one way to be
+// written, which drops a write that changes nothing: `changed` throws inside the engine's
+// update, so nothing is written, and `unlessSame` takes that as done.
+const UNCHANGED = new Error('unchanged')
+const changed =
+  <T,>(fn: (x: T) => T) =>
+  (x: T): T => {
+    const next = fn(x)
+    if (isSame(x, next)) throw UNCHANGED
+
+    return next
+  }
+const unlessSame = async (write: Promise<unknown>): Promise<void> => {
+  try {
+    await write
+  } catch (err) {
+    if (err !== UNCHANGED) throw err
+  }
+}
+const setSnap = ($: EngineInterface, fn: (x: Snap) => Snap) => unlessSame(update($, snap, changed(fn)))
+const setPrefsAtom = ($: EngineInterface, fn: (x: Prefs) => Prefs) => unlessSame(update($, prefs, changed(fn)))
+const setRecent = ($: EngineInterface, fn: (x: Summary[]) => Summary[]) => unlessSame(update($, recent, changed(fn)))
+const setPaneOpen = ($: EngineInterface, fn: (x: boolean) => boolean) => unlessSame(update($, paneOpen, changed(fn)))
+const setSubchats = ($: EngineInterface, fn: (x: Subchat[]) => Subchat[]) => unlessSame(update($, subchatsAtom, changed(fn)))
+const setDevices = ($: EngineInterface, fn: (x: Device[]) => Device[]) => unlessSame(update($, devicesAtom, changed(fn)))
+
+// Buttons kept from one drawing to the next. The engine gives each Button built a handle
+// of its own and drops the handles of a drawing once a newer one replaces it, so a click
+// landing as the panel redrew (several times a second while agents work) was lost: the
+// app logged "ui_press not handled". A Button reused keeps its handle. `sig` names all
+// that it shows and does, so one that would differ in anything is built anew; ones the
+// latest drawing didn't use are let go.
+const keptButtons = new Map<string, Map<string, JSX.Element>>()
+const keeper = (site: string) => {
+  const before = keptButtons.get(site)
+  const used = new Map<string, JSX.Element>()
+
+  return {
+    keep: (sig: unknown[], build: () => JSX.Element): JSX.Element => {
+      const id = JSON.stringify(sig)
+      const el = used.get(id) ?? before?.get(id) ?? build()
+      used.set(id, el)
+
+      return el
+    },
+    done: () => void keptButtons.set(site, used),
+  }
+}
 
 // Each helper's latest run (its turn id), so a late or repeated end of an earlier run
 // never stands as the outcome of the current one.
@@ -226,7 +277,7 @@ function toastOnce($: EngineInterface, key: string, text: string) {
 
 // Each main-loop model request: count it, and note the model and effort it ran at.
 async function noteStep($: EngineInterface, model: string, effort?: string | number) {
-  await update($, snap, s =>
+  await setSnap($, s =>
     s.startedAt === undefined || s.endedAt !== undefined || s.isDemo
       ? s
       : {
@@ -378,7 +429,7 @@ async function noteUsage($: EngineInterface, u: UsageCounts, agentId?: string) {
   const who = agentId ?? 'main'
   // Counted after Main's reply too: helpers left running in the background (and Main's
   // turns on their results) are still this task's work, until the next task starts.
-  await update($, snap, s =>
+  await setSnap($, s =>
     s.startedAt === undefined || s.isDemo
       ? s
       : {
@@ -395,7 +446,7 @@ async function noteUsage($: EngineInterface, u: UsageCounts, agentId?: string) {
 }
 
 async function noteCutOff($: EngineInterface, who: string) {
-  await update($, snap, s =>
+  await setSnap($, s =>
     s.startedAt === undefined || (s.cutOff ?? []).includes(who) ? s : { ...s, cutOff: [...(s.cutOff ?? []), who] },
   )
   const s = await read($, snap)
@@ -407,7 +458,7 @@ async function noteMode($: EngineInterface, mode?: string, effort?: { level?: st
   if (agentId) return
   const level = effort?.level
   if (!mode && !level) return
-  await update($, snap, s =>
+  await setSnap($, s =>
     (mode && mode !== s.permissionMode) || (level && level !== s.mainEffort)
       ? { ...s, permissionMode: mode ?? s.permissionMode, mainEffort: level ?? s.mainEffort }
       : s,
@@ -431,7 +482,7 @@ async function saveChoice($: EngineInterface, id: string, open: boolean) {
 // store is shared and its lock can be slow). A failed save only means later chats
 // don't start with it; this chat keeps the click.
 async function chooseNow($: EngineInterface, id: string, open: boolean) {
-  await update($, prefs, x => ({ ...x, chosen: { ...(x.chosen ?? {}), [id]: open } }))
+  await setPrefsAtom($, x => ({ ...x, chosen: { ...(x.chosen ?? {}), [id]: open } }))
   void saveChoice($, id, open).catch(() => undefined)
 }
 
@@ -461,7 +512,7 @@ async function setPaneClosed($: EngineInterface, closed: boolean) {
 
 async function openPane($: EngineInterface) {
   const r = await $.ui.open({ id: PANE, title: TITLE })
-  await update($, paneOpen, () => true)
+  await setPaneOpen($, () => true)
   void setPaneClosed($, false).catch(() => undefined)
 
   return r
@@ -580,7 +631,7 @@ async function noteGitChanges($: EngineInterface, startedAt: number | undefined)
     paths = paths.filter(p => !same.has(p))
   }
   if (!paths.length) return
-  await update($, snap, s => {
+  await setSnap($, s => {
     if (s.startedAt !== startedAt || s.isDemo) return s
     let files = s.files
     for (const p of paths) {
@@ -606,7 +657,7 @@ async function patchRecentUsage($: EngineInterface) {
   const old = at >= 0 ? list[at] : undefined
   if (!old || (old.tokens === fresh.tokens && old.limitPct === fresh.limitPct && old.costUsd === fresh.costUsd)) return
   const startedAt = s.startedAt
-  await update($, snap, x => (x.startedAt === startedAt && x.summary ? { ...x, summary: { ...x.summary, ...fresh } } : x))
+  await setSnap($, x => (x.startedAt === startedAt && x.summary ? { ...x, summary: { ...x.summary, ...fresh } } : x))
   await saveRecent($, { ...old, ...fresh })
 }
 
@@ -652,7 +703,7 @@ async function patchRecentFiles($: EngineInterface, startedAt: number | undefine
   if (at < 0 || list[at]?.files === files) return
   const fileNames = changedNames(s)
   const entry = { ...(list[at] as Summary), files, fileNames }
-  await update($, snap, x => (x.startedAt === startedAt && x.summary ? { ...x, summary: { ...x.summary, files, fileNames } } : x))
+  await setSnap($, x => (x.startedAt === startedAt && x.summary ? { ...x, summary: { ...x.summary, files, fileNames } } : x))
   await saveRecent($, entry)
 }
 
@@ -682,7 +733,7 @@ async function saveRecent($: EngineInterface, one: Summary) {
     })
     .slice(0, RECENT_KEPT)
   await $.store.set('recent', list).catch(() => undefined)
-  await update($, recent, () => list)
+  await setRecent($, () => list)
 }
 
 // Typical command durations: only the ones this chat learned are written, into the
@@ -704,7 +755,7 @@ async function finishTask($: EngineInterface, reason?: EndReason) {
     const chat = await $.session.id().catch(() => undefined)
     let summary: Summary | undefined
     let hadWork = false
-    await update($, snap, s => {
+    await setSnap($, s => {
       // A compaction still running ends when it does, not with the turn. Sample data
       // from /activity-demo is never finished or saved.
       if (s.startedAt === undefined || s.endedAt !== undefined || s.compactingSince !== undefined || s.isDemo) return s
@@ -772,7 +823,7 @@ async function finishAutomatedTurn($: EngineInterface, reason?: EndReason) {
   if (reason) return
   const t = await $.clock.now()
   const since = mainTurnAt
-  await update($, snap, s => {
+  await setSnap($, s => {
     if (s.startedAt === undefined || s.endedAt === undefined || s.isDemo) return s
     const ticked = tickOff(s, t, since)
 
@@ -788,7 +839,7 @@ async function refreshUsage($: EngineInterface) {
       const t = await $.clock.now()
       const reported = engineLimits(u.rateLimits, ageOf(u.rateLimits, t))
       saveLimits($, reported, t)
-      await update($, snap, s => ({
+      await setSnap($, s => ({
         ...s,
         usage: {
           ...withContext(s, u.context.percent, u.context.tokens, u.context.window, u.context.breakdown?.rawMaxTokens ?? s.usage.compactWindow),
@@ -887,7 +938,7 @@ async function recordStarted($: EngineInterface, input: Record<string, unknown>,
   if (!started) return
   const t = await $.clock.now()
   const title = started.title || redact(str(input.title)) || 'Subchat'
-  await update($, subchatsAtom, l => [...l.filter(c => c.id !== started.id), { id: started.id, title, startedAt: t, ...(cloud ? { isCloud: true as const } : {}) }])
+  await setSubchats($, l => [...l.filter(c => c.id !== started.id), { id: started.id, title, startedAt: t, ...(cloud ? { isCloud: true as const } : {}) }])
 }
 
 // Main sent a subchat a message (see messagedId): it is at work again, timed from now,
@@ -896,7 +947,7 @@ async function recordStarted($: EngineInterface, input: Record<string, unknown>,
 async function recordMessaged($: EngineInterface, id: string, input: Record<string, unknown>) {
   const t = await $.clock.now()
   const summary = redact(firstLine(str(input.summary), 200))
-  await update($, subchatsAtom, l =>
+  await setSubchats($, l =>
     l.map(c => (c.id === id ? { ...c, state: { status: 'working' as const, since: t, at: t, line: summary || c.state?.line || '' } } : c)),
   )
 }
@@ -908,7 +959,7 @@ async function subchatsFromHistory($: EngineInterface) {
   const rows = await $.session.messages()
   if (!Array.isArray(rows)) return
   const found = fromHistory(rows)
-  if (found.length) await update($, subchatsAtom, l => mergeFound(l, found))
+  if (found.length) await setSubchats($, l => mergeFound(l, found))
 }
 
 // Files are read 4 MiB at a time (the most one read gives).
@@ -976,7 +1027,7 @@ async function subchatsFromTranscript($: EngineInterface) {
     const latest = (await $.store.get('subchat-scans').catch(() => undefined)) as Record<string, Scan> | undefined
     await $.store.set('subchat-scans', { ...prune(latest && typeof latest === 'object' ? latest : {}, t), [chat]: scan }).catch(() => undefined)
   }
-  if (scan.chats.length) await update($, subchatsAtom, l => mergeFound(l, scan.chats))
+  if (scan.chats.length) await setSubchats($, l => mergeFound(l, scan.chats))
   await watchRecords($)
 }
 
@@ -1060,7 +1111,7 @@ async function watchPass($: EngineInterface, all: boolean) {
     if (!due) continue
     const got = await readRecord($, c.record, all).catch(() => undefined)
     if (got && (got.recordAt !== c.recordAt || JSON.stringify(got.jobs) !== JSON.stringify(c.jobs ?? [])))
-      await update($, subchatsAtom, l => l.map(x => (x.id === c.id ? { ...x, ...got } : x)))
+      await setSubchats($, l => l.map(x => (x.id === c.id ? { ...x, ...got } : x)))
   }
 }
 
@@ -1079,7 +1130,7 @@ async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
     return seen === undefined || t - seen > 10 * 60_000
   })
   if (cloudNotes.length) {
-    await update($, subchatsAtom, l => {
+    await setSubchats($, l => {
       let next = l
       for (const n of cloudNotes) {
         const c = next.find(x => x.id === n.id)
@@ -1099,7 +1150,7 @@ async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
     return seen === undefined || t - seen > 10 * 60_000
   })
   if (!notes.length) return
-  await update($, subchatsAtom, l => {
+  await setSubchats($, l => {
     let next = l
     for (const n of notes) {
       const c = next.find(x => x.id === n.id)
@@ -1160,7 +1211,7 @@ async function cloudWatchPass($: EngineInterface, now: boolean) {
     const text = got.content.map(b => (b && typeof b === 'object' && 'text' in b && typeof b.text === 'string' ? b.text : '')).join('\n')
     const ev = parseCloudEvents(text)
     if (!ev) continue
-    await update($, subchatsAtom, l =>
+    await setSubchats($, l =>
       l.map(x => {
         if (x.id !== c.id) return x
         const prev = x.state
@@ -1194,7 +1245,7 @@ async function loadSavedLimits($: EngineInterface) {
   // A window unreported for a whole window length since its reset is gone (see keepLimits).
   const now = await $.clock.now()
   const limits = stored.filter(l => !longGone(l, now))
-  await update($, snap, s => (s.usage.limits.length ? s : { ...s, usage: { ...s.usage, limits } }))
+  await setSnap($, s => (s.usage.limits.length ? s : { ...s, usage: { ...s.usage, limits } }))
 }
 
 // While this chat sends nothing, other chats keep reporting the account's limits. Every
@@ -1211,7 +1262,7 @@ async function adoptSavedLimits($: EngineInterface, now: number) {
   if (!Array.isArray(stored) || !stored.length) return
   savedLimits = JSON.stringify(stored)
   const limits = stored.filter(l => !longGone(l, now))
-  await update($, snap, x => {
+  await setSnap($, x => {
     if (x.isDemo || !limits.length) return x
     const mine = reportedAt(x.usage.limits)
     const theirs = reportedAt(limits)
@@ -1228,7 +1279,7 @@ const COMPACT_TITLE = /^\/compact\b/i
 // otherwise it is a task of its own, timed from now (or from the /compact prompt).
 async function startCompaction($: EngineInterface) {
   const t = await $.clock.now()
-  await update($, snap, s => {
+  await setSnap($, s => {
     const isOpen = s.startedAt !== undefined && s.endedAt === undefined && !s.isDemo
     const isCompactPrompt = isOpen && COMPACT_TITLE.test(s.title ?? '')
     if (isOpen && !isCompactPrompt) return { ...s, compactingSince: t }
@@ -1268,7 +1319,7 @@ async function endCompaction($: EngineInterface, out: { tokensBefore?: number; t
       window = b.rawMaxTokens || undefined
     }
   }
-  await update($, snap, s => {
+  await setSnap($, s => {
     if (s.compactingSince === undefined) return s
     let usage = s.usage
     let stale = s.ctxStaleAbove
@@ -1299,7 +1350,7 @@ async function pollAgents($: EngineInterface) {
       startTime: a.startTime,
       description: firstLine(a.description || a.label || '', 100),
     }))
-    await update($, snap, s => {
+    await setSnap($, s => {
       if (s.startedAt === undefined || s.isDemo) return s
       const rows = s.agents.slice()
       // Identity colours go out in turn, one per agent instance (its id, never its name),
@@ -1398,10 +1449,10 @@ async function runningAdb($: EngineInterface): Promise<string | undefined> {
 
 async function applyDevices($: EngineInterface, list: string) {
   const t = await $.clock.now()
-  await update($, devicesAtom, d => applyList(d, list, t))
+  await setDevices($, d => applyList(d, list, t))
 }
 
-const clearDevices = ($: EngineInterface) => update($, devicesAtom, d => (d.length ? [] : d))
+const clearDevices = ($: EngineInterface) => setDevices($, d => (d.length ? [] : d))
 
 async function watchDevices($: EngineInterface) {
   if (devRunning) return
@@ -1499,7 +1550,7 @@ async function tick($: EngineInterface) {
     const isEnding = endingSince !== undefined && t - endingSince < ENDING_MAX_MS
     if (s.endedAt === undefined && idleSince !== undefined && t - idleSince >= IDLE_CLOSE_MS && !isEnding) {
       idleSince = undefined
-      await update($, snap, x => (x.compactingSince !== undefined ? { ...x, compactingSince: undefined } : x))
+      await setSnap($, x => (x.compactingSince !== undefined ? { ...x, compactingSince: undefined } : x))
       await finishTask($, 'aborted').catch(() => undefined)
 
       return
@@ -1541,7 +1592,7 @@ async function tick($: EngineInterface) {
       const ran = t - a.startedAt
       const isStall = typical ? ran > Math.max(typical * 3, typical + 30_000) : ran > 300_000
       if (!isStall) continue
-      await update($, snap, x => ({
+      await setSnap($, x => ({
         ...x,
         actions: x.actions.map(y => (y.id === a.id ? { ...y, isStalled: true } : y)),
       }))
@@ -1585,12 +1636,12 @@ export const register: Register = on => {
       // saved it to the store. A click made before this read finished wins.
       if (storedPrefs && typeof storedPrefs === 'object' && storedPrefs.chosen && typeof storedPrefs.chosen === 'object') {
         const chosen = storedPrefs.chosen
-        await update($, prefs, (p): Prefs => ({ ...p, chosen: { ...chosen, ...(p.chosen ?? {}) } }))
+        await setPrefsAtom($, (p): Prefs => ({ ...p, chosen: { ...chosen, ...(p.chosen ?? {}) } }))
       }
       const storedRecent = (await $.store.get('recent')) as Summary[] | undefined
       if (Array.isArray(storedRecent)) {
         const kept = storedRecent.filter(r => !isMachine(r.title))
-        await update($, recent, () => kept)
+        await setRecent($, () => kept)
       }
       // A load starts idle without saying so: if the session is idle now, a task left open
       // (a reload mid-turn) is closed by the backstop in tick.
@@ -1601,7 +1652,7 @@ export const register: Register = on => {
       })
       // Open the pane unless the person closed it last time.
       const isUp = (await $.ui.panes().catch(() => [])).some(p => p.id === PANE)
-      await update($, paneOpen, () => isUp)
+      await setPaneOpen($, () => isUp)
       // Open it unless the person closed it last time, and only once something can draw
       // it (a reload can run before the app reattaches; session.attach opens it then).
       const canDraw = (await $.session.surfaces()).length > 0
@@ -1634,17 +1685,17 @@ export const register: Register = on => {
     if (!arg && s.isDemo) {
       // Clear the sample task, but keep the session's own facts (model, effort,
       // mode, usage): they are real, and the next view shows them again.
-      await update($, snap, x => ({ ...EMPTY, mainModel: x.mainModel, mainEffort: x.mainEffort, permissionMode: x.permissionMode, usage: { ...EMPTY.usage, contextPct: x.usage.contextPct, contextTokens: x.usage.contextTokens, contextWindow: x.usage.contextWindow, compactWindow: x.usage.compactWindow, limits: x.usage.limits, costUsd: x.usage.costUsd } }))
+      await setSnap($, x => ({ ...EMPTY, mainModel: x.mainModel, mainEffort: x.mainEffort, permissionMode: x.permissionMode, usage: { ...EMPTY.usage, contextPct: x.usage.contextPct, contextTokens: x.usage.contextTokens, contextWindow: x.usage.contextWindow, compactWindow: x.usage.compactWindow, limits: x.usage.limits, costUsd: x.usage.costUsd } }))
 
       return { text: 'Activity panel demo cleared.' }
     }
     const kind: DemoKind | undefined = !arg || arg === 'multi' ? 'multi' : arg === 'single' ? 'single' : arg === 'done' ? 'done' : undefined
     if (!kind) return { text: `Unknown option "${arg}". Use /activity-demo, /activity-demo single or /activity-demo done.` }
     const t = await $.clock.now()
-    await update($, snap, x => buildDemoKind(x, t, kind))
+    await setSnap($, x => buildDemoKind(x, t, kind))
     await update($, nowAtom, () => t)
     // Like a new task: fresh view state, but the person's open/folded choices stay.
-    await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, showAll: [], toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [] }))
+    await setPrefsAtom($, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, showAll: [], toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [] }))
     await openPane($)
 
     const view = kind === 'single' ? 'one agent' : kind === 'done' ? 'a finished task' : 'several agents'
@@ -1658,7 +1709,7 @@ export const register: Register = on => {
       // Forget the person's open/folded choices: every section follows its default again,
       // here and in chats started later (other open chats keep theirs).
       await $.store.set('prefs', { chosen: {} }).catch(() => undefined)
-      await update($, prefs, (p): Prefs => ({ ...p, chosen: {} }))
+      await setPrefsAtom($, (p): Prefs => ({ ...p, chosen: {} }))
       await openPane($)
 
       return { text: 'Activity panel sections are back to their defaults.' }
@@ -1669,7 +1720,7 @@ export const register: Register = on => {
       const stored = (await $.store.get('recent').catch(() => undefined)) as Summary[] | undefined
       const kept = (Array.isArray(stored) ? stored : await read($, recent)).filter(r => r.chat !== chat)
       await $.store.set('recent', kept).catch(() => undefined)
-      await update($, recent, () => kept)
+      await setRecent($, () => kept)
       await openPane($)
 
       return { text: 'Recent tasks cleared.' }
@@ -1712,7 +1763,7 @@ export const register: Register = on => {
       // A new run of a helper (a resumed one too): its last report is no longer its outcome.
       const id = e.agentId
       runOf.set(id, e.turnId)
-      await update($, snap, s => {
+      await setSnap($, s => {
         if (s.isDemo || !s.results?.[id]) return s
         const { [id]: _gone, ...results } = s.results
 
@@ -1739,7 +1790,7 @@ export const register: Register = on => {
       // panel saw start have one).
       const ended = bgEnded(e.text)
       if (ended.length) {
-        await update($, snap, s => {
+        await setSnap($, s => {
           const times = { ...(s.bgTimes ?? {}) }
           let isChanged = false
           for (const x of ended) {
@@ -1772,7 +1823,7 @@ export const register: Register = on => {
       if (isApp) {
         if (s.startedAt === undefined || s.isDemo) return out
         if (!(s.isCompaction && s.endedAt !== undefined)) {
-          await update($, snap, x => reopenTask(x, t))
+          await setSnap($, x => reopenTask(x, t))
 
           return out
         }
@@ -1793,7 +1844,7 @@ export const register: Register = on => {
         for (const k of [...toasted]) if (!k.startsWith('limit')) toasted.delete(k)
         // Built from the snap as it is now, not as read above (other hooks may have
         // written meanwhile).
-        await update($, snap, s => {
+        await setSnap($, s => {
         // The plan stays with the work it started: while a helper started in one of its
         // steps is still running, the new task keeps showing
         // it, with those helpers, until Claude sends a plan of its own. (Background
@@ -1860,7 +1911,7 @@ export const register: Register = on => {
         // A new task starts with fresh view state (filters, "show earlier"); the person's
         // open/folded choices stay until they click again. Defaults apply only to
         // sections they have never opened or folded.
-        await update($, prefs, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, showAll: [], toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [] }))
+        await setPrefsAtom($, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, showAll: [], toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [] }))
       }
     } catch {
       // ignore
@@ -1886,7 +1937,7 @@ export const register: Register = on => {
     if (e.agentId === undefined && used) {
       const s = await read($, snap).catch(() => undefined)
       if (s?.ctxStaleAbove !== undefined && s.compactingSince === undefined) {
-        await update($, snap, x => ({ ...x, ctxStaleAbove: undefined })).catch(() => undefined)
+        await setSnap($, x => ({ ...x, ctxStaleAbove: undefined })).catch(() => undefined)
         await refreshUsage($)
       }
     }
@@ -1904,7 +1955,7 @@ export const register: Register = on => {
     try {
       const id = 'agentId' in out ? out.agentId : undefined
       if (id && !e.parentAgentId) {
-        await update($, snap, s => {
+        await setSnap($, s => {
           const call = s.actions.find(a => a.id === e.tool_use_id)
           const step = call ? call.step : currentStep(s.steps, s.heldSteps)
           if (step < 0) return s
@@ -1944,7 +1995,7 @@ export const register: Register = on => {
         .filter(x => x.type !== 'subagent' && x.status !== 'completed' && x.status !== 'failed' && x.status !== 'killed')
         .map(x => ({ id: x.id, type: x.type, label: redact(firstLine(x.description || x.name || x.command || x.type, 100)) }))
       // Times are kept only for the jobs still listed.
-      await update($, snap, s => {
+      await setSnap($, s => {
         if (s.isDemo) return s
         const bgTimes: Record<string, BgTime> = {}
         for (const b of background) {
@@ -1981,7 +2032,7 @@ export const register: Register = on => {
         const latest = runOf.get(id)
         if (latest === undefined || latest === e.turnId) {
           const line = why === 'answer' ? reportLine(e.answer ?? '') : ''
-          await update($, snap, s => {
+          await setSnap($, s => {
             const { [id]: _old, ...rest } = s.results ?? {}
 
             return { ...s, results: line ? { ...rest, [id]: line } : rest }
@@ -2007,7 +2058,7 @@ export const register: Register = on => {
       }
       // Tokens are counted per request at turn.step; here only the model name.
       if (u && e.agentId === undefined && u.model) {
-        await update($, snap, s => ({ ...s, mainModel: u.model || s.mainModel }))
+        await setSnap($, s => ({ ...s, mainModel: u.model || s.mainModel }))
       }
       if (e.agentId === undefined) {
         endingSince = await $.clock.now()
@@ -2043,7 +2094,7 @@ export const register: Register = on => {
       lastMeasured = t
       const limits = engineLimits(e.rateLimits, t)
       saveLimits($, limits, t)
-      await update($, snap, s => ({
+      await setSnap($, s => ({
         ...s,
         usage: {
           ...withContext(s, e.context.percent, e.context.tokens, e.context.window),
@@ -2095,7 +2146,7 @@ export const register: Register = on => {
     try {
       if (e.id === PANE) {
         // Closed by anyone (its tab's ✕ included): the icon shows it closed.
-        await update($, paneOpen, () => false)
+        await setPaneOpen($, () => false)
         if (e.origin.kind === 'person') await setPaneClosed($, true)
       }
     } catch {
@@ -2113,7 +2164,7 @@ export const register: Register = on => {
       idleSince = e.status === 'idle' ? t : undefined
       if (e.status !== 'waiting') {
         // The session moved on, so its requests are answered. Demo data is left alone.
-        await update($, snap, s => (s.waiting.length && !s.isDemo ? { ...s, waiting: [] } : s))
+        await setSnap($, s => (s.waiting.length && !s.isDemo ? { ...s, waiting: [] } : s))
 
         return out
       }
@@ -2127,7 +2178,7 @@ export const register: Register = on => {
         if (e.waitingFor !== 'permission prompt' || !active.length) return out
         const one = active.length === 1 ? active[0] : undefined
         const w: Waiting = { agentId: one?.id, who: one?.name ?? 'A helper', what: 'approve an action', since: t }
-        await update($, snap, x => ({ ...x, waiting: [w] }))
+        await setSnap($, x => ({ ...x, waiting: [w] }))
         toastOnce($, `wait:bg:${t}`, `${w.who} needs you: approve an action`)
 
         return out
@@ -2142,7 +2193,7 @@ export const register: Register = on => {
             ? `approve ${firstLine(pending.label, 60)}`
             : e.waitingFor ?? 'needs your input'
       const w: Waiting = { agentId: pending?.agentId, who, what, since: t }
-      await update($, snap, x => ({ ...x, waiting: [w] }))
+      await setSnap($, x => ({ ...x, waiting: [w] }))
       toastOnce($, `wait:${pending?.id ?? t}`, `${who} needs you: ${what}`)
     } catch {
       // ignore
@@ -2170,7 +2221,7 @@ export const register: Register = on => {
       if (isPlanCall) {
         // Built from the snap as it is now (not as read above), so a write made
         // meanwhile isn't undone.
-        await update($, snap, s => {
+        await setSnap($, s => {
           if (s.isDemo) return s
           if (s.planCarried === true && isWhole) {
             return {
@@ -2224,7 +2275,7 @@ export const register: Register = on => {
           if (c) play.push({ kind: 'connector', name: c })
         }
         const kind = tool === 'Bash' || tool === 'PowerShell' ? verifyKind(str(input.command)) : undefined
-        const started = update($, snap, s => {
+        const started = setSnap($, s => {
           if (s.startedAt === undefined || s.isDemo) return s
           // After Main's reply ends, helpers still at work keep being recorded (their live
           // action, failures); Main's own later turns (automated messages) are not a task.
@@ -2271,7 +2322,7 @@ export const register: Register = on => {
     // Main detached or archived one of its subchats: it is no longer one.
     if ((String(e.tool) === DETACH_TOOL || String(e.tool) === ARCHIVE_TOOL) && e.agentId === undefined && !('deny' in result && result.deny !== undefined)) {
       const gone = parseGone('text' in result ? str(result.text) : '')
-      if (gone) await update($, subchatsAtom, l => l.map(c => (c.id === gone ? { ...c, isGone: true as const } : c))).catch(() => undefined)
+      if (gone) await setSubchats($, l => l.map(c => (c.id === gone ? { ...c, isGone: true as const } : c))).catch(() => undefined)
     }
     // Main sent one of its subchats a message: it is at work again.
     const messaged = e.agentId === undefined && !('deny' in result && result.deny !== undefined) ? messagedId(String(e.tool), e as unknown as Record<string, unknown>) : undefined
@@ -2293,7 +2344,7 @@ export const register: Register = on => {
         let streak = 0
         let label = ''
         let key = ''
-        await update($, snap, s => {
+        await setSnap($, s => {
           const a = s.actions.find(x => x.id === id)
           if (!a) return s
           key = a.key
@@ -2369,6 +2420,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
+    const { keep, done: keepDone } = keeper(paneKey(e))
     const Client =
       e.surface === 'desktop' || e.surface === 'terminal' ? $.ui.resolve(e as typeof e & { surface: 'desktop' }).Client : undefined
     // Vector drawings: every surface but the terminal.
@@ -2390,7 +2442,7 @@ export const register: Register = on => {
     // This chat's view state only. Open/folded choices go through chooseNow, which also
     // saves each one for chats started later.
     const setPrefs = (fn: (x: Prefs) => Prefs) => async () => {
-      await update($, prefs, fn)
+      await setPrefsAtom($, fn)
     }
     // Long lists show their first rows, then "Show N more"; open, "Show fewer". Never
     // "Show 1 more": one row more is shown instead. Kept per task, like "Show earlier".
@@ -2399,13 +2451,15 @@ export const register: Register = on => {
     const moreButton = (k: string, total: number, n: number) =>
       total <= n + 1 ? null : (
         <Box key={`more-${k}`}>
-          <Button
-            key={`more-${k}`}
-            plain
-            dimColor
-            label={isAll(k) ? 'Show fewer' : `Show ${total - n} more`}
-            onPress={setPrefs(x => ({ ...x, showAll: isAll(k) ? (x.showAll ?? []).filter(y => y !== k) : [...(x.showAll ?? []), k] }))}
-          />
+          {keep(['more', k, isAll(k), total - n], () => (
+            <Button
+              key={`more-${k}`}
+              plain
+              dimColor
+              label={isAll(k) ? 'Show fewer' : `Show ${total - n} more`}
+              onPress={setPrefs(x => ({ ...x, showAll: isAll(k) ? (x.showAll ?? []).filter(y => y !== k) : [...(x.showAll ?? []), k] }))}
+            />
+          ))}
         </Box>
       )
 
@@ -2522,7 +2576,9 @@ export const register: Register = on => {
         <Box key={`fold-${id}`} flexDirection="column" paddingTop={1}>
           <Box justifyContent="space-between" gap={2}>
             <Box gap={1} alignItems="center" flexShrink={0}>
-              <Button key={`sec-${id}`} plain dimColor={!color} label={open ? openArrow : shutArrow} onPress={choose(choice, !open)} />
+              {keep(['sec', id, choice, open, !color], () => (
+                <Button key={`sec-${id}`} plain dimColor={!color} label={open ? openArrow : shutArrow} onPress={choose(choice, !open)} />
+              ))}
               <Text size="heading" weight="semibold" bold color={color ?? C.text}>
                 {label}
               </Text>
@@ -2679,7 +2735,9 @@ export const register: Register = on => {
                 </Text>
               </Box>
               {w.agentId ? (
-                <Button key={`go-${i}`} label={verb} variant="primary" onPress={() => void $.ui.view({ agentId: w.agentId as string })} />
+                keep(['go', i, verb, w.agentId], () => (
+                  <Button key={`go-${i}`} label={verb} variant="primary" onPress={() => void $.ui.view({ agentId: w.agentId as string })} />
+                ))
               ) : (
                 <Text color={C.sub}>in the chat</Text>
               )}
@@ -3074,19 +3132,40 @@ export const register: Register = on => {
     const rank = (a: AgentRow) => (a.status === 'waiting' ? 0 : a.status === 'working' ? 1 : 2)
     const ordered = all.slice().sort((a, b) => rank(a) - rank(b) || (a.id === 'main' ? -1 : b.id === 'main' ? 1 : 0))
     const finished = ordered.filter(a => rank(a) === 2)
-    const foldFinished = finished.length > 3 && !p.showDone
-    const agentsBody = () => (
-      <Box flexDirection="column">
-        {ordered
-          .filter(a => rank(a) < 2 || !foldFinished)
-          .map((a, i, shown) => agentEntry(a, i === shown.length - 1 && !foldFinished))}
-        {foldFinished && (
-          <Button key="done-fold" plain dimColor onPress={setPrefs(x => ({ ...x, showDone: true }))}>
-            {shutArrow} {plural(finished.length, 'finished agent')}: {finished.map(a => `${a.name} ${fmt((a.endedAt ?? t) - a.startedAt)}`).join(', ')}
-          </Button>
-        )}
-      </Box>
-    )
+    // Finished rows (Agents, Subchats): up to 3 are listed; more go under a line of their
+    // own that opens and folds them. The line keeps its place either way, so what a click
+    // opened the same click folds again. Folded, it names them; open, the rows do.
+    const manyFinished = (list: unknown[]) => list.length > 3
+    const finishedFold = <T,>(key: string, noun: string, list: T[], isListOpen: boolean, choice: 'showDone' | 'showDoneChats', nameOf: (x: T) => string, entry: (x: T, isLast: boolean) => unknown) => {
+      if (!manyFinished(list)) return ''
+      const count = plural(list.length, noun)
+      const text = isListOpen ? `${openArrow} ${count}` : `${shutArrow} ${count}: ${list.map(nameOf).join(', ')}`
+
+      return (
+        <Box key={`box-${key}`} flexDirection="column">
+          {keep([key, isListOpen, text], () => (
+            <Button key={key} plain dimColor onPress={setPrefs(x => ({ ...x, [choice]: !isListOpen }))}>
+              {text}
+            </Button>
+          ))}
+          {isListOpen && (
+            <Box flexDirection="column" paddingTop={1} paddingLeft={2}>
+              {list.map((x, i) => entry(x, i === list.length - 1)) as never}
+            </Box>
+          )}
+        </Box>
+      )
+    }
+    const agentsBody = () => {
+      const listed = manyFinished(finished) ? ordered.filter(a => rank(a) < 2) : ordered
+
+      return (
+        <Box flexDirection="column">
+          {listed.map((a, i) => agentEntry(a, i === listed.length - 1 && !manyFinished(finished)))}
+          {finishedFold('done-fold', 'finished agent', finished, !!p.showDone, 'showDone', a => `${a.name} ${fmt((a.endedAt ?? t) - a.startedAt)}`, agentEntry)}
+        </Box>
+      )
+    }
     // Main alone with a plan: Agents would only repeat what the plan says.
     const agentsRepeatPlan = s.agents.length === 0 && cut.size === 0 && s.steps.length > 0
     // Helpers still at work after Main's reply ended (background agents).
@@ -3199,19 +3278,16 @@ export const register: Register = on => {
     const chatsEnded = chatsOrdered.filter(c => chatRank(c) >= 2)
     // Only finished ones fold away: a reply that asks something stays in view.
     const chatsFinished = chatsOrdered.filter(c => chatRank(c) === 3)
-    const foldChatsEnded = chatsFinished.length > 3 && !p.showDoneChats
-    const chatsBody = () => (
-      <Box flexDirection="column">
-        {chatsOrdered
-          .filter(c => chatRank(c) < 3 || !foldChatsEnded)
-          .map((c, i, shown) => chatEntry(c, i === shown.length - 1 && !foldChatsEnded))}
-        {foldChatsEnded && (
-          <Button key="chats-fold" plain dimColor onPress={setPrefs(x => ({ ...x, showDoneChats: true }))}>
-            {shutArrow} {plural(chatsFinished.length, 'finished subchat')}: {chatsFinished.map(c => (chatTimed(c) ? `${c.title} ${chatTime(c)}` : c.title)).join(', ')}
-          </Button>
-        )}
-      </Box>
-    )
+    const chatsBody = () => {
+      const listed = manyFinished(chatsFinished) ? chatsOrdered.filter(c => chatRank(c) < 3) : chatsOrdered
+
+      return (
+        <Box flexDirection="column">
+          {listed.map((c, i) => chatEntry(c, i === listed.length - 1 && !manyFinished(chatsFinished)))}
+          {finishedFold('chats-fold', 'finished subchat', chatsFinished, !!p.showDoneChats, 'showDoneChats', c => (chatTimed(c) ? `${c.title} ${chatTime(c)}` : c.title), chatEntry)}
+        </Box>
+      )
+    }
     const chatsActive = chats.filter(chatActive).length
     const chatsReplied = chats.filter(c => c.state?.status === 'replied').length
     // Open while any is at work, waiting, or replied asking something.
@@ -3382,14 +3458,17 @@ export const register: Register = on => {
           {filterStep !== undefined && (
             <Box gap={2}>
               <Text color={C.blue}>Only actions in step {filterStep + 1}</Text>
-              <Button key="show-all" plain dimColor label="Show all" onPress={setPrefs(x => ({ ...x, filterAgent: undefined, filterStep: undefined }))} />
+              {keep(['show-all'], () => (
+                <Button key="show-all" plain dimColor label="Show all" onPress={setPrefs(x => ({ ...x, filterAgent: undefined, filterStep: undefined }))} />
+              ))}
             </Box>
           )}
-          {hidden > 0 && (
-            <Button key="earlier-all" plain dimColor onPress={setPrefs(x => ({ ...x, showEarlier: true }))}>
-              Show {hidden} earlier
-            </Button>
-          )}
+          {hidden > 0 &&
+            keep(['earlier-all', hidden], () => (
+              <Button key="earlier-all" plain dimColor onPress={setPrefs(x => ({ ...x, showEarlier: true }))}>
+                {`Show ${hidden} earlier`}
+              </Button>
+            ))}
           {shown.slice(hidden).map(a => {
             const isOpenFail = openIds.has(a.id)
             const result =
@@ -3468,19 +3547,21 @@ export const register: Register = on => {
           return (
             // The arrow and mark stay level with the title when the details open below it.
             <Box key={`r-${i}`} gap={1} alignItems="flex-start">
-              <Button
-                key={`rt-${r.startedAt}`}
-                plain
-                dimColor
-                label={isOpen ? '▾' : '▸'}
-                onPress={setPrefs(x => {
-                  const open = new Set(x.openTasks ?? [])
-                  if (open.has(r.startedAt)) open.delete(r.startedAt)
-                  else open.add(r.startedAt)
+              {keep(['rt', r.startedAt, isOpen], () => (
+                <Button
+                  key={`rt-${r.startedAt}`}
+                  plain
+                  dimColor
+                  label={isOpen ? '▾' : '▸'}
+                  onPress={setPrefs(x => {
+                    const open = new Set(x.openTasks ?? [])
+                    if (open.has(r.startedAt)) open.delete(r.startedAt)
+                    else open.add(r.startedAt)
 
-                  return { ...x, openTasks: [...open] }
-                })}
-              />
+                    return { ...x, openTasks: [...open] }
+                  })}
+                />
+              ))}
               <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
                 <Box gap={2}>
                   <Box flexGrow={1} flexShrink={1} minWidth={0}>
@@ -3758,7 +3839,9 @@ export const register: Register = on => {
               {staleNames.length > 2 ? ` and ${staleNames.length - 2} more` : ''} changed after {VERIFY_NOUN[passRun.verify?.kind ?? 'tests']} ran.
             </Text>
             <Box>
-              <Button key="verify-show-changes" plain dimColor label="Show changes" onPress={choose('files', true)} />
+              {keep(['verify-show-changes'], () => (
+                <Button key="verify-show-changes" plain dimColor label="Show changes" onPress={choose('files', true)} />
+              ))}
             </Box>
           </Box>
         )}
@@ -3875,6 +3958,7 @@ export const register: Register = on => {
       </Box>
     )
     lastPanes.set(paneKey(e), body)
+    keepDone()
 
     return (
       <Box flexDirection="column" paddingX={2} paddingY={1}>
@@ -3911,6 +3995,17 @@ export const register: Register = on => {
     if ((e.props as { hasSurvey?: boolean }).hasSurvey) return next(e)
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
+    // Each drawing of the bar uses both buttons.
+    const { keep, done: keepDone } = keeper(`band:${paneKey(e)}`)
+    const statusButton = (text: string, color: string) =>
+      keep(['band-status', text, color], () => (
+        <Button key="band-status" plain onPress={() => void openPane($)}>
+          <Text bold color={color}>
+            {text}
+          </Text>
+        </Button>
+      ))
+    const panelButton = () => keep(['open-panel', isPaneOpen], () => <Button key="open-panel" plain dimColor={!isPaneOpen} label="◨" onPress={() => void openPane($)} />)
     const B = {
       working: '#7DBDFF',
       attention: '#FFBE58',
@@ -3928,21 +4023,20 @@ export const register: Register = on => {
     if (s.startedAt === undefined) {
       // 0% until the engine reports it, as in the footer.
       const ctx0 = s.usage.contextPct ?? 0
-      return (
+      const bar = (
         <Box alignItems="center" width="100%">
           <Box gap={4} justifyContent="space-between" alignItems="center" flexGrow={1} flexShrink={1} minWidth={0}>
-            <Button key="band-status" plain onPress={() => void openPane($)}>
-              <Text bold color={B.muted}>
-                Ready
-              </Text>
-            </Button>
+            {statusButton('Ready', B.muted)}
             <Box gap={2} flexShrink={0}>
               {ctx0 !== undefined && <Text color={ctx0 >= 90 ? B.red : ctx0 >= 75 ? B.soft : B.muted}>Context {Math.round(ctx0)}%</Text>}
-              <Button key="open-panel" plain dimColor={!isPaneOpen} label="◨" onPress={() => void openPane($)} />
+              {panelButton()}
             </Box>
           </Box>
         </Box>
       )
+      keepDone()
+
+      return bar
     }
     const Client =
       e.surface === 'desktop' || e.surface === 'terminal' ? $.ui.resolve(e as typeof e & { surface: 'desktop' }).Client : undefined
@@ -4017,7 +4111,7 @@ export const register: Register = on => {
     const inGroup = 2
     const betweenGroups = cols >= 70 ? 4 : 2
 
-    return (
+    const bar = (
       // Every box that holds the description may shrink below its text's width
       // (minWidth 0), so a long description ends in "…" and Context and the panel
       // icon always keep their place. No padding of the mod's own at either end: the
@@ -4026,11 +4120,7 @@ export const register: Register = on => {
       <Box gap={betweenGroups} justifyContent="space-between" alignItems="center" flexGrow={1} flexShrink={1} minWidth={0}>
         <Box gap={inGroup} flexShrink={0}>
           {/* The status is clickable too: it opens the activity panel. */}
-          <Button key="band-status" plain onPress={() => void openPane($)}>
-            <Text bold color={status.color}>
-              {status.text}
-            </Text>
-          </Button>
+          {statusButton(status.text, status.color)}
           {/* While running in background the task's time keeps ticking: the task runs
               until the last helper or background job it started ends. */}
           <Box flexShrink={0}>{elapsed}</Box>
@@ -4061,10 +4151,13 @@ export const register: Register = on => {
               Closing is the tab's ✕, after which the app shows its sidebar again;
               a close by the mod would leave the app's tab chooser instead.
               Full strength while the panel is open, dim while it is closed. */}
-          <Button key="open-panel" plain dimColor={!isPaneOpen} label="◨" onPress={() => void openPane($)} />
+          {panelButton()}
         </Box>
       </Box>
       </Box>
     )
+    keepDone()
+
+    return bar
   })
 }

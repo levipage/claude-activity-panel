@@ -889,3 +889,17 @@ export function paneNote(kind: 'throw' | 'timeout' | undefined, hasLast: boolean
 
   return { text: "The activity panel couldn't draw its latest update. Claude keeps working normally; tell Claude what you were doing so it can fix the panel.", isQuiet: false }
 }
+
+// Whether two values hold the same data. An object's own fields first by reference (cheap
+// for a long task, where most parts carry over untouched), then what differs as JSON,
+// which leaves out undefined fields, as the store does.
+export const isSame = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
+  const [x, y] = [a as Record<string, unknown>, b as Record<string, unknown>]
+  for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) {
+    if (!Object.is(x[k], y[k]) && JSON.stringify(x[k]) !== JSON.stringify(y[k])) return false
+  }
+
+  return true
+}
