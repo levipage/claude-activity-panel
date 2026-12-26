@@ -85,7 +85,13 @@ const arrow = async (ui: any, id: string): Promise<string | undefined> => ((awai
 const WIDE = { ...PANE, props: { ...PANE.props, bodyColumns: 90 } } as const
 // Lets work the mod runs without holding a turn (agent polls on a helper's start, Git
 // checks) finish before the test looks.
-const settle = () => new Promise(r => (globalThis as unknown as { setTimeout: (f: (v?: unknown) => void, ms: number) => void }).setTimeout(r, 50))
+const pause = (ms: number) => new Promise(r => (globalThis as unknown as { setTimeout: (f: (v?: unknown) => void, ms: number) => void }).setTimeout(r, ms))
+const settle = () => pause(50)
+// Waits for something the mod does in the background, for as long as a busy PC needs (a few
+// seconds at most). It never fails by itself: the test's own check after it does.
+const until = async (isTrue: () => boolean | Promise<boolean>) => {
+  for (let i = 0; i < 300 && !(await isTrue()); i++) await pause(10)
+}
 const plan = ($: any, items: { content: string; status: string }[], id: string) =>
   $.tool.call({ tool: 'mcp__ccd_turn__update_plan', tool_use_id: id, items } as never)
 
@@ -1684,7 +1690,13 @@ const handTick = (on: any) => {
   on('clock.every', () => new Promise(r => (fire = () => r({ value: undefined }))) as never)
 
   return async () => {
-    fire?.()
+    // Each fire answers one wait of the panel's timer. Fired before the panel waits again, a
+    // tick was lost for good, so on a busy PC the cloud subchat tests failed now and then.
+    await until(() => fire !== undefined)
+    const now = fire
+    fire = undefined
+    now?.()
+    await until(() => fire !== undefined)
     await settle()
   }
 }
@@ -2791,13 +2803,7 @@ test('a task whose end never arrived is closed once the app reports the session 
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)
   on('session.state', (_: unknown, e: unknown) => e as never)
-  // The panel's once-a-second tick, fired by hand.
-  let fire: (() => void) | undefined
-  on('clock.every', () => new Promise(r => (fire = () => r({ value: undefined }))) as never)
-  const tickOnce = async () => {
-    fire?.()
-    await settle()
-  }
+  const tickOnce = handTick(on)
 
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Refactor', turnId: 't1' })
@@ -3593,7 +3599,21 @@ test('Subchats: a message Main sends a subchat sets it Working, and its next not
   await ui.unmount()
 })
 
-test('Subchats: a cloud session shows Starting, then what the app reads of it: Working, then Replied; a cloud mark after its name', async ($, on) => {
+// The panel's text with Subchats open, once it says what the test waits for (a read's answer
+// is drawn a moment after the read).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const subchatsText = async ($: any, surface: 'desktop' | 'terminal', waitFor: RegExp): Promise<string> => {
+  const ui = await $.ui.mount({ ...WIDE, surface })
+  if ((await arrow(ui, 'subchats')) === '⯈') await ui.press({ key: 'sec-subchats' } as never)
+  let text = ''
+  await until(async () => waitFor.test((text = await textOf(ui))))
+  await ui.unmount()
+
+  return text
+}
+
+// 30 s, not the usual 5: with every core busy, this test alone has taken over 5 s.
+test('Subchats: a cloud session shows Starting, then what the app reads of it: Working, then Replied; a cloud mark after its name', { timeoutMs: 30_000 }, async ($, on) => {
   engine(on, [], new Map())
   const tick = handTick(on)
   on('tool.call', (_: unknown, e: { tool: string }) =>
@@ -3609,7 +3629,7 @@ test('Subchats: a cloud session shows Starting, then what the app reads of it: W
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'Run try 2 in the cloud', turnId: 't1' })
   await $.tool.call({ tool: 'mcp__ccd_session__start_session', tool_use_id: 's1', initiation: 'user_asked', target: 'cloud', title: 'Road to 8: try 2', prompt: 'x' } as never)
-  let ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
   if ((await arrow(ui, 'subchats')) === '⯈') await ui.press({ key: 'sec-subchats' } as never)
   expect(await textOf(ui)).toMatch(/Road to 8: try 2[^]*Starting[^]*Being set up in the cloud/)
   // The desktop draws the cloud as a picture, not the word.
@@ -3620,12 +3640,10 @@ test('Subchats: a cloud session shows Starting, then what the app reads of it: W
   // The app's note as its first turn ends names its cloud session: the panel reads it.
   clock += 25 * 60_000
   await $.turn.start({ text: '<system-reminder>\nThe cloud session for task task_95e6cb8e ("Road to 8: try 2") ended its first turn. That does not mean the task is done. When you need what it did, mcp__claude-code-remote__list_events takes session_id session_01DwrndFmGzZHi1rrvDMsaVg; if you don\'t have that tool or it refuses, tell the user to open the session.\n</system-reminder>', turnId: 'n1' })
-  await settle()
+  await until(() => reads.length > 0)
   expect(reads[0]).toEqual({ server: 'claude-code-remote', tool: 'list_events', args: { session_id: 'session_01DwrndFmGzZHi1rrvDMsaVg', limit: 20 } })
-  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  if ((await arrow(ui, 'subchats')) === '⯈') await ui.press({ key: 'sec-subchats' } as never)
-  expect(await textOf(ui)).toMatch(/Road to 8: try 2[^]*Working[^]*Three reviewers are playing the frozen copy\./)
-  await ui.unmount()
+  const working = /Road to 8: try 2[^]*Working[^]*Three reviewers are playing the frozen copy\./
+  expect(await subchatsText($, 'desktop', working)).toMatch(working)
   // Not read again within 2 minutes; read once they pass.
   const n = reads.length
   clock += 60_000
@@ -3634,11 +3652,10 @@ test('Subchats: a cloud session shows Starting, then what the app reads of it: W
   events += '\n\n[Claude calls WrapUp 2026-12-25 00:55 UTC]\n  {"ask":"Watch PR #12 for review comments?"}\n\n[Claude 2026-12-25 00:55 UTC]\n  I opened PR #12 and left it unmerged.\n\n[turn ended 2026-12-25 00:55 UTC]'
   clock += 70_000
   await tick()
+  await until(() => reads.length > n)
   expect(reads.length).toBe(n + 1)
-  ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  if ((await arrow(ui, 'subchats')) === '⯈') await ui.press({ key: 'sec-subchats' } as never)
-  expect(await textOf(ui)).toMatch(/Road to 8: try 2[^]*Replied[^]*I opened PR #12 and left it unmerged\./)
-  await ui.unmount()
+  const replied = /Road to 8: try 2[^]*Replied[^]*I opened PR #12 and left it unmerged\./
+  expect(await subchatsText($, 'desktop', replied)).toMatch(replied)
   // Its turn ended: read every 15 minutes, not every 2.
   clock += 3 * 60_000
   await tick()
@@ -3690,7 +3707,7 @@ test('Subchats: a cloud session that stopped to ask the person reads Replied unt
   expect(await row()).toMatch(/Research[^]*Working[^]*carrying on with round two/)
 })
 
-test('Subchats: a cloud session the app\'s reader refuses keeps its state and is tried again in 15 minutes', async ($, on) => {
+test('Subchats: a cloud session the app\'s reader refuses keeps its state and is tried again in 15 minutes', { timeoutMs: 30_000 }, async ($, on) => {
   engine(on, [], new Map())
   const tick = handTick(on)
   on('tool.call', (_: unknown, e: { tool: string }) =>
@@ -3706,17 +3723,16 @@ test('Subchats: a cloud session the app\'s reader refuses keeps its state and is
   await $.tool.call({ tool: 'mcp__ccd_session__start_session', tool_use_id: 's1', target: 'cloud', title: 'Mockup', prompt: 'x' } as never)
   clock += 10 * 60_000
   await $.turn.start({ text: 'The cloud session for task task_920f3a77 ("Mockup") ended its first turn. When you need what it did, mcp__claude-code-remote__list_events takes session_id session_01DwrndHLiS9u2BSkpSNDCLL; if you don\'t', turnId: 'n1' })
-  await settle()
+  await until(() => calls > 0)
   expect(calls).toBe(1)
-  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
-  if ((await arrow(ui, 'subchats')) === '⯈') await ui.press({ key: 'sec-subchats' } as never)
-  expect(await textOf(ui)).toMatch(/Mockup[^]*Done[^]*Ended its first turn/)
-  await ui.unmount()
+  const ended = /Mockup[^]*Done[^]*Ended its first turn/
+  expect(await subchatsText($, 'desktop', ended)).toMatch(ended)
   clock += 10 * 60_000
   await tick()
   expect(calls).toBe(1)
   clock += 6 * 60_000
   await tick()
+  await until(() => calls > 1)
   expect(calls).toBe(2)
 })
 
