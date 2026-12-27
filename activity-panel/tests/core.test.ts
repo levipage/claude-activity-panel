@@ -3,6 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Action, AgentRow, Limit, Snap, Summary } from '../types'
 import {
   capDurations,
+  makeKeeper,
   paneNote,
   describeCall,
   shortTempPaths,
@@ -457,4 +458,42 @@ test("isMachine and messageTitle: the person's message after the app's leading r
   expect(isMachine('<system-reminder>\nnote\n</system-reminder>\n<side-sessions-event>None</side-sessions-event>')).toBe(true)
   expect(isMachine('<system-reminder>\nnote\n</system-reminder>\n<task-notification><task-id>b1</task-id></task-notification>')).toBe(true)
   expect(isMachine('<task-notification><task-id>b1</task-id></task-notification>')).toBe(true)
+})
+
+// "It did like a spinning indicator the first time I clicked it": an arrow that had just
+// changed was built once by each of two drawings that overlapped (a busy PC), and the app
+// only answers the newer one's, so a click on the one on screen did nothing.
+test('drawings that overlap share a button both of them are first to need', () => {
+  const keeper = makeKeeper<object>()
+  const build = () => ({})
+  const first = keeper('pane')
+  const shut = first.keep(['sec', 'files', false], build)
+  first.done()
+  // The section opens; a second drawing starts before the first has finished.
+  const a = keeper('pane')
+  const b = keeper('pane')
+  const open = a.keep(['sec', 'files', true], build)
+  expect(b.keep(['sec', 'files', true], build)).toBe(open)
+  expect(open).not.toBe(shut)
+  // Whichever finishes last, the next drawing still has the same one.
+  b.done()
+  a.done()
+  const c = keeper('pane')
+  expect(c.keep(['sec', 'files', true], build)).toBe(open)
+  c.done()
+  // One no longer drawn is let go, and another site has its own.
+  expect(keeper('pane').keep(['sec', 'files', false], build)).not.toBe(shut)
+  expect(keeper('band').keep(['sec', 'files', true], build)).not.toBe(open)
+})
+
+test('an older drawing that finishes late does not let go of a newer one\'s buttons', () => {
+  const keeper = makeKeeper<object>()
+  const build = () => ({})
+  const older = keeper('pane')
+  const newer = keeper('pane')
+  const kept = newer.keep(['new'], build)
+  newer.done()
+  older.keep(['old'], build)
+  older.done()
+  expect(keeper('pane').keep(['new'], build)).toBe(kept)
 })

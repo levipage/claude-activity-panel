@@ -20,6 +20,7 @@ import type {
 } from '../types'
 import {
   capDurations,
+  makeKeeper,
   paneNote,
   fileLabel,
   fiveHourShare,
@@ -159,28 +160,8 @@ const setPaneOpen = ($: EngineInterface, fn: (x: boolean) => boolean) => unlessS
 const setSubchats = ($: EngineInterface, fn: (x: Subchat[]) => Subchat[]) => unlessSame(update($, subchatsAtom, changed(fn)))
 const setDevices = ($: EngineInterface, fn: (x: Device[]) => Device[]) => unlessSame(update($, devicesAtom, changed(fn)))
 
-// Buttons kept from one drawing to the next. The engine gives each Button built a handle
-// of its own and drops the handles of a drawing once a newer one replaces it, so a click
-// landing as the panel redrew (several times a second while agents work) was lost: the
-// app logged "ui_press not handled". A Button reused keeps its handle. `sig` names all
-// that it shows and does, so one that would differ in anything is built anew; ones the
-// latest drawing didn't use are let go.
-const keptButtons = new Map<string, Map<string, JSX.Element>>()
-const keeper = (site: string) => {
-  const before = keptButtons.get(site)
-  const used = new Map<string, JSX.Element>()
-
-  return {
-    keep: (sig: unknown[], build: () => JSX.Element): JSX.Element => {
-      const id = JSON.stringify(sig)
-      const el = used.get(id) ?? before?.get(id) ?? build()
-      used.set(id, el)
-
-      return el
-    },
-    done: () => void keptButtons.set(site, used),
-  }
-}
+// Buttons kept from one drawing to the next, for the panel and the band (see makeKeeper).
+const keeper = makeKeeper<JSX.Element>()
 
 // Each helper's latest run (its turn id), so a late or repeated end of an earlier run
 // never stands as the outcome of the current one.

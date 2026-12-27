@@ -903,3 +903,35 @@ export const isSame = (a: unknown, b: unknown): boolean => {
 
   return true
 }
+
+// Keeps buttons from one drawing to the next. The engine gives each Button built a number
+// (its handle) and answers only those of the newest drawing, so a click landing as the
+// panel redrew was lost: the app logged "ui_press not handled". A Button reused keeps its
+// number. `sig` names all that a button shows and does, so one that would differ in
+// anything is built anew. Drawings overlap when the PC is busy, so a new one is shared the
+// moment it is built: two drawings each building their own left the one on screen dead.
+// A drawing that finishes lets go of what neither it nor a newer one used.
+export function makeKeeper<T>() {
+  const sites = new Map<string, Map<string, { el: T; usedBy: number }>>()
+  let drawings = 0
+
+  return (site: string) => {
+    const kept = sites.get(site) ?? new Map<string, { el: T; usedBy: number }>()
+    sites.set(site, kept)
+    const drawing = (drawings += 1)
+
+    return {
+      keep: (sig: unknown[], build: () => T): T => {
+        const id = JSON.stringify(sig)
+        const was = kept.get(id)
+        const el = was ? was.el : build()
+        kept.set(id, { el, usedBy: Math.max(drawing, was?.usedBy ?? 0) })
+
+        return el
+      },
+      done: () => {
+        for (const [id, { usedBy }] of kept) if (usedBy < drawing) kept.delete(id)
+      },
+    }
+  }
+}
