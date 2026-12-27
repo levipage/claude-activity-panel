@@ -7,8 +7,8 @@
 //   node tools/replay/replay.js [--days 30] [--all]
 //
 // Checks: start_session results that say a chat started but parseStarted can't read;
-// detach_session and archive_session results (the chat moved a subchat to the top level, or
-// archived it) parseGone can't read;
+// detach_session, archive_session and dismiss_task results (the chat moved a subchat to the
+// top level, archived it, or withdrew a cloud request) parseGone can't read;
 // subchat turns (a start, or a message to one, until its note) longer than the 6 hours after
 // which a subchat with no word leaves the panel (QUIET_MAX_MS);
 // app notes about a started chat that parseNotes can't read, or whose record (its "Its
@@ -32,6 +32,7 @@ const since = Date.now() - days * 86_400_000
 const START_TOOL = 'mcp__ccd_session__start_session'
 const DETACH_TOOL = 'mcp__ccd_session_mgmt__detach_session'
 const ARCHIVE_TOOL = 'mcp__ccd_session_mgmt__archive_session'
+const DISMISS_TOOL = 'mcp__ccd_session__dismiss_task'
 
 function transcripts() {
   const root = path.join(os.homedir(), '.claude', 'projects')
@@ -115,13 +116,13 @@ function extract(files) {
         if (b.type === 'tool_use') {
           if (b.name === START_TOOL) startIds.set(b.id, String((b.input && b.input.prompt) || ''))
           if (b.name === 'mcp__claude-code-remote__list_events' && !j.isSidechain) readIds.add(b.id)
-          if (b.name === DETACH_TOOL || b.name === ARCHIVE_TOOL) detachIds.add(b.id)
+          if (b.name === DETACH_TOOL || b.name === ARCHIVE_TOOL || b.name === DISMISS_TOOL) detachIds.add(b.id)
           const to = b.input && (b.input.to || b.input.session_id)
           if (!j.isSidechain && at && (b.name === 'SendMessage' || /send_message$/.test(b.name)) && /^local_/.test(to || '') && !open.has(to)) open.set(to, at)
         }
         if (b.type === 'tool_result' && detachIds.has(b.tool_use_id)) {
           const t = textOf(b.content)
-          if (/top-level session|^\s*Archived session/i.test(t)) detached.push({ project, text: t.slice(0, 2000) })
+          if (/top-level session|^\s*Archived session|^\s*Task task_\w+ (?:was )?withdrawn/i.test(t)) detached.push({ project, text: t.slice(0, 2000) })
         }
         if (b.type === 'tool_result' && readIds.has(b.tool_use_id) && !b.is_error) cloudReads.push({ project, text: textOf(b.content).slice(0, 60000) })
         if (b.type === 'tool_result' && startIds.has(b.tool_use_id)) {
@@ -243,7 +244,7 @@ function report(data, res) {
   p(`  Starts parseStarted can't read: ${badStart.length}`)
   for (const s of badStart.slice(0, 10)) p(`    [${projectName(s.project)}] ${short(s.text)}`)
   const badDetach = data.detached.filter((_, i) => !res.detached[i])
-  p(`  Detaches and archives parseGone can't read: ${badDetach.length} of ${data.detached.length}`)
+  p(`  Detaches, archives and withdrawals parseGone can't read: ${badDetach.length} of ${data.detached.length}`)
   for (const d of badDetach.slice(0, 10)) p(`    [${projectName(d.project)}] ${short(d.text)}`)
   p(`  Notes parseNotes can't read: ${badNote.length}`)
   for (const n of badNote.slice(0, 10)) p(`    [${projectName(n.project)}] ${short(n.text)}`)
@@ -297,6 +298,8 @@ function report(data, res) {
       ...[...x.text.matchAll(/background task (task_[0-9a-f]+) \("[^"]*"\) in a separate cloud session/g)].map(m => [m[1], null]),
       ...[...x.text.matchAll(/The cloud session for task (task_[0-9a-f]+) [^<]*?session_id ((?:session|cse)_[A-Za-z0-9]+)/g)].map(m => [m[1], m[2]]),
       ...[...x.text.matchAll(/The cloud session for task (task_[0-9a-f]+) \("[^"]*"\) stopped to ask the user/g)].map(m => [m[1], null]),
+      // Any other thing the app says of one, whatever its words, is a note too.
+      ...[...x.text.matchAll(/The cloud session for task (task_[0-9a-f]+) \("[^"]*"\) (?!(?:has )?ended |stopped to ask )/g)].map(m => [m[1], null]),
     ]
     const got = res.cloudNotes[i]
     return want.length !== got.length || want.some(w => !got.some(g => g[0] === w[0] && g[1] === w[1]))

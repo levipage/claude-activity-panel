@@ -87,7 +87,7 @@ import {
   withContext,
 } from './core'
 import type { Durations, VerifyKind } from './core'
-import { applyCloudNote, ARCHIVE_TOOL, CLOUD_FIRST_LINE, DETACH_TOOL, fromHistory, hasSubchatNote, parseCloudEvents, parseCloudNotes, parseCloudRequested, fromTranscript, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, messagedId, parseGone, parseNotes, parseStarted, prune, runningJobs, SCAN_V, shownState, START_TOOL, utf8Length } from './subchats'
+import { applyCloudNote, CLOUD_FIRST_LINE, fromHistory, GONE_TOOLS, hasSubchatNote, parseCloudEvents, parseCloudNotes, parseCloudRequested, fromTranscript, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, messagedId, parseGone, parseNotes, parseStarted, prune, runningJobs, SCAN_V, shownState, START_TOOL, utf8Length } from './subchats'
 import type { JobsRead, Scan } from './subchats'
 import { applyList, takeLists } from './devices'
 
@@ -1115,6 +1115,7 @@ async function subchatsOnTurn($: EngineInterface, text: string, t: number) {
       let next = l
       for (const n of cloudNotes) {
         const c = next.find(x => x.id === n.id)
+        if (!c && n.kind === 'gone') continue
         const base: Subchat = c ?? { id: n.id, title: n.title || 'Subchat', startedAt: t, isCloud: true }
         next = c ? next.map(x => (x.id === n.id ? applyCloudNote(base, n, t) : x)) : [...next, applyCloudNote(base, n, t)]
       }
@@ -2300,8 +2301,8 @@ export const register: Register = on => {
       const said = 'text' in result ? str(result.text) : ''
       await recordStarted($, e as unknown as Record<string, unknown>, said).catch(() => undefined)
     }
-    // Main detached or archived one of its subchats: it is no longer one.
-    if ((String(e.tool) === DETACH_TOOL || String(e.tool) === ARCHIVE_TOOL) && e.agentId === undefined && !('deny' in result && result.deny !== undefined)) {
+    // Main detached, archived or withdrew one of its subchats: it is no longer one.
+    if (GONE_TOOLS.includes(String(e.tool)) && e.agentId === undefined && !('deny' in result && result.deny !== undefined)) {
       const gone = parseGone('text' in result ? str(result.text) : '')
       if (gone) await setSubchats($, l => l.map(c => (c.id === gone ? { ...c, isGone: true as const } : c))).catch(() => undefined)
     }

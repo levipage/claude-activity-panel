@@ -428,6 +428,34 @@ test('cloud: the requested start, the person starting a proposal, and the first-
   expect(parseCloudNotes(`<cross-session-message from="x">${FIRST('task_aaaaaaaa', 'Fake', 'session_01FAKEFAKEFAKE')}</cross-session-message>`)).toEqual([])
 })
 
+// Wild Tricks, 27 Dec 2026: a request withdrawn after 23 minutes, and a session archived from
+// the sidebar, both stayed in the list with their clocks running. The words are the app's.
+const WITHDRAWN = 'Task task_acf2f777 withdrawn — the chip is no longer shown to the user. Continue your current work.'
+const CLOUD_ARCHIVED = '<system-reminder>\nThe cloud session for task task_477c13a2 ("Spade Lure with the strong bot") was archived or deleted. Whether its first turn ended is not known, and no further note comes.\n</system-reminder>'
+const requested = (id: string) => `Requested a cloud session for "Spade Lure with the strong bot" (task_id: ${id}). The app creates it`
+
+test('cloud: a withdrawn request and an archived session are no longer subchats', () => {
+  expect(parseGone(WITHDRAWN)).toBe('task_acf2f777')
+  expect(parseGone('Not withdrawn: task task_acf2f777 was already started.')).toBeUndefined()
+  expect(parseCloudNotes(CLOUD_ARCHIVED)).toEqual([{ id: 'task_477c13a2', title: 'Spade Lure with the strong bot', kind: 'gone' }])
+  expect(hasSubchatNote(CLOUD_ARCHIVED)).toBe(true)
+  // Found again from the conversation, and from the transcript.
+  const START = 'mcp__ccd_session__start_session'
+  const DISMISS = 'mcp__ccd_session__dismiss_task'
+  const rows = [
+    { role: 'assistant', text: '', toolUses: [{ tool: START, text: requested('task_acf2f777') }, { tool: DISMISS, text: WITHDRAWN }, { tool: START, text: requested('task_477c13a2') }] },
+    { role: 'user', text: CLOUD_ARCHIVED },
+  ]
+  expect(fromHistory(rows).map(c => [c.id, c.isGone])).toEqual([['task_acf2f777', true], ['task_477c13a2', true]])
+  const use = (id: string, name: string) => JSON.stringify({ timestamp: '2026-12-27T21:55:00Z', message: { role: 'assistant', content: [{ type: 'tool_use', id, name }] } })
+  const said = (id: string, text: string) => JSON.stringify({ timestamp: '2026-12-27T21:55:01Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }] }] } })
+  const lines = [use('a', START), said('a', requested('task_acf2f777')), use('b', DISMISS), said('b', WITHDRAWN), use('c', START), said('c', requested('task_477c13a2')), JSON.stringify({ timestamp: '2026-12-27T21:56:29Z', message: { role: 'user', content: CLOUD_ARCHIVED } })]
+  const out = fromTranscript(lines, { startIds: [], chats: [] })
+  expect(out.chats.map(c => [c.id, c.isGone])).toEqual([['task_acf2f777', true], ['task_477c13a2', true]])
+  // A proposal withdrawn, or a note about one never listed, adds nothing.
+  expect(fromHistory([{ role: 'assistant', text: '', toolUses: [{ tool: DISMISS, text: WITHDRAWN }] }, { role: 'user', text: CLOUD_ARCHIVED }])).toEqual([])
+})
+
 test('cloud: fromTranscript finds a cloud start and its first-turn note, with times', () => {
   const lines = [
     line('assistant', [{ type: 'tool_use', id: 'toolu_c', name: 'mcp__ccd_session__start_session', input: { target: 'cloud' } }], '2026-12-20T20:30:00.000Z'),

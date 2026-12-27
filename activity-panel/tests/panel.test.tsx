@@ -3667,6 +3667,28 @@ test('Subchats: a cloud session shows Starting, then what the app reads of it: W
   await term.unmount()
 })
 
+// Wild Tricks, 27 Dec 2026: both stayed, "34 minutes" and "11 minutes", though neither ran.
+test('Subchats: a cloud request this chat withdrew, or one the app says was archived, leaves the list', { timeoutMs: 30_000 }, async ($, on) => {
+  engine(on, [], new Map())
+  let said = ''
+  on('tool.call', () => ({ result: {}, text: said }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Run three in the cloud', turnId: 't1' })
+  for (const [id, title] of [['task_aaaaaa01', 'Withdrawn one'], ['task_aaaaaa02', 'Archived one'], ['task_aaaaaa03', 'Kept one']]) {
+    said = `Requested a cloud session for "${title}" (task_id: ${id}). The app creates it.`
+    await $.tool.call({ tool: 'mcp__ccd_session__start_session', tool_use_id: id, target: 'cloud', title, prompt: 'x' } as never)
+  }
+  expect(await subchatsText($, 'desktop', /Kept one/)).toMatch(/Withdrawn one[^]*Archived one[^]*Kept one|Kept one[^]*Archived one[^]*Withdrawn one/)
+  said = 'Task task_aaaaaa01 withdrawn — the chip is no longer shown to the user. Continue your current work.'
+  await $.tool.call({ tool: 'mcp__ccd_session__dismiss_task', tool_use_id: 'd1', task_id: 'task_aaaaaa01' } as never)
+  await $.turn.start({ text: '<system-reminder>\nThe cloud session for task task_aaaaaa02 ("Archived one") was archived or deleted. Whether its first turn ended is not known, and no further note comes.\n</system-reminder>', turnId: 't2' })
+  await settle()
+  const text = await subchatsText($, 'desktop', /Kept one/)
+  expect(text).toContain('Kept one')
+  expect(text).not.toContain('Withdrawn one')
+  expect(text).not.toContain('Archived one')
+})
+
 test('Subchats: a cloud session that stopped to ask the person reads Replied until the reader shows it went on', async ($, on) => {
   engine(on, [], new Map())
   const tick = handTick(on)

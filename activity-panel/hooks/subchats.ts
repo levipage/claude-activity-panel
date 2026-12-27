@@ -19,6 +19,9 @@ import { firstLine, plural, redact } from './core'
 export const START_TOOL = 'mcp__ccd_session__start_session'
 export const DETACH_TOOL = 'mcp__ccd_session_mgmt__detach_session'
 export const ARCHIVE_TOOL = 'mcp__ccd_session_mgmt__archive_session'
+export const DISMISS_TOOL = 'mcp__ccd_session__dismiss_task'
+// The tools whose result can say a subchat is no longer this chat's (see parseGone).
+export const GONE_TOOLS: string[] = [DETACH_TOOL, ARCHIVE_TOOL, DISMISS_TOOL]
 
 // detach_session's result: 'Session local_… ("T") is now a top-level session. …'. The
 // app sends this chat no more notes about it, so it would read as at work for good.
@@ -28,8 +31,13 @@ export const parseDetached = (said: string): string | undefined =>
 // archive_session's result: 'Archived session local_… ("T").' Archived, it is done with.
 export const parseArchived = (said: string): string | undefined => /^\s*Archived session\s+(local_[0-9a-f-]{8,})\b/i.exec(said)?.[1]
 
-// This chat detached or archived it: the id, from either tool's result.
-export const parseGone = (said: string): string | undefined => parseDetached(said) ?? parseArchived(said)
+// dismiss_task's result: 'Task task_… withdrawn — the chip is no longer shown …'. A cloud
+// session requested but withdrawn before the app made it: there is none ("Not withdrawn"
+// when it did start).
+export const parseWithdrawn = (said: string): string | undefined => /^\s*Task\s+(task_[0-9a-f]{6,})\s+withdrawn\b/i.exec(said)?.[1]
+
+// This chat detached, archived or withdrew it: the id, from any of those tools' results.
+export const parseGone = (said: string): string | undefined => parseDetached(said) ?? parseArchived(said) ?? parseWithdrawn(said)
 
 // start_session's result: 'Started session "App Design" (session_id: local_…, name: …)'.
 // A proposal (a card the person may start) has no session yet: undefined.
@@ -59,12 +67,14 @@ export const parseCloudRequested = (said: string): { id: string; title: string }
 //    '… ended a turn after your message.', then '… list_events takes session_id session_…;'
 //    (its cloud session);
 //  - asked: '… stopped to ask the user something. Unless they have answered since, it
-//    still waits' (mid-turn: only the person can answer, in that session).
+//    still waits' (mid-turn: only the person can answer, in that session);
+//  - gone: '… was archived or deleted. …, and no further note comes.'
 // No note comes on a later turn unless this chat messaged it.
-export type CloudNote = { id: string; title: string; kind: 'started' | 'first' | 'turn' | 'asked'; cloud?: string }
+export type CloudNote = { id: string; title: string; kind: 'started' | 'first' | 'turn' | 'asked' | 'gone'; cloud?: string }
 const CLOUD_STARTED = /The user started your suggested background task (task_[0-9a-f]{6,}) \("([^"]*)"\) in a separate cloud session/g
 const CLOUD_ENDED = /The cloud session for task (task_[0-9a-f]{6,}) \("([^"]*)"\) (?:has )?ended (its first turn|a turn after your message)\.[^<]*?session_id ((?:session|cse)_[A-Za-z0-9]{8,})/g
 const CLOUD_ASKED = /The cloud session for task (task_[0-9a-f]{6,}) \("([^"]*)"\) stopped to ask the user something/g
+const CLOUD_GONE = /The cloud session for task (task_[0-9a-f]{6,}) \("([^"]*)"\) (?:was|has been) archived or deleted/g
 export const parseCloudNotes = (raw: string): CloudNote[] => {
   const text = withoutRelayed(raw)
 
@@ -72,6 +82,7 @@ export const parseCloudNotes = (raw: string): CloudNote[] => {
     ...[...text.matchAll(CLOUD_STARTED)].map(m => ({ id: m[1]!, title: redact(m[2] ?? ''), kind: 'started' as const })),
     ...[...text.matchAll(CLOUD_ENDED)].map(m => ({ id: m[1]!, title: redact(m[2] ?? ''), kind: m[3]!.startsWith('its') ? ('first' as const) : ('turn' as const), cloud: m[4]! })),
     ...[...text.matchAll(CLOUD_ASKED)].map(m => ({ id: m[1]!, title: redact(m[2] ?? ''), kind: 'asked' as const })),
+    ...[...text.matchAll(CLOUD_GONE)].map(m => ({ id: m[1]!, title: redact(m[2] ?? ''), kind: 'gone' as const })),
   ]
 }
 
@@ -175,6 +186,7 @@ export type HistoryRow = { role: string; text: string; toolUses?: { tool: string
 export const CLOUD_FIRST_LINE = 'Ended its first turn'
 export const CLOUD_ASKED_LINE = 'Waiting for your answer in that session'
 export const applyCloudNote = (c: Subchat, n: CloudNote, at: number): Subchat => {
+  if (n.kind === 'gone') return { ...c, isCloud: true, isGone: true }
   const base: Subchat = { ...c, isCloud: true, ...(n.cloud ? { cloud: n.cloud } : {}) }
   const newer = !c.state || (at > 0 && at > c.state.at)
   if (n.kind === 'started' || !newer) return base
@@ -227,16 +239,18 @@ class Found {
       this.byId.set(n.id, { ...c, ...(n.record ? { record: n.record } : {}), state: { ...n.state, since: timed ? c.startedAt : 0, endedAt: at ?? 0 } })
     }
     for (const n of parseCloudNotes(text)) {
+      if (n.kind === 'gone' && !this.byId.has(n.id)) continue
       const c = this.byId.get(n.id) ?? { id: n.id, title: n.title || 'Subchat', isCloud: true as const, ...this.stamp(at) }
       this.byId.set(n.id, applyCloudNote(c, n, at ?? 0))
     }
   }
 
-  // This chat detached or archived it (see parseGone). One started further back than what
-  // was read is noted too, so the list the panel keeps drops it.
+  // This chat detached, archived or withdrew it (see parseGone). A chat started further back
+  // than what was read is noted too, so the list the panel keeps drops it; a task isn't (most
+  // withdrawn ones were only proposed, never subchats).
   gone(said: string) {
     const id = parseGone(said)
-    if (!id) return
+    if (!id || (id.startsWith('task_') && !this.byId.has(id))) return
     const c = this.byId.get(id) ?? { id, title: 'Subchat', ...this.stamp() }
     this.byId.set(id, { ...c, isGone: true })
   }
@@ -256,7 +270,7 @@ export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
   for (const row of rows) {
     for (const use of row.toolUses ?? []) {
       if (use.tool === START_TOOL && use.text) found.started(use.text)
-      if ((use.tool === DETACH_TOOL || use.tool === ARCHIVE_TOOL) && use.text) found.gone(use.text)
+      if (GONE_TOOLS.includes(use.tool) && use.text) found.gone(use.text)
     }
     // A compaction's summary (the first row after one) only quotes notes.
     if (row.role === 'user' && row.text && !SUMMARY_START.test(row.text)) found.notes(row.text)
@@ -266,11 +280,11 @@ export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
 }
 
 // Where a read of the transcript file got to: the next byte to read, start_session (and
-// detach_session, archive_session) calls whose result hasn't been read yet, and the subchats found so far.
-// `v` 2: read since notes gave each subchat's record; 4: since detaching and archiving were read (an
-// older read is done again, for them).
+// detach_session, archive_session, dismiss_task) calls whose result hasn't been read yet, and the subchats found so far.
+// `v` 2: read since notes gave each subchat's record; 4: since detaching and archiving were read; 5:
+// since cloud ones withdrawn or archived were (an older read is done again, for them).
 export type Scan = { offset: number; startIds: string[]; chats: Subchat[]; at: number; v?: number }
-export const SCAN_V = 4
+export const SCAN_V = 5
 
 // Lines of the transcript file (JSONL) worth parsing: a start_session, detach_session or
 // archive_session call, its result, or one of the app's notes. A cheap test before JSON.parse.
@@ -282,6 +296,8 @@ export const isScanLine = (line: string): boolean =>
   line.includes('is now a top-level session') ||
   line.includes(ARCHIVE_TOOL) ||
   line.includes('Archived session') ||
+  line.includes(DISMISS_TOOL) ||
+  line.includes(' withdrawn') ||
   line.includes('Requested a cloud session') ||
   line.includes('in a separate cloud session') ||
   line.includes('The cloud session for task')
@@ -321,7 +337,7 @@ export const fromTranscript = (
     if (row.message.role === 'assistant') {
       for (const b of blocks) {
         const u = b as { type?: string; name?: string; id?: string }
-        if (u?.type === 'tool_use' && (u.name === START_TOOL || u.name === DETACH_TOOL || u.name === ARCHIVE_TOOL) && u.id) startIds.add(u.id)
+        if (u?.type === 'tool_use' && (u.name === START_TOOL || GONE_TOOLS.includes(u.name ?? '')) && u.id) startIds.add(u.id)
       }
       continue
     }
