@@ -155,7 +155,7 @@ Open and closed choices are stored as the person's own choice (open or closed) a
 - The Activity pane is the mod's own pane; the desktop app decides where it sits. It does not replace or change the app's session sidebar (Environment, Context, Connectors, Changes, Background tasks); a mod cannot edit that sidebar.
 - Opened at session start, unless the person closed it last time (remembered either way).
 - Closed by the ✕ on the app's own tab; the panel has no close control of its own.
-- The status bar ends with a panel icon ◨ after Context. It only opens the panel (or brings it forward), never closes it: closing is the tab's ✕, after which the app shows its session sidebar; a close made by the mod leaves the app's tab chooser instead. Full strength while open, dim while closed. Clicking the status text also opens it, as does /activity.
+- The status bar ends with a panel icon ◨ after Context. It only opens the panel (or brings it forward), never closes it: closing is the tab's ✕ (the app keeps all plugins' panes as tabs inside one "Plugin" tab; one behind another's is closed and reopened to come forward, only when the person asks), after which the app shows its session sidebar; a close made by the mod leaves the app's tab chooser instead. Full strength while open, dim while closed. Clicking the status text also opens it, as does /activity.
 
 ## Extra vertical room (desktop)
 

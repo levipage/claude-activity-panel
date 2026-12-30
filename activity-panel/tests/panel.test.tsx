@@ -944,6 +944,34 @@ test('the status bar panel icon opens the panel, never closes it; dim while it i
   await ui.unmount()
 })
 
+// The user, 29 Dec 2026: with another plugin's panel open (PC watch), pressing the icon did nothing, so the
+// Activity panel seemed gone. Opening a pane that's already open only retitles its tab.
+test('behind another plugin\'s pane, the icon brings the panel to the front; in front, or unasked, nothing is closed', async ($, on) => {
+  engine(on)
+  let isShown = false
+  const did: string[] = []
+  on('ui.panes', () => ({ value: [{ id: 'activity', title: 'Activity', isShown, isFocused: false, isPlaced: true }] }) as never)
+  on('ui.close', () => (did.push('close'), { value: undefined }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Open it', turnId: 't1' })
+  expect(did).toEqual([])
+  const band = await $.ui.mount({ ...BAND, props: { bodyColumns: 120 } } as never)
+  for (const key of ['open-panel', 'band-status']) {
+    did.length = 0
+    const before = opens
+    await band.press({ key } as never)
+    expect(did).toEqual(['close'])
+    expect(opens).toBe(before + 1)
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  expect(((await band.find({ type: 'Button', key: 'open-panel' })) as any)?.props.dimColor).toBe(false)
+  isShown = true
+  did.length = 0
+  await band.press({ key: 'open-panel' } as never)
+  expect(did).toEqual([])
+  await band.unmount()
+})
+
 test('steps never started read "Not reported" once the reply ended normally; Pending while working and after a Stop', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: {} }) as never)

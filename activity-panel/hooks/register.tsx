@@ -491,7 +491,15 @@ async function setPaneClosed($: EngineInterface, closed: boolean) {
   await $.store.set('panesClosed', closed ? { ...kept, [chat]: t } : kept)
 }
 
-async function openPane($: EngineInterface) {
+// `isAsked`: the person pressed or typed for it, so it comes to the front. The app keeps every
+// plugin's pane as a tab inside one "Plugin" tab, and opening one that's already open only
+// retitles it: behind another plugin's, it is closed first. Never unasked, where it would
+// jump over the pane they are reading.
+async function openPane($: EngineInterface, isAsked = false) {
+  if (isAsked) {
+    const up = (await $.ui.panes().catch(() => [])).find(p => p.id === PANE)
+    if (up && !up.isShown) await $.ui.close({ id: PANE }).catch(() => undefined)
+  }
   const r = await $.ui.open({ id: PANE, title: TITLE })
   await setPaneOpen($, () => true)
   void setPaneClosed($, false).catch(() => undefined)
@@ -1678,7 +1686,7 @@ export const register: Register = on => {
     await update($, nowAtom, () => t)
     // Like a new task: fresh view state, but the person's open/folded choices stay.
     await setPrefsAtom($, (p): Prefs => ({ ...p, showEarlier: false, showDone: false, showAll: [], toggled: [], filterAgent: undefined, filterStep: undefined, flipped: [] }))
-    await openPane($)
+    await openPane($, true)
 
     const view = kind === 'single' ? 'one agent' : kind === 'done' ? 'a finished task' : 'several agents'
 
@@ -1692,7 +1700,7 @@ export const register: Register = on => {
       // here and in chats started later (other open chats keep theirs).
       await $.store.set('prefs', { chosen: {} }).catch(() => undefined)
       await setPrefsAtom($, (p): Prefs => ({ ...p, chosen: {} }))
-      await openPane($)
+      await openPane($, true)
 
       return { text: 'Activity panel sections are back to their defaults.' }
     }
@@ -1703,12 +1711,12 @@ export const register: Register = on => {
       const kept = (Array.isArray(stored) ? stored : await read($, recent)).filter(r => r.chat !== chat)
       await $.store.set('recent', kept).catch(() => undefined)
       await setRecent($, () => kept)
-      await openPane($)
+      await openPane($, true)
 
       return { text: 'Recent tasks cleared.' }
     }
     if (arg) return { text: `Unknown option "${arg}". Use /activity, /activity reset or /activity clear.` }
-    await openPane($)
+    await openPane($, true)
 
     return { text: 'Activity panel opened.' }
   })
@@ -3981,13 +3989,13 @@ export const register: Register = on => {
     const { keep, done: keepDone } = keeper(`band:${paneKey(e)}`)
     const statusButton = (text: string, color: string) =>
       keep(['band-status', text, color], () => (
-        <Button key="band-status" plain onPress={() => void openPane($)}>
+        <Button key="band-status" plain onPress={() => void openPane($, true)}>
           <Text bold color={color}>
             {text}
           </Text>
         </Button>
       ))
-    const panelButton = () => keep(['open-panel', isPaneOpen], () => <Button key="open-panel" plain dimColor={!isPaneOpen} label="◨" onPress={() => void openPane($)} />)
+    const panelButton = () => keep(['open-panel', isPaneOpen], () => <Button key="open-panel" plain dimColor={!isPaneOpen} label="◨" onPress={() => void openPane($, true)} />)
     const B = {
       working: '#7DBDFF',
       attention: '#FFBE58',
