@@ -105,7 +105,7 @@ function extract(files) {
         } else if (t.trim() && kind === 'human' && !/<command-name>/.test(t)) typed.push({ project, text: t.slice(0, 6000), image: Array.isArray(c) && c.some(b => b && b.type === 'image') })
         else if (kind === 'task-notification') appOwn.push({ project, text: t.slice(0, 2000) })
         if (/you started \(/.test(t)) notes.push({ project, text: t.slice(0, 4000) })
-        if (!j.isSidechain && !isResult && /in a separate cloud session|The cloud session for task/.test(t)) cloudNotes.push({ project, text: t.slice(0, 8000) })
+        if (!j.isSidechain && !isResult && /in a separate cloud session|The cloud session for (?:task|")/.test(t)) cloudNotes.push({ project, text: t.slice(0, 8000) })
         if (!j.isSidechain && at) for (const m of t.matchAll(/you started \((local_[0-9a-f-]+)\) (?:finished a turn|was stopped)/g)) {
           if (open.has(m[1])) turns.push({ project, id: m[1], ms: at - open.get(m[1]) })
           open.delete(m[1])
@@ -298,7 +298,9 @@ function report(data, res) {
       ...[...x.text.matchAll(/background task (task_[0-9a-f]+) \("[^"]*"\) in a separate cloud session/g)].map(m => [m[1], null]),
       ...[...x.text.matchAll(/The cloud session for task (task_[0-9a-f]+) [^<]*?session_id ((?:session|cse)_[A-Za-z0-9]+)/g)].map(m => [m[1], m[2]]),
       ...[...x.text.matchAll(/The cloud session for task (task_[0-9a-f]+) \("[^"]*"\) stopped to ask the user/g)].map(m => [m[1], null]),
-      // Any other thing the app says of one, whatever its words, is a note too.
+      // Any other thing the app says of one, whatever its words or their order, is a note too
+      // ('The cloud session for "T" (task_…) was not created' went unseen for ten days).
+      ...[...x.text.matchAll(/The cloud session for (?!task task_)[^<\n]{0,300}?(task_[0-9a-f]+)/g)].map(m => [m[1], null]),
       ...[...x.text.matchAll(/The cloud session for task (task_[0-9a-f]+) \("[^"]*"\) (?!(?:has )?ended |stopped to ask )/g)].map(m => [m[1], null]),
     ]
     const got = res.cloudNotes[i]

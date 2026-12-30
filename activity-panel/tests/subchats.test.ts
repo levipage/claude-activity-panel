@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Job, Subchat } from '../types'
-import { fromHistory, fromTranscript, hasSubchatNote, parseCloudEvents, parseCloudNotes, parseCloudRequested, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, parseDetached, parseGone, parseNotes, parseStarted, prune, runningJobs, shownState, utf8Length } from '../hooks/subchats'
+import { applyCloudNote, CLOUD_START_MS, fromHistory, fromTranscript, hasSubchatNote, parseCloudEvents, parseCloudNotes, parseCloudRequested, isQuiet, JOB_MAX_MS, jobsFrom, mergeFound, parseDetached, parseGone, parseNotes, parseStarted, prune, runningJobs, shownState, utf8Length } from '../hooks/subchats'
 
 const ID = 'local_99a7fe00-0601-4939-ad4e-85de3c7d537f'
 
@@ -454,6 +454,63 @@ test('cloud: a withdrawn request and an archived session are no longer subchats'
   expect(out.chats.map(c => [c.id, c.isGone])).toEqual([['task_acf2f777', true], ['task_477c13a2', true]])
   // A proposal withdrawn, or a note about one never listed, adds nothing.
   expect(fromHistory([{ role: 'assistant', text: '', toolUses: [{ tool: DISMISS, text: WITHDRAWN }] }, { role: 'user', text: CLOUD_ARCHIVED }])).toEqual([])
+})
+
+// Med Log, 30 Dec 2026: the app couldn't make the cloud session (no access to the repository
+// on GitHub), said so in words the panel didn't know, and the row read Starting with its
+// clock running. The words are the app's; the other real one is Game Ideas, 20 Dec 2026.
+const NOT_CREATED = (task: string, title: string) =>
+  `<system-reminder>\nThe cloud session for "${title}" (${task}) was not created, so that task is not running anywhere. If the user still wants it, call start_session anew.\n</system-reminder>`
+const STARTED = (task: string, title: string) =>
+  `<system-reminder>\nThe user started your suggested background task ${task} ("${title}") in a separate cloud session. It is running independently.\n</system-reminder>`
+
+test('cloud: a session the app could not create reads Failed, with no time', () => {
+  const note = NOT_CREATED('task_9470c826', 'Whole-repo code review, high effort')
+  expect(parseCloudNotes(note)).toEqual([{ id: 'task_9470c826', title: 'Whole-repo code review, high effort', kind: 'failed' }])
+  expect(hasSubchatNote(note)).toBe(true)
+  expect(parseCloudNotes(`<cross-session-message from="x">${note}</cross-session-message>`)).toEqual([])
+  const asked: Subchat = { id: 'task_9470c826', title: 'Review', isCloud: true, startedAt: 1000 }
+  const failed = applyCloudNote(asked, parseCloudNotes(note)[0]!, 200_000)
+  expect(failed.state).toEqual({ status: 'failed', line: "The app couldn't create it", since: 0, endedAt: 200_000, at: 200_000 })
+  // The app keeps it as a card: started from there, the same task is at work after all.
+  const started = parseCloudNotes(STARTED('task_9470c826', 'Review'))[0]!
+  expect(applyCloudNote(failed, started, 300_000).state).toEqual({ status: 'working', line: 'Running in the cloud', since: 300_000, at: 300_000 })
+  // Found again in the conversation, and in the transcript, where the person's words follow the note.
+  const START = 'mcp__ccd_session__start_session'
+  const req = 'Requested a cloud session for "Whole-repo code review, high effort" (task_id: task_9470c826). The app creates it'
+  expect(fromHistory([{ role: 'assistant', text: '', toolUses: [{ tool: START, text: req }] }, { role: 'user', text: note + "\n1 min. I'll fix" }])[0]?.state?.status).toBe('failed')
+  const lines = [
+    line('assistant', [{ type: 'tool_use', id: 'a', name: START, input: {} }], '2026-12-30T05:26:45.882Z'),
+    line('user', [{ tool_use_id: 'a', type: 'tool_result', content: [{ type: 'text', text: req }] }], '2026-12-30T05:26:53.721Z'),
+    line('user', [{ type: 'text', text: note }, { type: 'text', text: "1 min. I'll fix" }], '2026-12-30T05:29:53.573Z'),
+  ]
+  expect(fromTranscript(lines, { startIds: [], chats: [] }).chats.map(c => [c.id, c.state?.status])).toEqual([['task_9470c826', 'failed']])
+})
+
+test('cloud: once the app says it started it reads Working from the request, and its first turn is timed from there', () => {
+  const asked: Subchat = { id: 'task_ce4cc305', title: 'Review', isCloud: true, startedAt: 1000 }
+  const on = applyCloudNote(asked, parseCloudNotes(STARTED('task_ce4cc305', 'Review'))[0]!, 90_000)
+  expect(on.state).toEqual({ status: 'working', line: 'Running in the cloud', since: 1000, at: 90_000 })
+  const done = applyCloudNote(on, parseCloudNotes(FIRST('task_ce4cc305', 'Review', 'session_01DwrndG2SKHDJ1Y4EFdX6BZ'))[0]!, 600_000)
+  expect(done.state).toEqual({ status: 'done', line: 'Ended its first turn', since: 1000, endedAt: 600_000, at: 600_000 })
+  // Both notes in one message, as the app gives them when the person was away (CrowsMark, 30 Dec
+  // 2026): the end stands, live, from the transcript and from the conversation (no times).
+  const both = STARTED('task_ce4cc305', 'Review') + '\n' + FIRST('task_ce4cc305', 'Review', 'session_01DwrndG2SKHDJ1Y4EFdX6BZ')
+  for (const at of [600_000, 0]) expect(parseCloudNotes(both).reduce((c, n) => applyCloudNote(c, n, at), asked).state).toEqual({ status: 'done', line: 'Ended its first turn', since: at ? 1000 : 0, endedAt: at, at })
+  // A start never undoes an end.
+  expect(applyCloudNote(done, parseCloudNotes(STARTED('task_ce4cc305', 'Review'))[0]!, 600_000)).toEqual(done)
+})
+
+// App Ideas (23 minutes) and LooseLimb (2 hours 15), Dec 2026: no note ever came.
+test('cloud: a request with no word for 10 minutes reads No word; any note takes its place', () => {
+  const asked: Subchat = { id: 'task_6475fb04', title: 'Ideas', isCloud: true, startedAt: 1000 }
+  expect(shownState(asked, 1000 + CLOUD_START_MS - 1)).toBeUndefined()
+  expect(shownState(asked, 1000 + CLOUD_START_MS)).toEqual({ status: 'silent', line: 'May not have started; check the app', since: 0, at: 1000 })
+  // Not kept: a start note that comes late (41 minutes, CrowsMark) corrects it.
+  const late = applyCloudNote(asked, parseCloudNotes(STARTED('task_6475fb04', 'Ideas'))[0]!, 1000 + 41 * 60_000)
+  expect(shownState(late, 1000 + 42 * 60_000)?.status).toBe('working')
+  // A subchat on this PC says no word until its first turn ends, however long: still Started.
+  expect(shownState({ id: ID, title: 'Local', startedAt: 1000 }, 1000 + 60 * 60_000)).toBeUndefined()
 })
 
 test('cloud: fromTranscript finds a cloud start and its first-turn note, with times', () => {

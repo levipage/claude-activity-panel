@@ -236,8 +236,9 @@ export type SubchatState = {
    *  replied: its reply ended asking the person something (the app's note says it waits
    *  on the user).
    *  running: shown only (see shownState): its turn ended while background jobs it
-   *  started, as its record shows them, still run. */
-  status: 'working' | 'running' | 'replied' | 'done' | 'failed' | 'stopped'
+   *  started, as its record shows them, still run.
+   *  silent: shown only: a cloud session asked for, and no word that it started. */
+  status: 'working' | 'running' | 'silent' | 'replied' | 'done' | 'failed' | 'stopped'
   /** What Main asked it, or (once it ended) its report. */
   line: string
   /** When its current turn started (0: not known), and ended. */

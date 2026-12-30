@@ -3717,6 +3717,45 @@ test('Subchats: a cloud request this chat withdrew, or one the app says was arch
   expect(text).not.toContain('Archived one')
 })
 
+// Med Log, 30 Dec 2026: "the timer just never ends", for a session that was never made.
+test('Subchats: a cloud session never made reads Failed, one with no word No word, one confirmed Working; only that one keeps a clock', { timeoutMs: 30_000 }, async ($, on) => {
+  engine(on, [], new Map())
+  const tick = handTick(on)
+  let said = ''
+  on('tool.call', () => ({ result: {}, text: said }) as never)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Run three in the cloud', turnId: 't1' })
+  for (const [id, title] of [['task_bbbbbb01', 'Refused one'], ['task_bbbbbb02', 'Silent one'], ['task_bbbbbb03', 'Going one']]) {
+    said = `Requested a cloud session for "${title}" (task_id: ${id}). The app creates it.`
+    await $.tool.call({ tool: 'mcp__ccd_session__start_session', tool_use_id: id, target: 'cloud', title, prompt: 'x' } as never)
+  }
+  clock += 3 * 60_000
+  await $.turn.start({
+    text: '<system-reminder>\nThe cloud session for "Refused one" (task_bbbbbb01) was not created, so that task is not running anywhere. If the user still wants it, call start_session anew.\n</system-reminder>\n<system-reminder>\nThe user started your suggested background task task_bbbbbb03 ("Going one") in a separate cloud session. It is running independently.\n</system-reminder>',
+    turnId: 't2',
+  })
+  await settle()
+  const early = await subchatsText($, 'desktop', /Refused one/)
+  expect(early).toMatch(/Refused one[^]*Failed[^]*The app couldn't create it/)
+  expect(early).toMatch(/Silent one[^]*Starting[^]*Being set up in the cloud/)
+  expect(early).toMatch(/Going one[^]*Working[^]*Running in the cloud/)
+  clock += 8 * 60_000
+  await tick()
+  const ui = await $.ui.mount({ ...WIDE, surface: 'desktop' })
+  if ((await arrow(ui, 'subchats')) === '⯈') await ui.press({ key: 'sec-subchats' } as never)
+  const text = await textOf(ui)
+  expect(text).toMatch(/Silent one[^]*No word[^]*May not have started; check the app/)
+  expect(text).not.toContain('Starting')
+  // Only the one at work has a clock.
+  expect(await ui.find({ type: 'Client', key: 'clk-sc-task_bbbbbb03' } as never)).toBeTruthy()
+  for (const id of ['task_bbbbbb01', 'task_bbbbbb02']) expect(await ui.find({ type: 'Client', key: `clk-sc-${id}` } as never)).toBeFalsy()
+  await ui.unmount()
+  // Idle, the heading counts each for what it is: nothing failed or unheard of reads done.
+  await $.turn.complete({ answer: 'ok', turnId: 't2', reason: 'answer', durationMs: 1, isAborted: false } as never)
+  await settle()
+  expect(await subchatsText($, 'desktop', /1 running/)).toContain('1 running · 1 no word · 1 failed')
+})
+
 test('Subchats: a cloud session that stopped to ask the person reads Replied until the reader shows it went on', async ($, on) => {
   engine(on, [], new Map())
   const tick = handTick(on)

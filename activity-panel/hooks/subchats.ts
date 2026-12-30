@@ -69,12 +69,18 @@ export const parseCloudRequested = (said: string): { id: string; title: string }
 //  - asked: '… stopped to ask the user something. Unless they have answered since, it
 //    still waits' (mid-turn: only the person can answer, in that session);
 //  - gone: '… was archived or deleted. …, and no further note comes.'
+//  - failed, in an order of its own: 'The cloud session for "T" (task_…) was not created, so
+//    that task is not running anywhere.' (Med Log, Game Ideas: no access to the repository).
+//    It stays as a card in the app: started from there, 'started' comes for the same task.
+// Notes wait for the chat's next message, so any of them can come long after the fact, and
+// some failed starts get none (App Ideas, LooseLimb): see CLOUD_START_MS.
 // No note comes on a later turn unless this chat messaged it.
-export type CloudNote = { id: string; title: string; kind: 'started' | 'first' | 'turn' | 'asked' | 'gone'; cloud?: string }
+export type CloudNote = { id: string; title: string; kind: 'started' | 'first' | 'turn' | 'asked' | 'gone' | 'failed'; cloud?: string }
 const CLOUD_STARTED = /The user started your suggested background task (task_[0-9a-f]{6,}) \("([^"]*)"\) in a separate cloud session/g
 const CLOUD_ENDED = /The cloud session for task (task_[0-9a-f]{6,}) \("([^"]*)"\) (?:has )?ended (its first turn|a turn after your message)\.[^<]*?session_id ((?:session|cse)_[A-Za-z0-9]{8,})/g
 const CLOUD_ASKED = /The cloud session for task (task_[0-9a-f]{6,}) \("([^"]*)"\) stopped to ask the user something/g
 const CLOUD_GONE = /The cloud session for task (task_[0-9a-f]{6,}) \("([^"]*)"\) (?:was|has been) archived or deleted/g
+const CLOUD_FAILED = /The cloud session for "([^"]*)" \((task_[0-9a-f]{6,})\) was not created/g
 export const parseCloudNotes = (raw: string): CloudNote[] => {
   const text = withoutRelayed(raw)
 
@@ -83,12 +89,13 @@ export const parseCloudNotes = (raw: string): CloudNote[] => {
     ...[...text.matchAll(CLOUD_ENDED)].map(m => ({ id: m[1]!, title: redact(m[2] ?? ''), kind: m[3]!.startsWith('its') ? ('first' as const) : ('turn' as const), cloud: m[4]! })),
     ...[...text.matchAll(CLOUD_ASKED)].map(m => ({ id: m[1]!, title: redact(m[2] ?? ''), kind: 'asked' as const })),
     ...[...text.matchAll(CLOUD_GONE)].map(m => ({ id: m[1]!, title: redact(m[2] ?? ''), kind: 'gone' as const })),
+    ...[...text.matchAll(CLOUD_FAILED)].map(m => ({ id: m[2]!, title: redact(m[1] ?? ''), kind: 'failed' as const })),
   ]
 }
 
 // Whether a message holds any of the app's notes about subchats, local or cloud.
 export const hasSubchatNote = (text: string): boolean =>
-  text.includes('you started (local_') || text.includes('in a separate cloud session') || text.includes('The cloud session for task')
+  text.includes('you started (local_') || text.includes('in a separate cloud session') || text.includes('The cloud session for ')
 
 // A cloud session's latest events as the app's reader gives them: rows headed
 // '[Claude 2026-12-25 00:55 UTC]', '[Claude calls WrapUp …]', '[tool output …]',
@@ -185,20 +192,35 @@ export type HistoryRow = { role: string; text: string; toolUses?: { tool: string
 // while the reader shows nothing newer (mid-turn, it reads as at work).
 export const CLOUD_FIRST_LINE = 'Ended its first turn'
 export const CLOUD_ASKED_LINE = 'Waiting for your answer in that session'
+export const CLOUD_STARTED_LINE = 'Running in the cloud'
+export const CLOUD_FAILED_LINE = "The app couldn't create it"
+export const CLOUD_SILENT_LINE = 'May not have started; check the app'
 export const applyCloudNote = (c: Subchat, n: CloudNote, at: number): Subchat => {
   if (n.kind === 'gone') return { ...c, isCloud: true, isGone: true }
   const base: Subchat = { ...c, isCloud: true, ...(n.cloud ? { cloud: n.cloud } : {}) }
-  const newer = !c.state || (at > 0 && at > c.state.at)
-  if (n.kind === 'started' || !newer) return base
+  // Two notes can come in one message, at one time: a start's word gives way to an end's.
+  const newer = !c.state || (at > 0 && at > c.state.at) || (c.state.status === 'working' && at >= c.state.at)
+  // Confirmed running: timed from the request, or, started from its card after it failed,
+  // from now. Never over a later word (notes can come together, a start after an end).
+  if (n.kind === 'started') {
+    const wasFailed = c.state?.status === 'failed' && at >= c.state.at
+    if (c.state && !wasFailed) return base
+
+    return { ...base, state: { status: 'working', line: CLOUD_STARTED_LINE, since: wasFailed ? at : c.isUntimed ? 0 : c.startedAt, at } }
+  }
+  if (!newer) return base
+  // It never ran, so it has no time (since 0).
+  if (n.kind === 'failed') return { ...base, state: { status: 'failed', line: CLOUD_FAILED_LINE, since: 0, endedAt: at, at } }
   if (n.kind === 'asked') {
     const since = c.state?.status === 'working' ? c.state.since : !c.state && at > 0 && !c.isUntimed ? c.startedAt : 0
 
     return { ...base, cloudAskedAt: at, state: { status: 'replied', line: CLOUD_ASKED_LINE, since, endedAt: at, at } }
   }
-  const first = n.kind === 'first' && !c.state && at > 0 && !c.isUntimed
+  // Its first turn's start: the request's, or what the note that it started set.
+  const since = n.kind !== 'first' || !(at > 0) ? 0 : c.state?.status === 'working' ? c.state.since : !c.state && !c.isUntimed ? c.startedAt : 0
   const { cloudAskedAt: _, ...rest } = base
 
-  return { ...rest, state: { status: 'done', line: n.kind === 'first' ? CLOUD_FIRST_LINE : 'Ended a turn', since: first ? c.startedAt : 0, endedAt: at, at } }
+  return { ...rest, state: { status: 'done', line: n.kind === 'first' ? CLOUD_FIRST_LINE : 'Ended a turn', since, endedAt: at, at } }
 }
 
 // Subchats being gathered from what this chat said earlier, by id. A known time (`at`) is
@@ -282,9 +304,9 @@ export const fromHistory = (rows: HistoryRow[]): Subchat[] => {
 // Where a read of the transcript file got to: the next byte to read, start_session (and
 // detach_session, archive_session, dismiss_task) calls whose result hasn't been read yet, and the subchats found so far.
 // `v` 2: read since notes gave each subchat's record; 4: since detaching and archiving were read; 5:
-// since cloud ones withdrawn or archived were (an older read is done again, for them).
+// since cloud ones withdrawn or archived were; 6: since ones not created, or started, were (an older read is done again).
 export type Scan = { offset: number; startIds: string[]; chats: Subchat[]; at: number; v?: number }
-export const SCAN_V = 5
+export const SCAN_V = 6
 
 // Lines of the transcript file (JSONL) worth parsing: a start_session, detach_session or
 // archive_session call, its result, or one of the app's notes. A cheap test before JSON.parse.
@@ -300,7 +322,7 @@ export const isScanLine = (line: string): boolean =>
   line.includes(' withdrawn') ||
   line.includes('Requested a cloud session') ||
   line.includes('in a separate cloud session') ||
-  line.includes('The cloud session for task')
+  line.includes('The cloud session for ')
 
 const blockText = (b: unknown): string => {
   if (typeof b === 'string') return b
@@ -544,11 +566,17 @@ export const isQuiet = (c: Subchat, now: number): boolean => {
   return now - ended >= ENDED_SHOWN_MS
 }
 
+// A cloud session the app was asked for and has said nothing of for this long: it makes one
+// "within ~10 minutes" (its own words). Shown as No word, not as failed: a start's note
+// waits for the chat's next message (41 minutes once), and then takes its place.
+export const CLOUD_START_MS = 10 * 60_000
+
 // A subchat's row as shown. Its turn ended (the app's note) while background jobs it
 // started still run: Running, with what runs as its line, timed from its turn's start.
 // Once they end, it reads as the note said, ended when its last job of that turn did.
 export const shownState = (c: Subchat, now: number): SubchatState | undefined => {
   const st = c.state
+  if (!st && c.isCloud && !c.isUntimed && now - c.startedAt >= CLOUD_START_MS) return { status: 'silent', line: CLOUD_SILENT_LINE, since: 0, at: c.startedAt }
   if (!st || st.status === 'working') return st
   const run = runningJobs(c.jobs, now, c.recordAt)
   if (run.length) {

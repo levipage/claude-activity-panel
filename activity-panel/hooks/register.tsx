@@ -3186,12 +3186,15 @@ export const register: Register = on => {
     const chatActive = (c: Subchat) => !c.state || c.state.status === 'working' || c.state.status === 'running'
     const chatStatus = (c: Subchat): { text: string; color: string } => {
       switch (c.state?.status) {
-        // A cloud one the app hasn't named a session for yet: still being set up.
+        // A cloud one the app hasn't said started yet: still being set up.
         case undefined:
           return { text: c.isCloud ? 'Starting' : 'Started', color: C.sub }
         // Its reply ended asking something; nothing is open in it: neutral, not amber.
         case 'replied':
           return { text: 'Replied', color: C.text }
+        // Asked for in the cloud, and no word that it started: the person needs to look.
+        case 'silent':
+          return { text: 'No word', color: C.amber }
         case 'working':
           return { text: 'Working', color: C.blue }
         // Its reply ended; background jobs it started still run.
@@ -3214,7 +3217,8 @@ export const register: Register = on => {
     const chatTimeW = Math.max(agentTimeW, ...chats.map(c => chatTime(c).length + 1))
     const chatEntry = (c: Subchat, isLast: boolean) => {
       const st = chatStatus(c)
-      const ended = !chatActive(c)
+      const isSilent = c.state?.status === 'silent'
+      const ended = !chatActive(c) && !isSilent
       const line = c.state?.line || (c.state ? '' : c.isCloud ? 'Being set up in the cloud' : 'No update from it yet')
 
       return (
@@ -3263,10 +3267,11 @@ export const register: Register = on => {
     }
     // As Agents: waiting first, then working, then finished; newest first within each.
     // Then the ones that replied (their reply asks something of the person), then the rest.
-    const chatRank = (c: Subchat) => (chatActive(c) ? 1 : c.state?.status === 'replied' ? 2 : 3)
+    const chatRank = (c: Subchat) => (chatActive(c) ? 1 : c.state?.status === 'replied' || c.state?.status === 'silent' ? 2 : 3)
     const chatsOrdered = chats.slice().sort((a, b) => chatRank(a) - chatRank(b) || b.startedAt - a.startedAt)
     const chatsEnded = chatsOrdered.filter(c => chatRank(c) >= 2)
-    // Only finished ones fold away: a reply that asks something stays in view.
+    // Only finished ones fold away: a reply that asks something, or a cloud one with no
+    // word that it started, stays in view.
     const chatsFinished = chatsOrdered.filter(c => chatRank(c) === 3)
     const chatsBody = () => {
       const listed = manyFinished(chatsFinished) ? chatsOrdered.filter(c => chatRank(c) < 3) : chatsOrdered
@@ -3280,13 +3285,15 @@ export const register: Register = on => {
     }
     const chatsActive = chats.filter(chatActive).length
     const chatsReplied = chats.filter(c => c.state?.status === 'replied').length
-    // Open while any is at work, waiting, or replied asking something.
-    const chatsNeedLook = chatsActive + chatsReplied > 0
+    const chatsSilent = chats.filter(c => c.state?.status === 'silent').length
+    const chatsFailed = chats.filter(c => c.state?.status === 'failed').length
+    // Open while any is at work, waiting, replied asking something, or not heard from.
+    const chatsNeedLook = chatsActive + chatsReplied + chatsSilent > 0
     const chatsFold = () => fold('subchats', 'Subchats', chatsSummary, chatsNeedLook, chatsBody, undefined, false, chatsNeedLook ? 'subchats-active' : 'subchats')
-    const chatsDone = chatsEnded.length - chatsReplied
+    const chatsDone = chatsEnded.length - chatsReplied - chatsSilent - chatsFailed
     const chatsSummary = isRunning
       ? String(chats.length)
-      : [chatsActive ? `${chatsActive} running` : '', chatsReplied ? `${chatsReplied} replied` : '', chatsDone || !(chatsActive || chatsReplied) ? `${chatsDone} done` : ''].filter(Boolean).join(' · ')
+      : [chatsActive ? `${chatsActive} running` : '', chatsReplied ? `${chatsReplied} replied` : '', chatsSilent ? `${chatsSilent} no word` : '', chatsFailed ? `${chatsFailed} failed` : '', chatsDone || !(chatsNeedLook || chatsFailed) ? `${chatsDone} done` : ''].filter(Boolean).join(' · ')
     const bg = s.background ?? []
     // A job's time runs from the command that started it until the app reports it ended;
     // a job started where the panel didn't see it has none. Status and time sit in the
